@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=FastEdit
+Type=Application
+GenericName=Text Editor
+Comment=Light and fast editor for Markdown and source code
+Exec=fastedit %F
+Categories=Utility;TextEditor;
+MimeType=text/markdown;text/x-markdown;text/plain;
+Keywords=markdown;editor;text;code;notes;
+Icon=io.github.evandro777.FastEdit
+Terminal=false

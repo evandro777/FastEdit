@@ -1,0 +1,1323 @@
+import { AlertIcon, CloseButton, DangerButton, GhostButton, MenuButton, TabItem } from "controls.slint";
+import { AboutCard, PrefRow } from "about.slint";
+import { Button, ComboBox, LineEdit, Palette, ScrollView, SpinBox, Switch } from "std-widgets.slint";
+import { Dialog } from "dialog.slint";
+import { Editor, GutterRow, SelRect, Span } from "editor.slint";
+import { MarkdownView, TableCell, TableRow, ViewBlock } from "mdview.slint";
+import { Family } from "family.slint";
+import { NameRun, QuickItem, QuickOpen } from "quickopen.slint";
+import { FindBar } from "find.slint";
+import { Divider } from "divider.slint";
+import { Sidebar, SidebarToggle, TreeItem } from "sidebar.slint";
+import { AppMenuBar, BarItem, BarMenu } from "menubar.slint";
+
+export { GutterRow, NameRun, QuickItem, SelRect, Span, TableCell, TableRow, TreeItem }
+
+// An open file in the tab row. An empty `title` is an untitled text.
+export struct TabInfo { title: string, dirty: bool, pinned: bool }
+
+// Strings built in Rust go through this global (never `format!` user-visible text in Rust).
+export global Tr {
+    public pure function not-text(name: string) -> string { return @tr("{} is not a regular file, so it was not opened.", name); }
+    public pure function opened-read-only(name: string) -> string { return @tr("{} is read-only: it looks binary.", name); }
+    public pure function opened-legacy(name: string, encoding: string) -> string { return @tr("{} is in {} and is saved back that way.", name, encoding); }
+    public pure function unencodable(name: string, character: string) -> string { return @tr("{} was not saved: Windows-1252 has no “{}”.", name, character); }
+    public pure function lone-cr(name: string) -> string { return @tr("{}: saving will change its old-style line breaks (lone carriage returns).", name); }
+    public pure function too-big(name: string, mb: int) -> string { return @tr("{} is larger than {} MB, so it was not opened.", name, mb); }
+    public pure function open-end-question(mb: int) -> string { return @tr("Only its last {} MB can be opened, read-only.", mb); }
+    public pure function open-end(mb: int) -> string { return @tr("Open the last {} MB", mb); }
+    public pure function opened-end(name: string, mb: int) -> string { return @tr("{} is read-only: only its last {} MB are shown.", name, mb); }
+    public pure function open-failed(name: string, why: string) -> string { return @tr("Could not open {}: {}", name, why); }
+    public pure function save-failed(name: string, why: string) -> string { return @tr("Could not save {}: {}", name, why); }
+    public pure function save-failed-copy(name: string, why: string, copy: string) -> string { return @tr("Could not save {}: {}. Your text is in {}", name, why, copy); }
+    public pure function changed-on-disk(name: string) -> string { return @tr("{} changed on disk after it was opened. Save again to replace it with your version.", name); }
+    public pure function disk-dirty(name: string) -> string { return @tr("{} changed on disk. Your unsaved edits are still here.", name); }
+    public pure function disk-changed(name: string) -> string { return @tr("{} changed on disk.", name); }
+    public pure function disk-missing(name: string) -> string { return @tr("{} is missing from disk. The open text is still here.", name); }
+    public pure function disk-too-big(name: string) -> string { return @tr("{} now exceeds the file size limit.", name); }
+    public pure function disk-not-file(name: string) -> string { return @tr("{} is no longer a regular file.", name); }
+    public pure function disk-unreadable(name: string, why: string) -> string { return @tr("Could not reload {}: {}", name, why); }
+    public pure function read-only(name: string) -> string { return @tr("{} is read-only, so it was not saved.", name); }
+    public pure function save-first(name: string) -> string { return @tr("{} has no name yet. Save it first.", name); }
+    public pure function also-open(name: string) -> string { return @tr("{} is also open in another tab with unsaved changes.", name); }
+    public pure function unsaved(name: string) -> string { return @tr("{} has unsaved changes.", name); }
+    public pure function unsaved-many(count: int) -> string { return @tr("{} files have unsaved changes.", count); }
+    public pure function not-found(name: string) -> string { return @tr("{} was not found.", name); }
+    public pure function name-taken(name: string) -> string { return @tr("{} already exists, so nothing was renamed.", name); }
+    public pure function bad-name(name: string) -> string { return @tr("“{}” is not a file name.", name); }
+    public pure function rename-failed(name: string, why: string) -> string { return @tr("Could not rename {}: {}", name, why); }
+    public pure function trash-question(name: string) -> string { return @tr("Move {} to the Trash?", name); }
+    public pure function trash-file-body() -> string { return @tr("You can restore it from the Trash."); }
+    public pure function trash-folder-body() -> string { return @tr("Everything in the folder goes with it. You can restore it from the Trash."); }
+    public pure function trash() -> string { return @tr("Move to Trash"); }
+    public pure function trash-failed(name: string, why: string) -> string { return @tr("Could not move {} to the Trash: {}", name, why); }
+    public pure function no-heading() -> string { return @tr("No heading"); }
+    public pure function lint-where(line: int, code: string) -> string { return @tr("Ln {} · {}", line, code); }
+    // What each markdownlint rule (40 is MD040) complains about.
+    public pure function lint(rule: int) -> string {
+        // 0 is not markdownlint's: a link to a file that is not there.
+        return rule == 0 ? @tr("Link to a missing file")
+            : rule == 1 ? @tr("Heading level skipped")
+            : rule == 3 ? @tr("Heading style should be #")
+            : rule == 4 ? @tr("Different list marker")
+            : rule == 5 ? @tr("List item indented unlike its siblings")
+            : rule == 7 ? @tr("Wrong list indent")
+            : rule == 9 ? @tr("Trailing spaces")
+            : rule == 11 ? @tr("Reversed link syntax")
+            : rule == 14 ? @tr("$ before commands without output")
+            : rule == 18 ? @tr("No space after #")
+            : rule == 19 ? @tr("Several spaces after #")
+            : rule == 20 ? @tr("No space inside closing #")
+            : rule == 21 ? @tr("Several spaces inside closing #")
+            : rule == 22 ? @tr("Heading needs blank lines around it")
+            : rule == 23 ? @tr("Indented heading")
+            : rule == 24 ? @tr("Duplicate heading")
+            : rule == 25 ? @tr("More than one top heading")
+            : rule == 26 ? @tr("Punctuation at the end of a heading")
+            : rule == 27 ? @tr("Several spaces after >")
+            : rule == 29 ? @tr("List number out of order")
+            : rule == 30 ? @tr("Several spaces after the list marker")
+            : rule == 31 ? @tr("Code block needs blank lines around it")
+            : rule == 32 ? @tr("List needs blank lines around it")
+            : rule == 34 ? @tr("Bare URL")
+            : rule == 35 ? @tr("Different horizontal rule style")
+            : rule == 37 ? @tr("Spaces inside emphasis marks")
+            : rule == 38 ? @tr("Spaces inside code span")
+            : rule == 39 ? @tr("Spaces inside link text")
+            : rule == 40 ? @tr("Code block without a language")
+            : rule == 41 ? @tr("First line is not a top heading")
+            : rule == 42 ? @tr("Empty link")
+            : rule == 45 ? @tr("Image without alt text")
+            : rule == 46 ? @tr("Different code block style")
+            : rule == 47 ? @tr("No line break at the end of the file")
+            : rule == 48 ? @tr("Different code fence style")
+            : rule == 49 ? @tr("Different emphasis style")
+            : rule == 50 ? @tr("Different bold style")
+            : rule == 51 ? @tr("Link to a heading that does not exist")
+            : rule == 55 ? @tr("Different table pipe style")
+            : rule == 56 ? @tr("Wrong number of table cells")
+            : rule == 58 ? @tr("Table needs blank lines around it")
+            : "";
+    }
+    public pure function untitled() -> string { return @tr("Untitled"); }
+    public pure function lost-if-closed() -> string { return @tr("Your changes are lost if you close it without saving."); }
+    public pure function dont-save() -> string { return @tr("Don't save"); }
+    public pure function save() -> string { return @tr("Save"); }
+    public pure function save-all() -> string { return @tr("Save all"); }
+    public pure function discard-all() -> string { return @tr("Discard all"); }
+}
+
+component SettingsDialog inherits Dialog {
+    // 0 follows the system, 1 light, 2 dark (settings.theme).
+    in-out property <int> color-scheme-index;
+    // 0 follows the system, 1 English, 2 Português (settings.language).
+    in-out property <int> language-index;
+    in-out property <bool> wrap;
+    in-out property <bool> line-numbers;
+    in-out property <int> text-size;
+    in-out property <int> tab-size;
+    // 0 spaces, 1 tabs (settings.indent_tabs).
+    in-out property <int> indent-index;
+    in-out property <bool> restore-tabs;
+    in-out property <bool> menu-bar;
+    in-out property <bool> markdown-lint;
+    in-out property <bool> auto-reload;
+    in-out property <int> max-file-mb;
+    callback show-about();
+
+    Text { text: @tr("Preferences"); font-size: Family.page-title; font-weight: Family.page-weight; }
+    ScrollView {
+        // A ScrollView does not report its content's height, so the card would collapse to a sliver.
+        preferred-height: content.preferred-height;
+        content := VerticalLayout {
+            alignment: start;
+            spacing: 12px;
+            PrefRow {
+                label: @tr("Appearance");
+                ComboBox {
+                    width: Family.control-width;
+                    model: [@tr("System"), @tr("Light"), @tr("Dark")];
+                    current-index <=> root.color-scheme-index;
+                }
+            }
+            PrefRow {
+                label: @tr("Language");
+                // Language names stay in their own language, so they are not translated.
+                ComboBox {
+                    width: Family.control-width;
+                    model: [@tr("System"), "English", "Português (Brasil)"];
+                    current-index <=> root.language-index;
+                }
+            }
+            // As tall as the rows with a ComboBox, or the switches sit closer together than the rest.
+            PrefRow {
+                height: Family.control-height;
+                label: @tr("Word wrap");
+                Switch { checked <=> root.wrap; }
+            }
+            PrefRow {
+                height: Family.control-height;
+                label: @tr("Line numbers");
+                Switch { checked <=> root.line-numbers; }
+            }
+            PrefRow {
+                height: Family.control-height;
+                label: @tr("Menu bar");
+                Switch { checked <=> root.menu-bar; }
+            }
+            PrefRow {
+                height: Family.control-height;
+                label: @tr("Reopen a folder's files");
+                Switch { checked <=> root.restore-tabs; }
+            }
+            PrefRow {
+                height: Family.control-height;
+                label: @tr("Automatically reload changed files");
+                Switch { checked <=> root.auto-reload; }
+            }
+            VerticalLayout {
+                PrefRow {
+                    height: Family.control-height;
+                    label: @tr("Lint and format Markdown");
+                    Switch { checked <=> root.markdown-lint; }
+                }
+                Text {
+                    text: @tr("Fixes are made when you save.");
+                    font-size: Family.caption;
+                    color: Family.muted;
+                    wrap: word-wrap;
+                }
+            }
+            PrefRow {
+                label: @tr("Text size");
+                SpinBox {
+                    width: Family.control-width;
+                    minimum: 9;
+                    maximum: 32;
+                    value <=> root.text-size;
+                }
+            }
+            PrefRow {
+                label: @tr("Indent with");
+                ComboBox {
+                    width: Family.control-width;
+                    model: [@tr("Spaces"), @tr("Tabs")];
+                    current-index <=> root.indent-index;
+                }
+            }
+            PrefRow {
+                label: @tr("Tab width");
+                SpinBox {
+                    width: Family.control-width;
+                    minimum: 1;
+                    maximum: 16;
+                    value <=> root.tab-size;
+                }
+            }
+            VerticalLayout {
+                PrefRow {
+                    label: @tr("Largest file (MB)");
+                    SpinBox {
+                        width: Family.control-width;
+                        minimum: 1;
+                        maximum: 1024;
+                        value <=> root.max-file-mb;
+                    }
+                }
+                Text {
+                    text: @tr("For bigger files, only the end can be opened, read-only.");
+                    font-size: Family.caption;
+                    color: Family.muted;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button { text: @tr("About"); clicked => { root.show-about(); } }
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("Close"); primary: true; clicked => { root.dismiss(); } }
+    }
+}
+
+// Opened from the settings dialog; closing it goes back there.
+component About inherits Dialog {
+    in property <string> version;
+    callback open-website();
+
+    AboutCard {
+        icon: @image-url("../../../packaging/io.github.evandro777.FastEdit.svg");
+        name: "FastEdit";
+        version: root.version;
+        description: @tr("A light and fast editor for Markdown and source code.");
+        url: "github.com/evandro777/FastEdit";
+        link-clicked(_) => { root.open-website(); }
+        close => { root.dismiss(); }
+    }
+}
+
+// Asked before unsaved work is lost: when closing a tab and when closing the window. `answer`: 0 cancel, 1 discard, 2 save.
+component ConfirmDialog inherits Dialog {
+    in property <string> title;
+    in property <string> body;
+    in property <string> discard-label;
+    in property <string> save-label;
+    callback answer(int);
+    dismiss => { root.answer(0); }
+    confirm => { root.answer(2); }
+
+    Text { text: root.title; font-size: Family.title; font-weight: Family.section-weight; wrap: word-wrap; }
+    Text { text: root.body; color: Family.muted; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("Cancel"); clicked => { root.answer(0); } }
+        // A question with nothing to throw away has no such button.
+        if root.discard-label != "": DangerButton { text: root.discard-label; clicked => { root.answer(1); } }
+        Button { text: root.save-label; primary: true; clicked => { root.answer(2); } }
+    }
+}
+
+// A new name for a row of the tree.
+component RenameDialog inherits Dialog {
+    in property <string> name;
+    // Where the extension starts, in bytes: only the part before it starts selected.
+    in property <int> stem;
+    callback rename(string);
+
+    Text { text: @tr("Rename"); font-size: Family.title; font-weight: Family.section-weight; wrap: word-wrap; }
+    edit := LineEdit {
+        text: root.name;
+        accessible-label: @tr("New name");
+        accepted => { root.rename(self.text); }
+    }
+    // From a timer: the context menu that opened this gives the focus back to the window as it closes.
+    property <bool> focused;
+    Timer {
+        interval: 30ms;
+        running: !root.focused;
+        triggered => {
+            root.focused = true;
+            edit.focus();
+            edit.set-selection-offsets(0, root.stem);
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("Cancel"); clicked => { root.dismiss(); } }
+        Button { text: @tr("Rename"); primary: true; clicked => { root.rename(edit.text); } }
+    }
+}
+
+// Every play goes through here: once (the number it starts with), a number of times, or to the end of the file.
+component RepeatDialog inherits Dialog {
+    in-out property <int> times: 1;
+    // 0: to the end of the file.
+    callback play(int);
+    confirm => { root.play(root.times); }
+
+    Text { text: @tr("Play macro");font-size: Family.title; font-weight: Family.section-weight; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: 8px;
+        Text { text: @tr("Times"); vertical-alignment: center; }
+        Rectangle { horizontal-stretch: 1; }
+        // The box keeps Enter to itself, and here it means Play.
+        FocusScope {
+            width: Family.control-width;
+            // Tab goes into the box, not to this.
+            focus-on-tab-navigation: false;
+            capture-key-pressed(event) => {
+                if event.text == Key.Return {
+                    root.play(root.times);
+                    return accept;
+                }
+                return reject;
+            }
+            SpinBox {
+                width: parent.width;
+                minimum: 1;
+                maximum: 10000;
+                value <=> root.times;
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Rectangle { horizontal-stretch: 1; }
+        Button { text: @tr("Cancel"); clicked => { root.dismiss(); } }
+        Button { text: @tr("Play to end of file"); clicked => { root.play(0); } }
+        Button { text: @tr("Play"); primary: true; clicked => { root.play(root.times); } }
+    }
+}
+
+export component Main inherits Window {
+    in property <string> version;
+    in property <string> window-title: "FastEdit";
+    in-out property <bool> settings-open: false;
+    in-out property <bool> about-open: false;
+    // 0 follows the system, 1 light, 2 dark (settings.theme).
+    in-out property <int> color-scheme-index: 0;
+    // 0 follows the system, 1 English, 2 Português (settings.language).
+    in-out property <int> language-index: 0;
+
+    // What is open.
+    in property <[TabInfo]> tabs;
+    in property <int> active-tab: 0;
+    in property <bool> has-doc: false;
+    in property <bool> has-project: false;
+    in property <string> project-name;
+    in property <[TreeItem]> tree;
+    in-out property <bool> sidebar-visible: true;
+    // Its width in px; dragging the divider changes it. Rust saves it.
+    in-out property <int> sidebar-width: 240;
+    in property <int> status-line: 1;
+    in property <int> status-column: 1;
+    in property <string> status-language;
+    // An error or a warning under the tab row, until it is closed or the next thing is done.
+    in-out property <string> notice;
+    // The document the notice offers to convert to UTF-8, or 0 when it offers nothing.
+    in-out property <int> notice-doc;
+    callback convert-utf8(int);
+    callback notice-dismissed(int);
+    in property <string> disk-notice;
+    in property <bool> disk-can-reload;
+    in property <bool> disk-discard-reload;
+    callback reload-disk();
+    callback dismiss-disk();
+
+    // Find in the open text (Ctrl+F).
+    in-out property <bool> find-open: false;
+    in property <bool> find-missing;
+    // The selected match, counted from 1, and how many there are.
+    in property <int> find-index;
+    in property <int> find-total;
+    // Goes up each time Ctrl+F is pressed with the bar open, to give its box the keyboard again.
+    in-out property <int> find-focus;
+    callback find-changed(string);
+    callback find-step(bool);
+    // Ctrl+H: the bar has its replace row too.
+    in-out property <bool> find-replacing;
+    callback find-replace(string);
+    callback find-replace-all(string);
+    // Not saved: off in every new window.
+    in-out property <bool> find-case;
+    callback find-case-changed();
+    in-out property <string> find-query;
+    // Quick open (Ctrl+E), or the search in all files (Ctrl+Shift+F) when `quick-lines`.
+    in-out property <bool> quick-open: false;
+    in-out property <bool> quick-lines: false;
+    in property <bool> quick-searching;
+    in property <[QuickItem]> quick-results;
+    // The overlay is gone, however it was left: a search still running can stop.
+    callback quick-closed();
+    // Which question is open: 0 none, 1 closing a tab, 2 closing the window.
+    in-out property <int> confirm-kind: 0;
+    in property <string> confirm-title;
+    in property <string> confirm-body;
+    in property <string> confirm-discard;
+    in property <string> confirm-save;
+
+    // The editor, forwarded so Rust can reach it.
+    in property <[Span]> spans <=> editor.spans;
+    in property <[SelRect]> selection <=> editor.selection;
+    in property <bool> has-selection <=> editor.has-selection;
+    callback editor-action(string);
+
+    // Macros.
+    in property <bool> recording;
+    in property <bool> has-macro;
+    in-out property <bool> repeat-open;
+    // Kept while the window lives, so the dialog offers the last number again.
+    private property <int> repeat-times: 1;
+    callback repeat-macro(int);
+    in property <[string]> completions <=> editor.completions;
+    in-out property <int> completion-index <=> editor.completion-index;
+    callback complete-pick(int);
+    callback complete-dismiss();
+    in property <int> total-rows <=> editor.total-rows;
+    in property <int> max-cols <=> editor.max-cols;
+    in property <int> caret-row <=> editor.caret-row;
+    in property <int> caret-col <=> editor.caret-col;
+    in property <[GutterRow]> gutter-rows <=> editor.gutter-rows;
+    in property <int> gutter-digits <=> editor.gutter-digits;
+    // Preferences. Rust saves them when they change.
+    in-out property <bool> wrap: true;
+    in-out property <bool> line-numbers: false;
+    in-out property <int> text-size: 14;
+    in-out property <int> tab-size: 4;
+    in-out property <int> indent-index;
+    in-out property <bool> restore-tabs: true;
+    in-out property <bool> menu-bar: true;
+    in-out property <bool> markdown-lint: true;
+    in-out property <bool> auto-reload: true;
+    in-out property <int> max-file-mb: 10;
+    // Markdown problems: how many, and what is wrong with the caret's line.
+    in property <int> lint-count;
+    in property <string> lint-message;
+    in property <[SelRect]> lints <=> editor.lints;
+    callback lint-due();
+    callback grep-due();
+    callback open-problems();
+    // Quick open lists the problems.
+    in-out property <bool> quick-problems: false;
+    // The quick-open list holds file types.
+    in-out property <bool> quick-types: false;
+    // Closing About goes back to where it was opened from.
+    private property <bool> about-from-settings;
+    in property <string> font-family <=> editor.font-family;
+    callback editor-settings-changed();
+    out property <int> cols <=> editor.cols;
+    out property <int> first-row <=> editor.first-row;
+    out property <int> visible-rows <=> editor.visible-rows;
+    out property <length> scroll <=> editor.scroll;
+    callback key(string, bool, bool, bool) -> bool;
+    callback typed(string);
+    callback mouse(int, int, int, bool, bool);
+    in property <[SelRect]> matches <=> editor.matches;
+    in property <[SelRect]> broken <=> editor.broken;
+    in property <[SelRect]> hovered <=> editor.hovered;
+    callback layout-changed();
+    callback pointer-moved(length, length);
+    // The syntax grammars finished loading on their thread.
+    callback grammars-ready();
+    // The rendered Markdown of the open text, shown over the editor while `viewing`. `can-view`: the open text is Markdown.
+    in property <bool> viewing: false;
+    in property <bool> can-view: false;
+    in property <[ViewBlock]> view-blocks;
+    callback toggle-view();
+    callback link-clicked(string);
+    public function focus-editor() { editor.focus-editor(); }
+    public function paste() { editor.paste(); }
+    public function copy-text(t: string) { editor.copy-text(t); }
+    public function reveal() { editor.reveal(); }
+    public function scroll-to(y: length) { editor.scroll-to(y); }
+    out property <length> editor-line-height: editor.line-height;
+    out property <length> preview-scroll: md-view.scroll;
+    public function preview-scroll-to(y: length) { md-view.scroll-to(y); }
+
+    // The files and the windows around them.
+    callback app-key(string, bool, bool, bool) -> bool;
+    callback open-file();
+    callback open-folder();
+    callback switch-tab(int);
+    callback close-tab(int);
+    // Pins the tab, or unpins a pinned one.
+    callback pin-tab(int);
+    // The tab the right-click menu is about.
+    private property <int> menu-tab;
+    callback tree-clicked(string, bool);
+    // Shows a tree row in the desktop's file manager: a folder row opened, a file selected in its folder.
+    callback show-in-files(string);
+    callback copy-path(string);
+    callback ask-rename(string);
+    callback ask-delete(string);
+    in-out property <bool> rename-open;
+    in property <string> rename-name;
+    in property <int> rename-stem;
+    callback rename-accepted(string);
+    // The tree row the right-click menu is about.
+    private property <string> menu-rel;
+    callback quick-query-changed(string);
+    callback quick-accepted(int);
+    callback confirm-answer(int);
+    // Something arrived from another thread (a file dialog's answer, a folder scan, a second start): Rust queues it and
+    // calls this on the window's thread.
+    callback thread-event();
+    callback open-website();
+    // So Rust can save the choice at once instead of only on a clean exit.
+    callback theme-changed(int);
+    callback language-changed(int);
+    title: root.window-title;
+    // The measuring probes inside the editor are huge; without these the window would size itself to them.
+    preferred-width: 1000px;
+    preferred-height: 700px;
+    min-width: 400px;
+    min-height: 300px;
+
+    // The menu bar's content. `kind`: 0 a window shortcut, 1 an editor shortcut, 2 the editor action `key`, 3 About. A pick runs
+    // what its keys run, so the two cannot drift apart. The text under the Markdown view is hidden: no editing there.
+    // With the find bar open these keys edit its box, so the items that edit the document are off.
+    private property <bool> edit-actions: root.has-doc && !root.viewing && !root.find-open;
+    private property <bool> play-actions: root.edit-actions && root.has-macro && !root.recording;
+    private property <[BarMenu]> menus: [
+        {
+            title: @tr("File"),
+            items: [
+                { title: @tr("New text"), shortcut: "Ctrl+N", kind: 0, key: "n", shift: false, enabled: true },
+                { title: @tr("Open file…"), shortcut: "Ctrl+O", kind: 0, key: "o", shift: false, enabled: true },
+                { title: @tr("Open folder…"), shortcut: "Ctrl+Shift+O", kind: 0, key: "o", shift: true, enabled: true },
+                { title: @tr("Save"), shortcut: "Ctrl+S", kind: 0, key: "s", shift: false, enabled: root.has-doc, separator: true },
+                { title: @tr("Save as…"), shortcut: "Ctrl+Shift+S", kind: 0, key: "s", shift: true, enabled: root.has-doc },
+                { title: @tr("Close tab"), shortcut: "Ctrl+W", kind: 0, key: "w", shift: false, enabled: root.has-doc, separator: true },
+                { title: @tr("Quit"), shortcut: "Ctrl+Q", kind: 0, key: "q", shift: false, enabled: true },
+            ],
+        },
+        {
+            title: @tr("Edit"),
+            items: [
+                { title: @tr("Undo"), shortcut: "Ctrl+Z", kind: 1, key: "z", shift: false, enabled: root.edit-actions },
+                { title: @tr("Redo"), shortcut: "Ctrl+Shift+Z", kind: 1, key: "z", shift: true, enabled: root.edit-actions },
+                { title: @tr("Cut"), shortcut: "Ctrl+X", kind: 1, key: "x", shift: false, enabled: root.edit-actions, separator: true },
+                { title: @tr("Copy"), shortcut: "Ctrl+C", kind: 1, key: "c", shift: false, enabled: root.edit-actions },
+                { title: @tr("Paste"), shortcut: "Ctrl+V", kind: 1, key: "v", shift: false, enabled: root.edit-actions },
+                { title: @tr("Select all"), shortcut: "Ctrl+A", kind: 1, key: "a", shift: false, enabled: root.edit-actions },
+                { title: @tr("Sort lines"), shortcut: "", kind: 2, key: "sort", shift: false, enabled: root.has-doc && !root.viewing && root.has-selection, separator: true },
+                { title: @tr("Format Markdown"), shortcut: "Ctrl+Shift+I", kind: 1, key: "i", shift: true, enabled: root.edit-actions && root.can-view },
+                { title: @tr("Record macro"), shortcut: "Ctrl+Shift+R", kind: 0, key: "r", shift: true, enabled: true, checked: root.recording, separator: true },
+                { title: @tr("Play macro"), shortcut: "Ctrl+Shift+P", kind: 0, key: "p", shift: true, enabled: root.play-actions },
+                { title: @tr("Preferences…"), shortcut: "Ctrl+,", kind: 0, key: ",", shift: false, enabled: true, separator: true },
+            ],
+        },
+        {
+            title: @tr("Find"),
+            items: [
+                { title: @tr("Find in file"), shortcut: "Ctrl+F", kind: 0, key: "f", shift: false, enabled: root.has-doc && !root.viewing },
+                { title: @tr("Replace in file"), shortcut: "Ctrl+H", kind: 0, key: "h", shift: false, enabled: root.has-doc && !root.viewing },
+                { title: @tr("Go to file…"), shortcut: "Ctrl+E", kind: 0, key: "e", shift: false, enabled: true },
+                { title: @tr("Search in folder…"), shortcut: "Ctrl+Shift+F", kind: 0, key: "f", shift: true, enabled: true },
+            ],
+        },
+        {
+            title: @tr("menu" => "View"),
+            items: [
+                { title: @tr("Menu bar"), shortcut: "Ctrl+Shift+M", kind: 0, key: "m", shift: true, enabled: true, checked: root.menu-bar },
+                { title: @tr("File tree"), shortcut: "Ctrl+Shift+B", kind: 0, key: "b", shift: true, enabled: root.has-project, checked: root.has-project && root.sidebar-visible },
+                { title: @tr("Markdown view"), shortcut: "Ctrl+M", kind: 0, key: "m", shift: false, enabled: root.can-view, checked: root.viewing },
+                { title: @tr("File type…"), shortcut: "", kind: 2, key: "file-type", shift: false, enabled: root.has-doc },
+                { title: @tr("Zoom in"),shortcut: "Ctrl++", kind: 0, key: "+", shift: false, enabled: true, separator: true },
+                { title: @tr("Zoom out"), shortcut: "Ctrl+-", kind: 0, key: "-", shift: false, enabled: true },
+                { title: @tr("Reset zoom"), shortcut: "Ctrl+0", kind: 0, key: "0", shift: false, enabled: true },
+                { title: @tr("Next tab"), shortcut: "Ctrl+Tab", kind: 0, key: Key.Tab, shift: false, enabled: root.tabs.length > 1, separator: true },
+                { title: @tr("Previous tab"), shortcut: "Ctrl+Shift+Tab", kind: 0, key: Key.Tab, shift: true, enabled: root.tabs.length > 1 },
+            ],
+        },
+        {
+            title: @tr("Help"),
+            items: [
+                { title: @tr("About FastEdit"), shortcut: "", kind: 3, key: "", shift: false, enabled: true },
+            ],
+        },
+    ];
+    function run-item(entry: BarItem) {
+        if entry.kind == 0 {
+            root.app-key(entry.key, true, entry.shift, false);
+        } else if entry.kind == 1 {
+            editor.shortcut(entry.key, entry.shift);
+        } else if entry.kind == 2 {
+            root.editor-action(entry.key);
+        } else {
+            root.about-from-settings = false;
+            root.about-open = true;
+        }
+    }
+    // Alt pressed and nothing since: its release opens the menu.
+    private property <bool> alt-armed;
+
+    private property <length> tab-width: 168px;
+    // The tree's width as drawn: in a narrow window it gives way, so the text side keeps 240 px.
+    private property <length> tree-width: min(root.sidebar-width * 1px, max(160px, root.width - 245px));
+    // Scrolls the tab row so the open tab is in it.
+    function reveal-tab() {
+        if root.active-tab * root.tab-width < -tabs-flick.content-x {
+            tabs-flick.content-x = -root.active-tab * root.tab-width;
+        } else if (root.active-tab + 1) * root.tab-width + (root.active-tab + 1 < root.tabs.length ? 24px : 0px)
+            > -tabs-flick.content-x + tabs-flick.width {
+            // 24 px short of the edge when more tabs follow, so the fade there does not cover the open tab's ×.
+            tabs-flick.content-x = tabs-flick.width - (root.active-tab + 1) * root.tab-width
+                - (root.active-tab + 1 < root.tabs.length ? 24px : 0px);
+        }
+    }
+    changed active-tab => { root.reveal-tab(); }
+    changed tabs => { root.reveal-tab(); }
+    out property <bool> overlay-open: root.settings-open || root.about-open || root.quick-open || root.confirm-kind != 0 || root.repeat-open || root.rename-open;
+    // Palette.color-scheme is the only palette property an app can set; the colours follow the system accent.
+    function apply-theme() {
+        Palette.color-scheme = root.color-scheme-index == 1 ? ColorScheme.light
+            : root.color-scheme-index == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
+    init => {
+        root.apply-theme();
+        editor.focus-editor();
+    }
+    changed color-scheme-index => {
+        root.apply-theme();
+        root.theme-changed(root.color-scheme-index);
+    }
+    changed language-index => { root.language-changed(root.language-index); }
+    changed wrap => { root.editor-settings-changed(); }
+    changed line-numbers => { root.editor-settings-changed(); }
+    changed text-size => { root.editor-settings-changed(); }
+    changed tab-size => {
+        root.editor-settings-changed();
+        // The open text has to be wrapped and drawn again.
+        root.layout-changed();
+    }
+    changed indent-index => {
+        root.editor-settings-changed();
+        // Hands the choice to the open text.
+        root.layout-changed();
+    }
+    changed sidebar-visible => { root.editor-settings-changed(); }
+    changed sidebar-width => { root.editor-settings-changed(); }
+    changed restore-tabs => { root.editor-settings-changed(); }
+    changed markdown-lint => { root.editor-settings-changed(); }
+    changed auto-reload => { root.editor-settings-changed(); }
+    changed menu-bar => { root.editor-settings-changed(); }
+    changed max-file-mb => { root.editor-settings-changed(); }
+
+    // Keys for the whole window (Ctrl+E, Ctrl+S...) are taken here before the editor sees them. A dialog is not inside
+    // this scope, so it keeps its own keys.
+    main-keys := FocusScope {
+        x: 0px;
+        y: root.menu-bar ? menubar.bar-height : 0px;
+        width: root.width;
+        height: root.height - self.y;
+        capture-key-pressed(event) => {
+            if root.overlay-open { return reject; }
+            // AltGr is another key; Ctrl+Alt and Shift+Alt belong to the desktop.
+            root.alt-armed = event.text == Key.Alt && !event.modifiers.control && !event.modifiers.shift;
+            return root.app-key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject;
+        }
+        // On release, so Alt+Tab and Alt+letter do not open it.
+        capture-key-released(event) => {
+            if event.text == Key.Alt && root.alt-armed && !root.overlay-open {
+                root.alt-armed = false;
+                menubar.activate();
+                return accept;
+            }
+            return reject;
+        }
+        HorizontalLayout {
+            // Placed by hand, so the window does not take its size from the layout: `tree-width` depends on that size.
+            x: 0px;
+            y: 0px;
+            if root.has-project && root.sidebar-visible: Sidebar {
+                width: root.tree-width;
+                project-name: root.project-name;
+                rows: root.tree;
+                menu-label: @tr("Preferences");
+                menu => { root.settings-open = true; }
+                clicked(rel, is-dir) => {
+                    root.tree-clicked(rel, is-dir);
+                    // A file too big asks a question, which has the keyboard.
+                    if !root.overlay-open { editor.focus-editor(); }
+                }
+                context(rel, x, y) => {
+                    root.menu-rel = rel;
+                    tree-menu.show({ x: x, y: y });
+                }
+            }
+            // Drag to resize, double-click or Enter to go back to the default width, arrows to nudge it.
+            if root.has-project && root.sidebar-visible: Divider {
+                width: 5px;
+                vertical: true;
+                label: @tr("Resize the file tree");
+                position: root.tree-width;
+                resize(p) => { root.sidebar-width = Math.round(max(160px, min(p, root.width - 240px)) / 1px); }
+                reset => { root.sidebar-width = 240; }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                // The kit's TabBar lays its tabs out start-aligned at their own width; these are one width, with a close
+                // button, in a row that scrolls, so the row is drawn here (same 32 px and hairline) from the kit's TabItem.
+                // A title never runs into its close button, and `reveal-tab` knows where each tab is. Rust shortens names.
+                Rectangle {
+                    height: 32px;
+                    // No hairline over the empty screen: there is nothing in the row to separate.
+                    Rectangle { visible: root.has-doc || root.has-project; y: parent.height - 1px; height: 1px; background: Palette.border; }
+                    if root.has-project: SidebarToggle {
+                        x: 2px;
+                        y: 2px;
+                        open: root.sidebar-visible;
+                        label: root.sidebar-visible ? @tr("Hide the file tree") : @tr("Show the file tree");
+                        clicked => {
+                            root.sidebar-visible = !root.sidebar-visible;
+                            editor.focus-editor();
+                        }
+                    }
+                    tabs-flick := Flickable {
+                        x: root.has-project ? 32px : 0px;
+                        width: parent.width - (root.has-project ? 32px : 0px) - (root.has-project && root.sidebar-visible ? 0px : 36px);
+                        interactive: false;
+                        content-width: root.tabs.length * root.tab-width;
+                        for tab[i] in root.tabs: Rectangle {
+                            x: i * root.tab-width;
+                            width: root.tab-width;
+                            height: tabs-flick.height;
+                            // Between tabs, so the × of one is not read as belonging to the next.
+                            // Not beside the open tab: its underline already sets it apart.
+                            Rectangle {
+                                visible: i != root.active-tab && i + 1 != root.active-tab;
+                                x: parent.width - 1px;
+                                y: 8px;
+                                width: 1px;
+                                height: 16px;
+                                background: Palette.border;
+                            }
+                            // The whole tab, so the underline reaches past the ×.
+                            TabItem {
+                                width: parent.width;
+                                height: parent.height;
+                                title: tab.title != "" ? tab.title : Tr.untitled();
+                                active: i == root.active-tab;
+                                clicked => {
+                                    root.switch-tab(i);
+                                    editor.focus-editor();
+                                }
+                            }
+                            // The × shows on the open tab (unless it is unsaved) and on the tab under the pointer, so it is
+                            // clear which tab it closes. An unsaved tab shows its dot in the same slot until the pointer
+                            // is over it. A tab that is not under the pointer has no × at all, so Tab skips it.
+                            // A pinned tab never has one: its pin is there instead (the dot still wins while unsaved).
+                            if !tab.pinned && (tab-touch.has-hover || (i == root.active-tab && !tab.dirty)): CloseButton {
+                                x: parent.width - 26px;
+                                y: 2px;
+                                width: 24px;
+                                height: 28px;
+                                label: @tr("Close tab");
+                                clicked => {
+                                    root.close-tab(i);
+                                    editor.focus-editor();
+                                }
+                            }
+                            if tab.dirty && !tab-touch.has-hover: Rectangle {
+                                x: parent.width - 26px;
+                                y: 2px;
+                                width: 24px;
+                                height: 28px;
+                                Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Family.info; }
+                            }
+                            if tab.pinned && (!tab.dirty || tab-touch.has-hover): Rectangle {
+                                x: parent.width - 26px;
+                                y: 2px;
+                                width: 24px;
+                                height: 28px;
+                                accessible-role: image;
+                                accessible-label: @tr("Pinned");
+                                Path {
+                                    width: 14px;
+                                    height: 14px;
+                                    viewbox-width: 14;
+                                    viewbox-height: 14;
+                                    commands: "M 4 1.5 L 10 1.5 M 5 1.5 L 5 6.5 L 3 9 L 11 9 L 9 6.5 L 9 1.5 M 7 9 L 7 13";
+                                    stroke: Family.muted;
+                                    stroke-width: 1.2px;
+                                    fill: transparent;
+                                }
+                            }
+                            // One touch area over the whole tab, on top: it gives the hover that shows the ×, does the left
+                            // click (the kit's TabItem swallows clicks and the × is under it) and the middle-click close,
+                            // like VS Code. A click on the × slot closes; the hover tint of that slot is drawn here.
+                            if !tab.pinned && tab-touch.has-hover && tab-touch.mouse-x > parent.width - 26px: Rectangle {
+                                x: parent.width - 26px;
+                                y: 2px;
+                                width: 24px;
+                                height: 28px;
+                                border-radius: Family.control-radius;
+                                background: Palette.foreground.with-alpha(0.1);
+                            }
+                            tab-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if self.mouse-x > parent.width - 26px && !tab.pinned {
+                                        root.close-tab(i);
+                                    } else {
+                                        root.switch-tab(i);
+                                    }
+                                    editor.focus-editor();
+                                }
+                                pointer-event(e) => {
+                                    // shortcut: pinning is by mouse only, add a shortcut when someone asks.
+                                    if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                                        root.menu-tab = i;
+                                        tab-menu.show({
+                                            x: self.absolute-position.x + self.mouse-x,
+                                            y: self.absolute-position.y + self.mouse-y,
+                                        });
+                                    }
+                                    if e.button == PointerEventButton.middle && e.kind == PointerEventKind.up {
+                                        root.close-tab(i);
+                                        editor.focus-editor();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    // More tabs to the right: fade the cut one out. It takes no clicks.
+                    if tabs-flick.content-width + tabs-flick.content-x > tabs-flick.width + 1px: Rectangle {
+                        x: tabs-flick.x + tabs-flick.width - 24px;
+                        y: 0px;
+                        width: 24px;
+                        height: parent.height - 1px;
+                        background: @linear-gradient(90deg, Palette.background.with-alpha(0) 0%, Palette.background 100%);
+                    }
+                }
+                for disk in root.notice != "" ? (root.disk-notice != "" ? [false, true] : [false])
+                    : (root.disk-notice != "" ? [true] : []): notice-bar := Rectangle {
+                    // Grows with a long message: cut short, the path of a kept copy could not be read.
+                    min-height: 32px;
+                    vertical-stretch: 0;
+                    // An offer is not an error: no red.
+                    property <bool> offer: disk ? root.disk-can-reload : root.notice-doc != 0;
+                    background: self.offer && !root.disk-discard-reload ? Palette.foreground.with-alpha(0.07) : Family.danger.with-alpha(0.12);
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 4px;
+                        spacing: 8px;
+                        if !notice-bar.offer || root.disk-discard-reload: VerticalLayout { alignment: center; AlertIcon { tone: Family.danger; } }
+                        VerticalLayout {
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            alignment: center;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: disk ? root.disk-notice : root.notice;
+                                wrap: word-wrap;
+                                min-width: 0px;
+                            }
+                        }
+                        if notice-bar.offer: VerticalLayout {
+                            alignment: center;
+                            GhostButton {
+                                text: disk ? (root.disk-discard-reload ? @tr("Reload and lose changes") : @tr("Reload")) : @tr("Convert to UTF-8");
+                                clicked => {
+                                    if disk {
+                                        root.reload-disk();
+                                    } else {
+                                        root.convert-utf8(root.notice-doc);
+                                    }
+                                    editor.focus-editor();
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            CloseButton {
+                                label: @tr("Dismiss");
+                                clicked => {
+                                    if disk {
+                                        root.dismiss-disk();
+                                    } else {
+                                        if root.notice-doc != 0 { root.notice-dismissed(root.notice-doc); }
+                                        root.notice = "";
+                                    }
+                                    editor.focus-editor();
+                                }
+                            }
+                        }
+                    }
+                }
+                // Room for the find bar, which is an overlay (it keeps its own keys) but must not cover the text.
+                // Its `y` places the bar: a long notice above it is taller than one line.
+                find-slot := Rectangle { height: !root.find-open ? 0px : root.find-replacing ? 88px : 44px; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    min-width: 0px;
+                    editor := Editor {
+                        finding: root.find-open;
+                        wrap: root.wrap;
+                        line-numbers: root.line-numbers;
+                        caret-line: root.status-line;
+                        font-size: root.text-size * 1px;
+                        suspended: root.viewing;
+                        redirect-focus => { md-view.focus-view(); }
+                        key(text, ctrl, shift, alt) => { return root.key(text, ctrl, shift, alt); }
+                        typed(t) => { root.typed(t); }
+                        mouse(kind, row, col, shift, ctrl) => { root.mouse(kind, row, col, shift, ctrl); }
+                        layout-changed => { root.layout-changed(); }
+                        pointer-moved(x, y) => { root.pointer-moved(x, y); }
+                        markdown: root.can-view;
+                        action(name) => { root.editor-action(name); }
+                        complete-pick(i) => { root.complete-pick(i); }
+                        complete-dismiss => { root.complete-dismiss(); }
+                    }
+                    // Always there, empty unless viewing, so the editor can hand it the focus.
+                    md-view := MarkdownView {
+                        visible: root.viewing;
+                        blocks: root.view-blocks;
+                        font-size: root.text-size * 1px;
+                        font-family: editor.font-family;
+                        link-clicked(url) => { root.link-clicked(url); }
+                    }
+                    // Nothing is open: an invitation to open something, over the empty editor.
+                    if !root.has-doc: Rectangle {
+                        background: Palette.background;
+                        TouchArea { }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 12px;
+                            Text {
+                                text: @tr("Open a file or a folder");
+                                font-size: Family.page-title;
+                                font-weight: Family.page-weight;
+                                horizontal-alignment: center;
+                            }
+                            // The shortcuts, one per line: keys on the right of the left column, what they do beside them.
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 12px;
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    for key in root.has-project ? ["Ctrl+E", "Ctrl+N"] : ["Ctrl+O", "Ctrl+Shift+O", "Ctrl+N"]: Text {
+                                        text: key;
+                                        font-weight: Family.section-weight;
+                                        horizontal-alignment: right;
+                                    }
+                                }
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    for what in root.has-project ? [@tr("Find a file in this folder"), @tr("New text")]
+                                        : [@tr("Open a file"), @tr("Open a folder"), @tr("New text")]: Text {
+                                        text: what;
+                                        color: Family.muted;
+                                    }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 8px;
+                                Button { text: @tr("Open file"); primary: true; clicked => { root.open-file(); } }
+                                Button { text: @tr("Open folder"); clicked => { root.open-folder(); } }
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: root.has-doc ? 24px : 0px;
+                    visible: root.has-doc;
+                    background: Palette.alternate-background;
+                    // `y` is explicit: a child with only a height is centered and would strike through the text.
+                    Rectangle { y: 0px; height: 1px; background: Palette.border; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 16px;
+                        Text {
+                            text: root.has-doc ? @tr("Ln {}, Col {}", root.status-line, root.status-column) : "";
+                            font-size: Family.caption;
+                            color: Family.muted;
+                            vertical-alignment: center;
+                        }
+                        if root.recording: HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle { width: 6px; height: 6px; border-radius: 3px; background: Family.danger; }
+                            }
+                            Text {
+                                text: @tr("Recording macro");
+                                font-size: Family.caption;
+                                vertical-alignment: center;
+                            }
+                        }
+                        // Takes the room that is left, and is the first thing cut in a narrow window.
+                        Text {
+                            text: root.lint-message;
+                            font-size: Family.caption;
+                            color: Family.muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                        }
+                        // Framed like the View button below.
+                        if root.lint-count > 0: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: lint-label.preferred-width + 20px;
+                                height: 18px;
+                                border-width: 1px;
+                                border-color: Palette.foreground.with-alpha(0.25);
+                                border-radius: Family.control-radius;
+                                accessible-role: button;
+                                accessible-label: lint-label.text;
+                                accessible-action-default => { root.open-problems(); }
+                                background: lint-touch.has-hover ? Palette.foreground.with-alpha(0.1) : transparent;
+                                lint-label := Text {
+                                    text: root.lint-count == 1 ? @tr("1 problem") : @tr("{} problems", root.lint-count);
+                                    font-size: Family.caption;
+                                    color: Family.warning;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                }
+                                lint-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-problems(); }
+                                }
+                            }
+                        }
+                        // Framed, so it reads as a button among the labels.
+                        if root.can-view: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: view-label.preferred-width + 20px;
+                                height: 18px;
+                                border-width: 1px;
+                                border-color: Palette.foreground.with-alpha(0.25);
+                                border-radius: Family.control-radius;
+                                accessible-role: button;
+                                accessible-label: @tr("Toggle the Markdown view (Ctrl+M)");
+                                accessible-action-default => { root.toggle-view(); }
+                                background: view-touch.has-hover ? Palette.foreground.with-alpha(0.1) : transparent;
+                                view-label := Text {
+                                    text: root.viewing ? @tr("Edit") : @tr("View");
+                                    font-size: Family.caption;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                }
+                                view-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-view(); }
+                                }
+                            }
+                        }
+                        // Framed like View beside it: it opens the list of types.
+                        if root.has-doc: VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: type-label.preferred-width + 20px;
+                                height: 18px;
+                                border-width: 1px;
+                                border-color: Palette.foreground.with-alpha(0.25);
+                                border-radius: Family.control-radius;
+                                accessible-role: button;
+                                accessible-label: @tr("File type: {}", type-label.text);
+                                accessible-action-default => { root.editor-action("file-type"); }
+                                background: type-touch.has-hover ? Palette.foreground.with-alpha(0.1) : transparent;
+                                type-label := Text {
+                                    text: root.status-language != "" ? root.status-language : @tr("Plain text");
+                                    font-size: Family.caption;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: center;
+                                }
+                                type-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.editor-action("file-type"); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Over the top right corner when there is no sidebar header to hold it.
+        if !(root.has-project && root.sidebar-visible): MenuButton {
+            x: root.width - self.width - 4px;
+            y: 2px;
+            label: @tr("Preferences");
+            clicked => { root.settings-open = true; }
+        }
+        // Inside the key scope, so the window's shortcuts and Alt work from its box too.
+        if root.find-open: FindBar {
+            // Over the strip kept for it under the tab row (and the notice).
+            x: root.has-project && root.sidebar-visible ? root.tree-width + 5px : 0px;
+            y: find-slot.y;
+            width: root.width - self.x;
+            missing: root.find-missing;
+            index: root.find-index;
+            total: root.find-total;
+            focus-seq: root.find-focus;
+            query-changed(q) => { root.find-changed(q); }
+            step(forward) => { root.find-step(forward); }
+            replacing: root.find-replacing;
+            match-case <=> root.find-case;
+            query <=> root.find-query;
+            case-changed => { root.find-case-changed(); }
+            replace(with) => { root.find-replace(with); }
+            replace-all(with) => { root.find-replace-all(with); }
+            dismiss => {
+                root.find-open = false;
+                editor.focus-editor();
+            }
+        }
+    }
+
+    // At the window's corner, so a position in the window is a position in it.
+    tab-menu := ContextMenuArea {
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+        Menu {
+            MenuItem {
+                title: root.tabs[root.menu-tab].pinned ? @tr("Unpin tab") : @tr("Pin tab");
+                activated => {
+                    root.pin-tab(root.menu-tab);
+                    editor.focus-editor();
+                }
+            }
+            MenuItem {
+                title: @tr("Close tab");
+                enabled: !root.tabs[root.menu-tab].pinned;
+                activated => {
+                    root.close-tab(root.menu-tab);
+                    editor.focus-editor();
+                }
+            }
+        }
+    }
+
+    tree-menu := ContextMenuArea {
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+        Menu {
+            MenuItem {
+                title: @tr("Open in file manager");
+                activated => {
+                    root.show-in-files(root.menu-rel);
+                    editor.focus-editor();
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Copy path");
+                activated => {
+                    root.copy-path(root.menu-rel);
+                    editor.focus-editor();
+                }
+            }
+            MenuItem {
+                title: @tr("Copy relative path");
+                activated => {
+                    editor.copy-text(root.menu-rel);
+                    editor.focus-editor();
+                }
+            }
+            MenuSeparator { }
+            // These two open a dialog, which takes the keyboard.
+            MenuItem {
+                title: @tr("Rename…");
+                activated => { root.ask-rename(root.menu-rel); }
+            }
+            MenuItem {
+                title: @tr("Move to Trash");
+                activated => { root.ask-delete(root.menu-rel); }
+            }
+        }
+    }
+
+    // The menu bar draws over the window when it is hidden and Alt brings it up.
+    menubar := AppMenuBar {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        menus: root.menus;
+        pinned: root.menu-bar;
+        chosen(entry) => { root.run-item(entry); }
+        closed => {
+            if root.find-open {
+                root.find-focus += 1;
+            } else {
+                editor.focus-editor();
+            }
+        }
+    }
+
+    // Overlays are the last children, outside the key scope, so they draw on top and keep their own keys.
+    if root.quick-open: QuickOpen {
+        width: root.width;
+        height: root.height;
+        results: root.quick-results;
+        has-project: root.has-project;
+        lines: root.quick-lines;
+        problems: root.quick-problems;
+        types: root.quick-types;
+        searching: root.quick-searching;
+        query-changed(q) => { root.quick-query-changed(q); }
+        accepted(i) => {
+            root.quick-open = false;
+            root.quick-accepted(i);
+            root.quick-closed();
+            editor.focus-editor();
+        }
+        dismiss => {
+            root.quick-open = false;
+            root.quick-closed();
+            editor.focus-editor();
+        }
+    }
+    if root.confirm-kind != 0: ConfirmDialog {
+        width: root.width;
+        height: root.height;
+        title: root.confirm-title;
+        body: root.confirm-body;
+        discard-label: root.confirm-discard;
+        save-label: root.confirm-save;
+        answer(a) => {
+            root.confirm-answer(a);
+            editor.focus-editor();
+        }
+    }
+    if root.rename-open: RenameDialog {
+        width: root.width;
+        height: root.height;
+        name: root.rename-name;
+        stem: root.rename-stem;
+        rename(to) => {
+            root.rename-open = false;
+            root.rename-accepted(to);
+            editor.focus-editor();
+        }
+        dismiss => {
+            root.rename-open = false;
+            editor.focus-editor();
+        }
+    }
+    if root.repeat-open: RepeatDialog {
+        width: root.width;
+        height: root.height;
+        times <=> root.repeat-times;
+        play(n) => {
+            root.repeat-open = false;
+            root.repeat-macro(n);
+            editor.focus-editor();
+        }
+        dismiss => {
+            root.repeat-open = false;
+            editor.focus-editor();
+        }
+    }
+    if root.settings-open: SettingsDialog {
+        width: root.width;
+        height: root.height;
+        color-scheme-index <=> root.color-scheme-index;
+        language-index <=> root.language-index;
+        wrap <=> root.wrap;
+        line-numbers <=> root.line-numbers;
+        text-size <=> root.text-size;
+        tab-size <=> root.tab-size;
+        indent-index <=> root.indent-index;
+        restore-tabs <=> root.restore-tabs;
+        menu-bar <=> root.menu-bar;
+        markdown-lint <=> root.markdown-lint;
+        auto-reload <=> root.auto-reload;
+        max-file-mb <=> root.max-file-mb;
+        dismiss => {
+            root.settings-open = false;
+            editor.focus-editor();
+        }
+        show-about => {
+            root.settings-open = false;
+            root.about-from-settings = true;
+            root.about-open = true;
+        }
+    }
+    // Closing About returns to Settings: re-creating the dialog gives its keys focus back, so Esc keeps working.
+    if root.about-open: About {
+        width: root.width;
+        height: root.height;
+        version: root.version;
+        dismiss => {
+            root.about-open = false;
+            root.settings-open = root.about-from-settings;
+            if !root.about-from-settings { editor.focus-editor(); }
+        }
+        open-website => { root.open-website(); }
+    }
+}

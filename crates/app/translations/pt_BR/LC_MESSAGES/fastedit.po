@@ -1,0 +1,920 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: pt_BR\n"
+
+msgctxt "Tr"
+msgid "{} is not a regular file, so it was not opened."
+msgstr "{} não é um arquivo comum e não foi aberto."
+
+msgctxt "Tr"
+msgid "{} is read-only: it looks binary."
+msgstr "{} é somente leitura: parece binário."
+
+msgctxt "Tr"
+msgid "{} is in {} and is saved back that way."
+msgstr "{} está em {} e será salvo assim."
+
+msgctxt "Main"
+msgid "Convert to UTF-8"
+msgstr "Converter para UTF-8"
+
+msgctxt "Tr"
+msgid "{} was not saved: Windows-1252 has no “{}”."
+msgstr "{} não foi salvo: o Windows-1252 não tem “{}”."
+
+msgctxt "Tr"
+msgid "{}: saving will change its old-style line breaks (lone carriage returns)."
+msgstr "{}: salvar vai alterar as quebras de linha no formato antigo (retornos de carro isolados)."
+
+msgctxt "Tr"
+msgid "No heading"
+msgstr "Sem título"
+
+msgctxt "Main"
+msgid "Format Markdown"
+msgstr "Formatar Markdown"
+
+msgctxt "Main"
+msgid "1 problem"
+msgstr "1 problema"
+
+msgctxt "Main"
+msgid "{} problems"
+msgstr "{} problemas"
+
+msgctxt "SettingsDialog"
+msgid "Lint and format Markdown"
+msgstr "Verificar e formatar Markdown"
+
+msgctxt "SettingsDialog"
+msgid "Fixes are made when you save."
+msgstr "As correções são feitas ao salvar."
+
+msgctxt "SettingsDialog"
+msgid "For bigger files, only the end can be opened, read-only."
+msgstr "Em arquivos maiores, só o final pode ser aberto, somente para leitura."
+
+msgctxt "QuickOpen"
+msgid "Filter problems"
+msgstr "Filtrar problemas"
+
+msgctxt "QuickOpen"
+msgid "No problem matches “{}”"
+msgstr "Nenhum problema corresponde a “{}”"
+
+msgctxt "QuickOpen"
+msgid "No problems found."
+msgstr "Nenhum problema encontrado."
+
+msgctxt "Tr"
+msgid "Ln {} · {}"
+msgstr "Lin {} · {}"
+
+msgctxt "Tr"
+msgid "Link to a missing file"
+msgstr "Link para um arquivo que não existe"
+
+msgctxt "Tr"
+msgid "Heading level skipped"
+msgstr "Nível de título pulado"
+
+msgctxt "Tr"
+msgid "Heading style should be #"
+msgstr "O título deve usar #"
+
+msgctxt "Tr"
+msgid "Different list marker"
+msgstr "Marcador de lista diferente"
+
+msgctxt "Tr"
+msgid "List item indented unlike its siblings"
+msgstr "Item de lista com recuo diferente dos irmãos"
+
+msgctxt "Tr"
+msgid "Wrong list indent"
+msgstr "Recuo de lista errado"
+
+msgctxt "Tr"
+msgid "Trailing spaces"
+msgstr "Espaços no fim da linha"
+
+msgctxt "Tr"
+msgid "Reversed link syntax"
+msgstr "Sintaxe de link invertida"
+
+msgctxt "Tr"
+msgid "$ before commands without output"
+msgstr "$ antes de comandos sem saída"
+
+msgctxt "Tr"
+msgid "No space after #"
+msgstr "Falta espaço depois de #"
+
+msgctxt "Tr"
+msgid "Several spaces after #"
+msgstr "Vários espaços depois de #"
+
+msgctxt "Tr"
+msgid "No space inside closing #"
+msgstr "Falta espaço dentro do # de fechamento"
+
+msgctxt "Tr"
+msgid "Several spaces inside closing #"
+msgstr "Vários espaços dentro do # de fechamento"
+
+msgctxt "Tr"
+msgid "Heading needs blank lines around it"
+msgstr "O título precisa de linhas em branco ao redor"
+
+msgctxt "Tr"
+msgid "Indented heading"
+msgstr "Título com recuo"
+
+msgctxt "Tr"
+msgid "Duplicate heading"
+msgstr "Título repetido"
+
+msgctxt "Tr"
+msgid "More than one top heading"
+msgstr "Mais de um título principal"
+
+msgctxt "Tr"
+msgid "Punctuation at the end of a heading"
+msgstr "Pontuação no fim de um título"
+
+msgctxt "Tr"
+msgid "Several spaces after >"
+msgstr "Vários espaços depois de >"
+
+msgctxt "Tr"
+msgid "List number out of order"
+msgstr "Número de lista fora de ordem"
+
+msgctxt "Tr"
+msgid "Several spaces after the list marker"
+msgstr "Vários espaços depois do marcador de lista"
+
+msgctxt "Tr"
+msgid "Code block needs blank lines around it"
+msgstr "O bloco de código precisa de linhas em branco ao redor"
+
+msgctxt "Tr"
+msgid "List needs blank lines around it"
+msgstr "A lista precisa de linhas em branco ao redor"
+
+msgctxt "Tr"
+msgid "Bare URL"
+msgstr "URL solta"
+
+msgctxt "Tr"
+msgid "Different horizontal rule style"
+msgstr "Estilo de linha horizontal diferente"
+
+msgctxt "Tr"
+msgid "Spaces inside emphasis marks"
+msgstr "Espaços dentro das marcas de ênfase"
+
+msgctxt "Tr"
+msgid "Spaces inside code span"
+msgstr "Espaços dentro do código"
+
+msgctxt "Tr"
+msgid "Spaces inside link text"
+msgstr "Espaços dentro do texto do link"
+
+msgctxt "Tr"
+msgid "Code block without a language"
+msgstr "Bloco de código sem linguagem"
+
+msgctxt "Tr"
+msgid "First line is not a top heading"
+msgstr "A primeira linha não é um título principal"
+
+msgctxt "Tr"
+msgid "Empty link"
+msgstr "Link vazio"
+
+msgctxt "Tr"
+msgid "Image without alt text"
+msgstr "Imagem sem texto alternativo"
+
+msgctxt "Tr"
+msgid "Different code block style"
+msgstr "Estilo de bloco de código diferente"
+
+msgctxt "Tr"
+msgid "No line break at the end of the file"
+msgstr "Falta quebra de linha no fim do arquivo"
+
+msgctxt "Tr"
+msgid "Different code fence style"
+msgstr "Estilo de cerca de código diferente"
+
+msgctxt "Tr"
+msgid "Different emphasis style"
+msgstr "Estilo de ênfase diferente"
+
+msgctxt "Tr"
+msgid "Different bold style"
+msgstr "Estilo de negrito diferente"
+
+msgctxt "Tr"
+msgid "Link to a heading that does not exist"
+msgstr "Link para um título que não existe"
+
+msgctxt "Tr"
+msgid "Different table pipe style"
+msgstr "Estilo de barras da tabela diferente"
+
+msgctxt "Tr"
+msgid "Wrong number of table cells"
+msgstr "Número errado de células na tabela"
+
+msgctxt "Tr"
+msgid "Table needs blank lines around it"
+msgstr "A tabela precisa de linhas em branco ao redor"
+
+msgctxt "Tr"
+msgid "{} is larger than {} MB, so it was not opened."
+msgstr "{} tem mais de {} MB e não foi aberto."
+
+msgctxt "Tr"
+msgid "Only its last {} MB can be opened, read-only."
+msgstr "Só é possível abrir os últimos {} MB, somente para leitura."
+
+msgctxt "Tr"
+msgid "Open the last {} MB"
+msgstr "Abrir os últimos {} MB"
+
+msgctxt "Tr"
+msgid "{} is read-only: only its last {} MB are shown."
+msgstr "{} é somente leitura: só os últimos {} MB são mostrados."
+
+msgctxt "SettingsDialog"
+msgid "Largest file (MB)"
+msgstr "Maior arquivo (MB)"
+
+msgctxt "Tr"
+msgid "Could not open {}: {}"
+msgstr "Não foi possível abrir {}: {}"
+
+msgctxt "Tr"
+msgid "Could not save {}: {}"
+msgstr "Não foi possível salvar {}: {}"
+
+msgctxt "Tr"
+msgid "Could not save {}: {}. Your text is in {}"
+msgstr "Não foi possível salvar {}: {}. Seu texto está em {}"
+
+msgctxt "Tr"
+msgid "{} changed on disk after it was opened. Save again to replace it with your version."
+msgstr "{} mudou no disco depois de aberto. Salve de novo para substituí-lo pela sua versão."
+
+msgctxt "Tr"
+msgid "{} changed on disk. Your unsaved edits are still here."
+msgstr "{} mudou no disco. Suas alterações não salvas continuam aqui."
+
+msgctxt "Tr"
+msgid "{} changed on disk."
+msgstr "{} mudou no disco."
+
+msgctxt "Tr"
+msgid "{} is missing from disk. The open text is still here."
+msgstr "{} não está mais no disco. O texto aberto continua aqui."
+
+msgctxt "Tr"
+msgid "{} now exceeds the file size limit."
+msgstr "{} agora excede o limite de tamanho de arquivo."
+
+msgctxt "Tr"
+msgid "{} is no longer a regular file."
+msgstr "{} não é mais um arquivo regular."
+
+msgctxt "Tr"
+msgid "Could not reload {}: {}"
+msgstr "Não foi possível recarregar {}: {}"
+
+msgctxt "Main"
+msgid "Reload"
+msgstr "Recarregar"
+
+msgctxt "Main"
+msgid "Reload and lose changes"
+msgstr "Recarregar e perder as alterações"
+
+msgctxt "Tr"
+msgid "{} is read-only, so it was not saved."
+msgstr "{} é somente leitura e não foi salvo."
+
+msgctxt "Tr"
+msgid "{} has no name yet. Save it first."
+msgstr "{} ainda não tem nome. Salve-o primeiro."
+
+msgctxt "Tr"
+msgid "{} is also open in another tab with unsaved changes."
+msgstr "{} também está aberto em outra aba com alterações não salvas."
+
+msgctxt "Tr"
+msgid "{} has unsaved changes."
+msgstr "{} tem alterações não salvas."
+
+msgctxt "Tr"
+msgid "{} files have unsaved changes."
+msgstr "{} arquivos têm alterações não salvas."
+
+msgctxt "Tr"
+msgid "{} was not found."
+msgstr "{} não foi encontrado."
+
+msgctxt "Tr"
+msgid "Untitled"
+msgstr "Sem título"
+
+msgctxt "Tr"
+msgid "Your changes are lost if you close it without saving."
+msgstr "Suas alterações serão perdidas se você fechar sem salvar."
+
+msgctxt "Tr"
+msgid "Don't save"
+msgstr "Não salvar"
+
+msgctxt "Tr"
+msgid "Save"
+msgstr "Salvar"
+
+msgctxt "Tr"
+msgid "Save all"
+msgstr "Salvar tudo"
+
+msgctxt "Tr"
+msgid "Discard all"
+msgstr "Descartar tudo"
+
+msgctxt "Main"
+msgid "Preferences"
+msgstr "Preferências"
+
+msgctxt "Main"
+msgid "File"
+msgstr "Arquivo"
+
+msgctxt "Main"
+msgid "Open file…"
+msgstr "Abrir arquivo…"
+
+msgctxt "Main"
+msgid "Open folder…"
+msgstr "Abrir pasta…"
+
+msgctxt "Main"
+msgid "Save"
+msgstr "Salvar"
+
+msgctxt "Main"
+msgid "Save as…"
+msgstr "Salvar como…"
+
+msgctxt "Main"
+msgid "Quit"
+msgstr "Sair"
+
+msgctxt "Main"
+msgid "Undo"
+msgstr "Desfazer"
+
+msgctxt "Main"
+msgid "Redo"
+msgstr "Refazer"
+
+msgctxt "Main"
+msgid "Cut"
+msgstr "Recortar"
+
+msgctxt "Main"
+msgid "Copy"
+msgstr "Copiar"
+
+msgctxt "Main"
+msgid "Paste"
+msgstr "Colar"
+
+msgctxt "Main"
+msgid "Select all"
+msgstr "Selecionar tudo"
+
+msgctxt "Main"
+msgid "Sort lines"
+msgstr "Ordenar linhas"
+
+msgctxt "Main"
+msgid "Record macro"
+msgstr "Gravar macro"
+
+msgctxt "Main"
+msgid "Play macro"
+msgstr "Executar macro"
+
+msgctxt "Main"
+msgid "Recording macro"
+msgstr "Gravando macro"
+
+msgctxt "RepeatDialog"
+msgid "Play macro"
+msgstr "Executar macro"
+
+msgctxt "RepeatDialog"
+msgid "Play to end of file"
+msgstr "Executar até o fim do arquivo"
+
+msgctxt "RepeatDialog"
+msgid "Times"
+msgstr "Vezes"
+
+msgctxt "RepeatDialog"
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgctxt "RepeatDialog"
+msgid "Play"
+msgstr "Executar"
+
+msgctxt "Main"
+msgid "Preferences…"
+msgstr "Preferências…"
+
+msgctxt "Main"
+msgid "Find"
+msgstr "Localizar"
+
+msgctxt "Main"
+msgid "Find in file"
+msgstr "Localizar no arquivo"
+
+msgctxt "Main"
+msgid "Replace in file"
+msgstr "Substituir no arquivo"
+
+msgctxt "Main"
+msgid "Go to file…"
+msgstr "Ir para arquivo…"
+
+msgctxt "Main"
+msgid "Search in folder…"
+msgstr "Buscar na pasta…"
+
+msgctxt "Main"
+msgid "Menu bar"
+msgstr "Barra de menus"
+
+msgctxt "Main"
+msgid "File tree"
+msgstr "Árvore de arquivos"
+
+msgctxt "Main"
+msgid "Markdown view"
+msgstr "Visualização do Markdown"
+
+msgctxt "Main"
+msgid "File type…"
+msgstr "Tipo de arquivo…"
+
+msgctxt "Main"
+msgid "File type: {}"
+msgstr "Tipo de arquivo: {}"
+
+msgctxt "QuickOpen"
+msgid "Search file types"
+msgstr "Pesquisar tipos de arquivo"
+
+msgctxt "QuickOpen"
+msgid "No type matches “{}”"
+msgstr "Nenhum tipo corresponde a “{}”"
+
+msgctxt "Main"
+msgid "Zoom in"
+msgstr "Aumentar zoom"
+
+msgctxt "Main"
+msgid "Zoom out"
+msgstr "Diminuir zoom"
+
+msgctxt "Main"
+msgid "Reset zoom"
+msgstr "Zoom padrão"
+
+msgctxt "Main"
+msgid "Next tab"
+msgstr "Próxima aba"
+
+msgctxt "Main"
+msgid "Previous tab"
+msgstr "Aba anterior"
+
+msgctxt "Main"
+msgid "Help"
+msgstr "Ajuda"
+
+msgctxt "Main"
+msgid "About FastEdit"
+msgstr "Sobre o FastEdit"
+
+msgctxt "menu"
+msgid "View"
+msgstr "Exibir"
+
+msgctxt "SettingsDialog"
+msgid "Menu bar"
+msgstr "Barra de menus"
+
+msgctxt "Main"
+msgid "Close tab"
+msgstr "Fechar aba"
+
+msgctxt "Main"
+msgid "Pin tab"
+msgstr "Fixar aba"
+
+msgctxt "Main"
+msgid "Open in file manager"
+msgstr "Abrir no gerenciador de arquivos"
+
+msgctxt "Main"
+msgid "Copy path"
+msgstr "Copiar caminho"
+
+msgctxt "Main"
+msgid "Copy relative path"
+msgstr "Copiar caminho relativo"
+
+msgctxt "Main"
+msgid "Rename…"
+msgstr "Renomear…"
+
+msgctxt "Main"
+msgid "Move to Trash"
+msgstr "Mover para a lixeira"
+
+msgctxt "RenameDialog"
+msgid "Rename"
+msgstr "Renomear"
+
+msgctxt "RenameDialog"
+msgid "New name"
+msgstr "Novo nome"
+
+msgctxt "RenameDialog"
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgctxt "Tr"
+msgid "{} already exists, so nothing was renamed."
+msgstr "{} já existe, então nada foi renomeado."
+
+msgctxt "Tr"
+msgid "“{}” is not a file name."
+msgstr "“{}” não é um nome de arquivo."
+
+msgctxt "Tr"
+msgid "Could not rename {}: {}"
+msgstr "Não foi possível renomear {}: {}"
+
+msgctxt "Tr"
+msgid "Move {} to the Trash?"
+msgstr "Mover {} para a lixeira?"
+
+msgctxt "Tr"
+msgid "You can restore it from the Trash."
+msgstr "Você pode restaurar pela lixeira."
+
+msgctxt "Tr"
+msgid "Everything in the folder goes with it. You can restore it from the Trash."
+msgstr "Tudo que está na pasta vai junto. Você pode restaurar pela lixeira."
+
+msgctxt "Tr"
+msgid "Move to Trash"
+msgstr "Mover para a lixeira"
+
+msgctxt "Tr"
+msgid "Could not move {} to the Trash: {}"
+msgstr "Não foi possível mover {} para a lixeira: {}"
+
+msgctxt "Main"
+msgid "Unpin tab"
+msgstr "Desafixar aba"
+
+msgctxt "Main"
+msgid "Pinned"
+msgstr "Fixada"
+
+msgctxt "Main"
+msgid "Dismiss"
+msgstr "Dispensar"
+
+msgctxt "Main"
+msgid "Open a file or a folder"
+msgstr "Abra um arquivo ou uma pasta"
+
+msgctxt "Main"
+msgid "Find a file in this folder"
+msgstr "Procurar um arquivo nesta pasta"
+
+msgctxt "Main"
+msgid "Open a file"
+msgstr "Abrir um arquivo"
+
+msgctxt "Main"
+msgid "Open a folder"
+msgstr "Abrir uma pasta"
+
+msgctxt "Main"
+msgid "New text"
+msgstr "Novo texto"
+
+msgctxt "Editor"
+msgid "Cut"
+msgstr "Recortar"
+
+msgctxt "Editor"
+msgid "Copy"
+msgstr "Copiar"
+
+msgctxt "Editor"
+msgid "Paste"
+msgstr "Colar"
+
+msgctxt "Editor"
+msgid "Select all"
+msgstr "Selecionar tudo"
+
+msgctxt "Editor"
+msgid "Sort lines"
+msgstr "Ordenar linhas"
+
+msgctxt "Editor"
+msgid "Markdown"
+msgstr "Markdown"
+
+msgctxt "Editor"
+msgid "Format Markdown"
+msgstr "Formatar Markdown"
+
+msgctxt "Editor"
+msgid "Compact table"
+msgstr "Compactar tabela"
+
+msgctxt "Editor"
+msgid "Align table"
+msgstr "Alinhar tabela"
+
+msgctxt "Editor"
+msgid "CSV/TSV to table"
+msgstr "CSV/TSV para tabela"
+
+msgctxt "Editor"
+msgid "Link"
+msgstr "Link"
+
+msgctxt "Editor"
+msgid "Code block"
+msgstr "Bloco de código"
+
+msgctxt "Editor"
+msgid "Alert"
+msgstr "Alerta"
+
+msgctxt "Editor"
+msgid "Note"
+msgstr "Nota"
+
+msgctxt "Editor"
+msgid "Important"
+msgstr "Importante"
+
+msgctxt "Editor"
+msgid "Warning"
+msgstr "Aviso"
+
+msgctxt "Editor"
+msgid "Tip"
+msgstr "Dica"
+
+msgctxt "Editor"
+msgid "Numbered list"
+msgstr "Lista numerada"
+
+msgctxt "Editor"
+msgid "Bulleted list"
+msgstr "Lista com marcadores"
+
+msgctxt "Main"
+msgid "Open file"
+msgstr "Abrir arquivo"
+
+msgctxt "Main"
+msgid "Open folder"
+msgstr "Abrir pasta"
+
+msgctxt "Main"
+msgid "Ln {}, Col {}"
+msgstr "Lin {}, Col {}"
+
+msgctxt "Main"
+msgid "Plain text"
+msgstr "Texto simples"
+
+msgctxt "Main"
+msgid "View"
+msgstr "Visualizar"
+
+msgctxt "Main"
+msgid "Edit"
+msgstr "Editar"
+
+msgctxt "Main"
+msgid "Toggle the Markdown view (Ctrl+M)"
+msgstr "Alternar a visualização do Markdown (Ctrl+M)"
+
+msgctxt "Main"
+msgid "Resize the file tree"
+msgstr "Redimensionar a árvore de arquivos"
+
+msgctxt "Main"
+msgid "Hide the file tree"
+msgstr "Ocultar a árvore de arquivos"
+
+msgctxt "Main"
+msgid "Show the file tree"
+msgstr "Mostrar a árvore de arquivos"
+
+msgctxt "ConfirmDialog"
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgctxt "QuickOpen"
+msgid "Search files in this folder"
+msgstr "Pesquisar arquivos nesta pasta"
+
+msgctxt "QuickOpen"
+msgid "Search open files"
+msgstr "Pesquisar arquivos abertos"
+
+msgctxt "QuickOpen"
+msgid "No file matches “{}”"
+msgstr "Nenhum arquivo corresponde a “{}”"
+
+msgctxt "QuickOpen"
+msgid "This folder has no files to show."
+msgstr "Esta pasta não tem arquivos para mostrar."
+
+msgctxt "QuickOpen"
+msgid "Open a folder to search its files."
+msgstr "Abra uma pasta para pesquisar os arquivos dela."
+
+msgctxt "QuickOpen"
+msgid "Search text in this folder"
+msgstr "Pesquisar texto nesta pasta"
+
+msgctxt "QuickOpen"
+msgid "Search text in open files"
+msgstr "Pesquisar texto nos arquivos abertos"
+
+msgctxt "QuickOpen"
+msgid "No line contains “{}”"
+msgstr "Nenhuma linha contém “{}”"
+
+msgctxt "QuickOpen"
+msgid "Type at least 2 characters to search the files."
+msgstr "Digite pelo menos 2 caracteres para pesquisar os arquivos."
+
+msgctxt "QuickOpen"
+msgid "Searching…"
+msgstr "Pesquisando…"
+
+msgctxt "FindBar"
+msgid "Find in this file"
+msgstr "Localizar neste arquivo"
+
+msgctxt "FindBar"
+msgid "Match case (Alt+C)"
+msgstr "Diferenciar maiúsculas (Alt+C)"
+
+msgctxt "FindBar"
+msgid "Replace with"
+msgstr "Substituir por"
+
+msgctxt "FindBar"
+msgid "Replace"
+msgstr "Substituir"
+
+msgctxt "FindBar"
+msgid "Replace all"
+msgstr "Substituir tudo"
+
+msgctxt "FindBar"
+msgid "No match"
+msgstr "Nenhuma ocorrência"
+
+msgctxt "FindBar"
+msgid "{} of {}"
+msgstr "{} de {}"
+
+msgctxt "FindBar"
+msgid "Previous match"
+msgstr "Ocorrência anterior"
+
+msgctxt "FindBar"
+msgid "Next match"
+msgstr "Próxima ocorrência"
+
+msgctxt "FindBar"
+msgid "Close"
+msgstr "Fechar"
+
+msgctxt "SettingsDialog"
+msgid "Preferences"
+msgstr "Preferências"
+
+msgctxt "SettingsDialog"
+msgid "Appearance"
+msgstr "Aparência"
+
+msgctxt "SettingsDialog"
+msgid "System"
+msgstr "Sistema"
+
+msgctxt "SettingsDialog"
+msgid "Light"
+msgstr "Claro"
+
+msgctxt "SettingsDialog"
+msgid "Dark"
+msgstr "Escuro"
+
+msgctxt "SettingsDialog"
+msgid "Language"
+msgstr "Idioma"
+
+msgctxt "SettingsDialog"
+msgid "Word wrap"
+msgstr "Quebra de linha"
+
+msgctxt "SettingsDialog"
+msgid "Line numbers"
+msgstr "Números de linha"
+
+msgctxt "SettingsDialog"
+msgid "Reopen a folder's files"
+msgstr "Reabrir arquivos da pasta"
+
+msgctxt "SettingsDialog"
+msgid "Automatically reload changed files"
+msgstr "Recarregar arquivos alterados automaticamente"
+
+msgctxt "SettingsDialog"
+msgid "Text size"
+msgstr "Tamanho do texto"
+
+msgctxt "SettingsDialog"
+msgid "Indent with"
+msgstr "Indentar com"
+
+msgctxt "SettingsDialog"
+msgid "Spaces"
+msgstr "Espaços"
+
+msgctxt "SettingsDialog"
+msgid "Tabs"
+msgstr "Tabulações"
+
+msgctxt "SettingsDialog"
+msgid "Tab width"
+msgstr "Largura da tabulação"
+
+msgctxt "SettingsDialog"
+msgid "About"
+msgstr "Sobre"
+
+msgctxt "SettingsDialog"
+msgid "Close"
+msgstr "Fechar"
+
+msgctxt "About"
+msgid "A light and fast editor for Markdown and source code."
+msgstr "Um editor leve e rápido para Markdown e código-fonte."
+
+msgctxt "AboutCard"
+msgid "Version {}"
+msgstr "Versão {}"
+
+msgctxt "AboutCard"
+msgid "Author: {}"
+msgstr "Autor: {}"
+
+msgctxt "AboutCard"
+msgid "License: {}"
+msgstr "Licença: {}"
+
+msgctxt "AboutCard"
+msgid "Close"
+msgstr "Fechar"

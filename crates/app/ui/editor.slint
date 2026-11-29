@@ -1,0 +1,528 @@
+// The text surface. Rust owns the text, the caret and the selection (crates/core/src/editor.rs); this file only draws
+// what Rust hands over and forwards keys and mouse. It draws the visual rows in view as colored `Text` items, the
+// selection as rectangles behind them, and the caret on top, so a key costs the same in a 10-line note and a
+// 10 000-line file: Slint never lays out the whole text.
+// Needs a monospace font: a column is `char-width` wide everywhere, which is how a click becomes a row and a column.
+import { Palette } from "std-widgets.slint";
+import { Family } from "family.slint";
+
+// One run of one visual row: `row` counts from the top of the file, `col` from the left edge of the text.
+export struct Span { row: int, col: int, text: string, role: int }
+// The selected columns of one visual row.
+export struct SelRect { row: int, col: int, len: int }
+// A line number: drawn beside visual row `row`, which is the first row of line `line` (counted from 1).
+export struct GutterRow { row: int, line: int }
+
+// The colors of the highlight roles (the `Role` enum in crates/core). Literal on purpose: they label code, not status,
+// so they are data like a chart's series, and each has a light and a dark value that reads on the window background.
+export global Syntax {
+    // The fill behind selected and found text. A faint blue, not the accent: a green accent over green code reads as
+    // "success". Faint enough that links and dimmed markup stay readable on it.
+    out property <color> selection: Family.dark ? #7aa6f038 : #2f6fdb24;
+    public pure function color(role: int) -> color {
+        if role == 1 { return Family.dark ? #8b949e : #656d76; }
+        if role == 2 { return Family.dark ? #79c0ff : #0550ae; }
+        if role == 3 { return Family.dark ? #a5d6ff : #0a3069; }
+        if role == 4 { return Family.dark ? #a5d6ff : #0a3069; }
+        if role == 5 { return Family.dark ? #7ee787 : #116329; }
+        if role == 6 { return Family.dark ? #79c0ff : #0550ae; }
+        if role == 7 { return Family.dark ? #569cd6 : #0550ae; }
+        if role == 8 { return Family.dark ? #d2a8ff : #8250df; }
+        if role == 9 { return Family.dark ? #ffa657 : #953800; }
+        return Palette.foreground;
+    }
+}
+
+export component Editor inherits Rectangle {
+    // The measuring probes below are huge (one is a character at 1000x the font size). Without explicit hints the
+    // editor would report their natural size to the layout it sits in and grow to thousands of pixels.
+    preferred-width: 0px;
+    preferred-height: 0px;
+    min-width: 0px;
+    min-height: 0px;
+    in property <[Span]> spans;
+    in property <[SelRect]> selection;
+    // The find bar is open.
+    in property <bool> finding;
+    // Rust's count of visual rows and the longest row (in columns, used when the text does not wrap).
+    in property <int> total-rows: 1;
+    in property <int> max-cols: 0;
+    in property <int> caret-row: 0;
+    in property <int> caret-col: 0;
+    in property <bool> wrap: true;
+    // Line numbers in a strip left of the text. The strip is outside the scrolling area, so the text's columns, the
+    // clicks and the caret do not know about it: the area is just narrower.
+    in property <bool> line-numbers: false;
+    in property <[GutterRow]> gutter-rows;
+    // Digits of the highest line number (at least 2), so the strip is as wide as it needs and no wider.
+    in property <int> gutter-digits: 2;
+    // The line the caret is on (from 1); its number is drawn in full strength.
+    in property <int> caret-line: 1;
+    out property <length> gutter: root.line-numbers ? (root.gutter-digits + 2) * root.char-width : 0px;
+    in property <length> font-size: 14px;
+    in property <string> font-family: "DejaVu Sans Mono";
+    // Measured from 100 characters, so a column is exact to a hundredth of a pixel.
+    out property <length> char-width: probe.preferred-width / 100;
+    // The row pitch: a quarter more than the font's own line, for air between lines, in whole pixels so row 7000 does not
+    // drift. Slint reports a height rounded up to whole pixels, so one line is measured at 1000x the font size.
+    out property <length> line-height: Math.round(tall-probe.preferred-height / 1000 * 1.25 / 1px) * 1px;
+    // Until the font is measured a column has no width: wrap at 80 rather than dividing by zero.
+    out property <int> cols: !root.wrap ? 1000000 : root.char-width <= 0px ? 80
+        : max(1, Math.floor((flick.width - 2 * root.pad) / root.char-width));
+    // Where column 0 is, in the scrolled content.
+    private property <length> left: root.pad;
+    out property <int> first-row: max(0, Math.floor(-flick.content-y / root.line-height));
+    out property <int> visible-rows: Math.ceil(flick.height / root.line-height) + 1;
+    out property <bool> has-focus: sink.has-focus;
+    // The scroll position, kept per tab by Rust (a tab comes back as it was left).
+    out property <length> scroll: flick.content-y;
+    public function scroll-to(y: length) {
+        flick.content-y = clamp(y, min(0px, flick.height - flick.content-height), 0px);
+    }
+    // A key that is not text. Rust answers true when it used it; a false lets the key through (a letter reaches `typed`).
+    callback key(string, bool, bool, bool) -> bool;
+    // Text typed or pasted: it arrives through the hidden input so dead keys and input methods work.
+    callback typed(string);
+    // kind 0 press, 1 move with the button down, 2 release, 3 move with no button; then row, column, Shift, Ctrl.
+    callback mouse(int, int, int, bool, bool);
+    // The link under the pointer, and whether Ctrl was down at its last move.
+    in property <[SelRect]> hovered;
+    private property <bool> ctrl-held;
+    // Slint picks the pointer shape only on a mouse event: Rust replays a move at this window position.
+    callback pointer-moved(length, length);
+    function set-ctrl(down: bool) {
+        root.ctrl-held = down;
+        if pointer.has-hover {
+            root.pointer-moved(pointer.absolute-position.x + pointer.mouse-x, pointer.absolute-position.y + pointer.mouse-y);
+        }
+    }
+    // The link targets in view that name a file that is not there.
+    in property <[SelRect]> broken;
+    // What the Markdown lint found in view.
+    in property <[SelRect]> lints;
+    // The other matches of the find bar; the current one is the selection.
+    in property <[SelRect]> matches;
+    // The width, the scroll position or the font changed: the rows in view are different.
+    callback layout-changed();
+    // The link targets offered at the caret; empty means no list.
+    in property <[string]> completions;
+    in-out property <int> completion-index;
+    callback complete-pick(int);
+    callback complete-dismiss();
+    // The first of the (at most 8) rows shown, so the picked one is always among them.
+    private property <int> completion-top: max(0, root.completion-index - 7);
+    private property <length> popup-w: min(40 * root.char-width, flick.width);
+    private property <length> popup-h: min(8, root.completions.length) * root.line-height + 2px;
+    // Below the caret's row; above it when there is no room below.
+    private property <bool> popup-above: root.pad + root.caret-y + root.line-height + root.popup-h > flick.height - flick.content-y
+        && root.pad + root.caret-y - root.popup-h >= -flick.content-y;
+    // The right-click menu's text actions: "sort", "compact", "align", "convert".
+    callback action(string);
+    in property <bool> markdown;
+    // Set by Rust: `selection` only holds the part in view.
+    in property <bool> has-selection;
+    // The Markdown view is on top: keys must not reach the text hidden under it, so focus goes to the view instead.
+    in property <bool> suspended;
+    callback redirect-focus();
+    public function focus-editor() {
+        if root.suspended { root.redirect-focus(); } else { sink.focus(); }
+    }
+    public function paste() { sink.paste(); }
+    // Puts `t` on the clipboard through a hidden input, which owns the platform's clipboard code.
+    public function copy-text(t: string) {
+        clip.text = t;
+        clip.select-all();
+        clip.copy();
+        clip.text = "";
+    }
+    // Scrolls so the caret is in view. Called after what the person does, not after every layout: it would fight the wheel.
+    public function reveal() {
+        if root.caret-y < -flick.content-y {
+            flick.content-y = -root.caret-y;
+        } else if root.caret-y + root.line-height + 2 * root.pad > -flick.content-y + flick.height {
+            flick.content-y = flick.height - root.caret-y - root.line-height - 2 * root.pad;
+        }
+        if !root.wrap {
+            if root.caret-x < -flick.content-x {
+                flick.content-x = -root.caret-x;
+            } else if root.caret-x + 2 * root.pad > -flick.content-x + flick.width {
+                flick.content-x = flick.width - root.caret-x - 2 * root.pad;
+            }
+        }
+    }
+    // Space between the text and the edges of its area; a caret 8 px from the file tree's divider felt cramped.
+    private property <length> pad: 16px;
+    private property <bool> scrollable: flick.content-height > flick.height + 1px;
+    private property <length> thumb-h: max(24px, flick.height * flick.height / flick.content-height);
+    private property <length> thumb-y: (flick.height - root.thumb-h) * (-flick.content-y) / max(1px, flick.content-height - flick.height);
+    // Puts the view where the scroll thumb's centre would be at `y`, so a click in the strip jumps and a drag follows.
+    function scroll-thumb-to(y: length) {
+        flick.content-y = -Math.clamp((y - root.thumb-h / 2) / max(1px, flick.height - root.thumb-h), 0, 1)
+            * (flick.content-height - flick.height);
+    }
+    private property <length> caret-x: root.caret-col * root.char-width;
+    private property <length> caret-y: root.caret-row * root.line-height;
+    private property <bool> blink: true;
+    changed cols => { root.layout-changed(); }
+    changed first-row => { root.layout-changed(); }
+    changed visible-rows => { root.layout-changed(); }
+    changed char-width => { root.layout-changed(); }
+    // With no wrap the width in columns does not change, but the rows in view still need their numbers.
+    changed line-numbers => { root.layout-changed(); }
+    // A caret that has just moved is shown, so it never vanishes under the eye.
+    changed caret-row => { root.blink = true; }
+    changed caret-col => { root.blink = true; }
+
+    pure function row-at(y: length) -> int { return max(0, Math.floor((y - root.pad) / root.line-height)); }
+    pure function col-at(x: length) -> int { return max(0, Math.round((x - root.left) / root.char-width)); }
+    // The right-click menu goes through `key`, so it takes the same clipboard path as the shortcuts.
+    public function shortcut(letter: string, shift: bool) {
+        sink.focus();
+        root.key(letter, true, shift, false);
+        root.refocus = true;
+    }
+
+    function run(name: string) {
+        sink.focus();
+        root.action(name);
+        root.refocus = true;
+    }
+
+    // A menu that closes after its item ran takes the keyboard with it (seen from a submenu): ask for it again.
+    property <bool> refocus;
+    Timer {
+        interval: 30ms;
+        running: root.refocus;
+        triggered => {
+            root.refocus = false;
+            root.focus-editor();
+        }
+    }
+
+    // The probes only measure. Zero size, or the window would grow to their natural size.
+    probe := Text {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        font-family: root.font-family;
+        font-size: root.font-size;
+        text: "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000";
+    }
+    tall-probe := Text {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        font-family: root.font-family;
+        font-size: root.font-size * 1000;
+        text: "0";
+    }
+    Timer {
+        interval: 530ms;
+        running: sink.has-focus;
+        triggered => { root.blink = !root.blink; }
+    }
+    // Copy only. Invisible, so it is never laid out: in `sink` a 10 MB copy took seconds and 1 GB of memory. Paste stays
+    // in `sink`, which is faster at it.
+    clip := TextInput {
+        visible: false;
+        width: 0px;
+        height: 0px;
+        single-line: false;
+        wrap: no-wrap;
+    }
+    flick := Flickable {
+        x: root.gutter;
+        width: root.width - root.gutter;
+        height: root.height;
+        // The wheel scrolls; a drag selects text, so it must not move the view.
+        interactive: false;
+        content-height: max(self.height, 2 * root.pad + root.total-rows * root.line-height);
+        content-width: root.wrap ? self.width : max(self.width, 2 * root.pad + (root.max-cols + 1) * root.char-width);
+
+        // The row the caret is on, to find it again at a glance. Not while text is selected: two highlights would fight.
+        if sink.has-focus && root.selection.length == 0: Rectangle {
+            x: 0px;
+            y: root.pad + root.caret-y;
+            width: flick.content-width;
+            height: root.line-height;
+            background: Palette.foreground.with-alpha(0.05);
+        }
+
+        for m in root.matches: Rectangle {
+            visible: root.finding;
+            x: root.left + m.col * root.char-width;
+            y: root.pad + m.row * root.line-height;
+            width: m.len * root.char-width;
+            height: root.line-height;
+            background: Syntax.selection;
+        }
+        for s in root.selection: Rectangle {
+            x: root.left + s.col * root.char-width;
+            y: root.pad + s.row * root.line-height;
+            width: s.len * root.char-width;
+            height: root.line-height;
+            background: Syntax.selection;
+            // While finding, the match is framed: the faint fill alone is easy to miss.
+            border-width: root.finding ? 1px : 0px;
+            border-color: Palette.accent-background;
+        }
+        for s in root.spans: Text {
+            x: root.left + s.col * root.char-width;
+            y: root.pad + s.row * root.line-height;
+            height: root.line-height;
+            vertical-alignment: center;
+            text: s.text;
+            color: Syntax.color(s.role);
+            font-family: root.font-family;
+            font-size: root.font-size;
+            wrap: no-wrap;
+        }
+        // Under the broken links, which say more. At least a column wide: a blank line can be the problem.
+        for l in root.lints: Rectangle {
+            x: root.left + l.col * root.char-width;
+            y: root.pad + (l.row + 1) * root.line-height - 2px;
+            width: max(1, l.len) * root.char-width;
+            height: 2px;
+            background: Family.warning.with-alpha(0.7);
+        }
+        for b in root.broken: Rectangle {
+            x: root.left + b.col * root.char-width;
+            y: root.pad + (b.row + 1) * root.line-height - 2px;
+            width: b.len * root.char-width;
+            height: 1px;
+            background: Family.danger;
+        }
+        for h in root.hovered: Rectangle {
+            visible: pointer.has-hover;
+            x: root.left + h.col * root.char-width;
+            y: root.pad + (h.row + 1) * root.line-height - 2px;
+            width: h.len * root.char-width;
+            height: 1px;
+            background: Syntax.color(3);
+        }
+        Rectangle {
+            visible: sink.has-focus && root.blink;
+            x: root.left + root.caret-x;
+            y: root.pad + root.caret-y;
+            width: 2px;
+            height: root.line-height;
+            background: Palette.foreground;
+        }
+        pointer := TouchArea {
+            width: flick.content-width;
+            height: flick.content-height;
+            mouse-cursor: root.ctrl-held && root.hovered.length > 0 ? MouseCursor.pointer : MouseCursor.text;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.move && !self.pressed {
+                    root.ctrl-held = e.modifiers.control;
+                    root.mouse(3, root.row-at(self.mouse-y), root.col-at(self.mouse-x), false, root.ctrl-held);
+                    return;
+                }
+                // Leaves the caret and the selection where they are: Cut and Copy act on them.
+                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                    sink.focus();
+                    menu.show({ x: root.gutter + self.mouse-x + flick.content-x, y: self.mouse-y + flick.content-y });
+                }
+                if e.button != PointerEventButton.left { return; }
+                if e.kind == PointerEventKind.down {
+                    sink.focus();
+                    root.mouse(0, root.row-at(self.mouse-y), root.col-at(self.mouse-x), e.modifiers.shift, e.modifiers.control);
+                } else if e.kind == PointerEventKind.up {
+                    root.mouse(2, root.row-at(self.mouse-y), root.col-at(self.mouse-x), false, false);
+                }
+            }
+            moved => {
+                if self.pressed {
+                    root.mouse(1, root.row-at(self.mouse-y), root.col-at(self.mouse-x), false, false);
+                }
+            }
+        }
+        // Receives what is typed. It sits at the caret so an input method opens its window there, is invisible, and is
+        // emptied after every edit: the text lives in Rust.
+        sink := TextInput {
+            x: root.left + root.caret-x;
+            y: root.pad + root.caret-y;
+            width: 1px;
+            height: root.line-height;
+            opacity: 0;
+            // Multi-line, or a paste arrives with its line breaks turned into spaces. No wrap: a big paste would be laid
+            // out one character per line in a 1 px box.
+            single-line: false;
+            wrap: no-wrap;
+            font-family: root.font-family;
+            font-size: root.font-size;
+            key-pressed(event) => {
+                if event.text == Key.Menu {
+                    menu.show({ x: root.gutter + self.x + flick.content-x, y: self.y + self.height + flick.content-y });
+                    return accept;
+                }
+                if event.text == Key.Control || event.text == Key.ControlR {
+                    root.set-ctrl(true);
+                }
+                // The open list takes these keys, unmodified: Shift+Up still selects and Shift+Tab still outdents.
+                if root.completions.length > 0 && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.alt {
+                    if event.text == Key.UpArrow {
+                        root.completion-index = max(0, root.completion-index - 1);
+                        return accept;
+                    }
+                    if event.text == Key.DownArrow {
+                        root.completion-index = min(root.completions.length - 1, root.completion-index + 1);
+                        return accept;
+                    }
+                    if event.text == Key.Return || event.text == Key.Tab {
+                        root.complete-pick(root.completion-index);
+                        return accept;
+                    }
+                    if event.text == Key.Escape {
+                        root.complete-dismiss();
+                        return accept;
+                    }
+                }
+                if root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) {
+                    return accept;
+                }
+                return reject;
+            }
+            key-released(event) => {
+                if event.text == Key.Control || event.text == Key.ControlR {
+                    root.set-ctrl(false);
+                }
+                return reject;
+            }
+            edited => {
+                if self.text != "" {
+                    root.typed(self.text);
+                    self.text = "";
+                }
+            }
+        }
+        // Last, so it is over the text and takes its own clicks.
+        if root.completions.length > 0: Rectangle {
+            x: max(0px, min(root.left + root.caret-x, flick.width - flick.content-x - root.popup-w));
+            y: root.popup-above ? root.pad + root.caret-y - root.popup-h : root.pad + root.caret-y + root.line-height;
+            width: root.popup-w;
+            height: root.popup-h;
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Palette.border;
+            border-radius: Family.control-radius;
+            clip: true;
+            TouchArea { }
+            for label[i] in root.completions: Rectangle {
+                visible: i >= root.completion-top && i < root.completion-top + 8;
+                x: 1px;
+                y: 1px + (i - root.completion-top) * root.line-height;
+                width: parent.width - 2px;
+                height: root.line-height;
+                background: i == root.completion-index ? Family.selected
+                    : item.has-hover ? Palette.foreground.with-alpha(0.07) : transparent;
+                if i == root.completion-index: Rectangle {
+                    x: 0px;
+                    width: 3px;
+                    height: parent.height;
+                    background: Palette.accent-background;
+                }
+                Text {
+                    x: root.char-width;
+                    width: parent.width - 2 * root.char-width;
+                    height: parent.height;
+                    vertical-alignment: center;
+                    text: label;
+                    overflow: elide;
+                    font-family: root.font-family;
+                    font-size: root.font-size;
+                }
+                item := TouchArea {
+                    clicked => { root.complete-pick(i); }
+                }
+            }
+        }
+    }
+
+    // The numbers follow the vertical scroll only, so a long line scrolled sideways leaves them in place.
+    if root.line-numbers: Rectangle {
+        x: 0px;
+        width: root.gutter;
+        height: root.height;
+        clip: true;
+        for g in root.gutter-rows: Text {
+            x: 0px;
+            // One column of air between the number and the text.
+            width: root.gutter - root.char-width;
+            y: root.pad + g.row * root.line-height + flick.content-y;
+            height: root.line-height;
+            vertical-alignment: center;
+            horizontal-alignment: right;
+            text: "\{g.line}";
+            // Dim, so the numbers do not compete with the text; the caret's line stands out.
+            color: g.line == root.caret-line ? Palette.foreground : Palette.foreground.with-alpha(Family.dark ? 0.5 : 0.6);
+            font-family: root.font-family;
+            font-size: root.font-size;
+            wrap: no-wrap;
+        }
+    }
+
+    menu := ContextMenuArea {
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+        Menu {
+            MenuItem { title: @tr("Cut"); activated => { root.shortcut("x", false); } }
+            MenuItem { title: @tr("Copy"); activated => { root.shortcut("c", false); } }
+            MenuItem { title: @tr("Paste"); activated => { root.shortcut("v", false); } }
+            MenuSeparator { }
+            MenuItem { title: @tr("Select all"); activated => { root.shortcut("a", false); } }
+            MenuSeparator { }
+            MenuItem { title: @tr("Sort lines"); enabled: root.has-selection; activated => { root.run("sort"); } }
+            if root.markdown: Menu {
+                title: @tr("Markdown");
+                // Ctrl+Shift+I: what a save does with the preference on, asked for by hand.
+                MenuItem { title: @tr("Format Markdown"); activated => { root.shortcut("i", true); } }
+                MenuSeparator { }
+                MenuItem { title: @tr("Compact table"); activated => { root.run("compact"); } }
+                MenuItem { title: @tr("Align table"); activated => { root.run("align"); } }
+                MenuItem { title: @tr("CSV/TSV to table"); enabled: root.has-selection; activated => { root.run("convert"); } }
+                MenuSeparator { }
+                MenuItem { title: @tr("Link"); enabled: root.has-selection; activated => { root.run("link"); } }
+                MenuItem { title: @tr("Code block"); enabled: root.has-selection; activated => { root.run("code"); } }
+                Menu {
+                    title: @tr("Alert");
+                    enabled: root.has-selection;
+                    MenuItem { title: @tr("Note"); activated => { root.run("note"); } }
+                    MenuItem { title: @tr("Important"); activated => { root.run("important"); } }
+                    MenuItem { title: @tr("Warning"); activated => { root.run("warning"); } }
+                    MenuItem { title: @tr("Tip"); activated => { root.run("tip"); } }
+                }
+                MenuItem { title: @tr("Numbered list"); enabled: root.has-selection; activated => { root.run("numbered"); } }
+                MenuItem { title: @tr("Bulleted list"); enabled: root.has-selection; activated => { root.run("bullets"); } }
+            }
+        }
+    }
+
+    // A scroll thumb, so a long file shows where the view is. The wheel and the keys still do the scrolling; the thumb
+    // can also be dragged. Hidden when the whole text fits.
+    if root.scrollable: thumb-area := TouchArea {
+        x: root.width - 12px;
+        width: 12px;
+        height: root.height;
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                root.scroll-thumb-to(self.mouse-y);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.scroll-thumb-to(self.mouse-y);
+            }
+        }
+        Rectangle {
+            x: 3px;
+            y: root.thumb-y;
+            width: 6px;
+            height: root.thumb-h;
+            border-radius: 3px;
+            background: Palette.foreground.with-alpha(thumb-area.has-hover || thumb-area.pressed ? 0.4 : 0.25);
+        }
+    }
+}

@@ -1,0 +1,261 @@
+// The window's menu bar. Not Slint's `MenuBar`: as of 1.19 it answers the mouse only, with no way to open or walk it
+// from the keyboard. It only draws and picks: `shortcut` is a label, the key itself is handled where it always was.
+import { Palette } from "std-widgets.slint";
+import { Family } from "family.slint";
+
+// `kind`, `key` and `shift` tell the window what to run; `separator` draws a line above the item.
+export struct BarItem {
+    title: string,
+    shortcut: string,
+    kind: int,
+    key: string,
+    shift: bool,
+    enabled: bool,
+    checked: bool,
+    separator: bool,
+}
+export struct BarMenu { title: string, items: [BarItem] }
+
+// Covers the whole window, but takes no clicks outside the bar until it is active.
+export component AppMenuBar inherits Rectangle {
+    in property <[BarMenu]> menus;
+    // False: the bar shows only while it is active (Alt), over what is under it.
+    in property <bool> pinned;
+    // The keyboard is in the bar; `open` also drops the current menu down.
+    out property <bool> active;
+    private property <bool> open;
+    private property <int> current;
+    // -1: no item picked yet.
+    private property <int> item: -1;
+    private property <bool> alt-armed;
+    out property <length> bar-height: 32px;
+    // A pick: the window runs it. It comes after `closed`, so what it opens keeps the keyboard.
+    callback chosen(BarItem);
+    // The keyboard has to go back where it was.
+    callback closed();
+
+    // Just opened. Leaving the window with Alt held (Alt+Tab) sends a release of its own right before the window is
+    // deactivated, which looks like a tap: only the deactivation that follows tells them apart.
+    private property <bool> fresh;
+    Timer {
+        interval: 150ms;
+        running: root.fresh;
+        triggered => { root.fresh = false; }
+    }
+    private property <bool> dismiss-soon;
+    // Closing moves the focus, which panics ("RefCell already borrowed") from inside a focus callback: next tick.
+    Timer {
+        interval: 1ms;
+        running: root.dismiss-soon;
+        triggered => {
+            root.dismiss-soon = false;
+            root.close();
+        }
+    }
+    public function activate() {
+        root.current = 0;
+        root.open = false;
+        root.active = true;
+        root.fresh = true;
+        scope.focus();
+    }
+    public function close() {
+        if !root.active { return; }
+        root.active = false;
+        root.open = false;
+        root.closed();
+    }
+    function drop(index: int) {
+        root.open = true;
+        root.item = index;
+    }
+    function turn(by: int) {
+        root.current = Math.mod(root.current + by + root.menus.length, root.menus.length);
+        if root.open { root.item = 0; }
+    }
+    // Disabled items can be highlighted, not picked.
+    function pick(entry: BarItem) {
+        if !entry.enabled { return; }
+        root.close();
+        root.chosen(entry);
+    }
+
+    if root.active: TouchArea { clicked => { root.close(); } }
+
+    scope := FocusScope {
+        width: 0px;
+        height: 0px;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        focus-lost(reason) => {
+            root.alt-armed = false;
+            // Another window came forward: the menu still has the keyboard when this one returns, so it stays.
+            if reason == FocusReason.window-activation {
+                if root.fresh { root.dismiss-soon = true; }
+                return;
+            }
+            root.active = false;
+            root.open = false;
+        }
+        key-pressed(event) => {
+            root.alt-armed = event.text == Key.Alt;
+            if !root.active { return reject; }
+            if event.text == Key.Escape {
+                if root.open { root.open = false; } else { root.close(); }
+            } else if event.text == Key.LeftArrow {
+                root.turn(-1);
+            } else if event.text == Key.RightArrow {
+                root.turn(1);
+            } else if event.text == Key.DownArrow {
+                if root.open { root.item = Math.mod(root.item + 1, root.menus[root.current].items.length); }
+                else { root.drop(0); }
+            } else if event.text == Key.UpArrow {
+                if root.open && root.item > 0 { root.item -= 1; }
+                else { root.drop(root.menus[root.current].items.length - 1); }
+            } else if event.text == Key.Home && root.open {
+                root.item = 0;
+            } else if event.text == Key.End && root.open {
+                root.item = root.menus[root.current].items.length - 1;
+            } else if event.text == Key.Return || event.text == " " {
+                if !root.open { root.drop(0); }
+                else if root.item >= 0 { root.pick(root.menus[root.current].items[root.item]); }
+            }
+            // Nothing else reaches the text while the menu has the keyboard.
+            return accept;
+        }
+        // Alt again leaves, on release like the press that came in.
+        key-released(event) => {
+            if event.text == Key.Alt && root.alt-armed {
+                root.alt-armed = false;
+                root.close();
+            }
+            return accept;
+        }
+    }
+
+    if root.pinned || root.active: Rectangle {
+        x: 0px;
+        y: 0px;
+        height: root.bar-height;
+        background: Palette.background;
+        Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
+        HorizontalLayout {
+            alignment: start;
+            padding: 2px;
+            padding-left: 4px;
+            spacing: 2px;
+            for menu[m] in root.menus: title := Rectangle {
+                width: name.preferred-width + 20px;
+                border-radius: Family.control-radius;
+                background: root.active && root.current == m ? Family.selected
+                    : title-touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
+                accessible-role: button;
+                accessible-label: menu.title;
+                accessible-action-default => {
+                    root.activate();
+                    root.current = m;
+                    root.drop(-1);
+                }
+                name := Text {
+                    text: menu.title;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                title-touch := TouchArea {
+                    clicked => {
+                        if root.open && root.current == m {
+                            root.close();
+                        } else {
+                            root.activate();
+                            root.current = m;
+                            root.drop(-1);
+                        }
+                    }
+                    // With a menu down, moving along the titles switches to theirs.
+                    changed has-hover => {
+                        if self.has-hover && root.open && root.current != m {
+                            root.current = m;
+                            root.item = -1;
+                        }
+                    }
+                }
+                if root.open && root.current == m: Rectangle {
+                    // Under its title, pulled left when it would leave the window.
+                    x: min(0px, root.width - title.x - self.width - 4px);
+                    y: title.height + 2px;
+                    width: max(240px, list.preferred-width);
+                    height: list.preferred-height;
+                    background: Palette.background;
+                    border-width: 1px;
+                    border-color: Palette.border;
+                    border-radius: Family.radius;
+                    TouchArea { }
+                    list := VerticalLayout {
+                        padding: 4px;
+                        for entry[i] in menu.items: VerticalLayout {
+                            if entry.separator: Rectangle {
+                                height: 9px;
+                                Rectangle { height: 1px; background: Palette.border; }
+                            }
+                            Rectangle {
+                                height: 28px;
+                                border-radius: Family.control-radius;
+                                background: root.item == i ? Family.selected : transparent;
+                                accessible-role: button;
+                                accessible-label: entry.shortcut == "" ? entry.title : entry.title + " " + entry.shortcut;
+                                accessible-enabled: entry.enabled;
+                                accessible-checked: entry.checked;
+                                accessible-action-default => { root.pick(entry); }
+                                if root.item == i: Rectangle {
+                                    x: 0px;
+                                    width: Family.selected-bar;
+                                    height: parent.height;
+                                    background: Palette.accent-background;
+                                }
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 12px;
+                                    spacing: 8px;
+                                    // The check column is there for every item, so the names line up.
+                                    VerticalLayout {
+                                        alignment: center;
+                                        width: 14px;
+                                        Path {
+                                            height: 10px;
+                                            width: 14px;
+                                            viewbox-width: 14;
+                                            viewbox-height: 10;
+                                            commands: entry.checked ? "M 2 5 L 5.5 8.5 L 12 1.5" : "";
+                                            stroke: Palette.foreground;
+                                            stroke-width: 1.5px;
+                                            fill: transparent;
+                                        }
+                                    }
+                                    Text {
+                                        text: entry.title;
+                                        opacity: entry.enabled ? 1 : 0.4;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Text {
+                                        text: entry.shortcut;
+                                        color: Family.muted;
+                                        opacity: entry.enabled ? 1 : 0.4;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                TouchArea {
+                                    moved => { root.item = i; }
+                                    changed has-hover => {
+                                        if self.has-hover { root.item = i; }
+                                    }
+                                    clicked => { root.pick(entry); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

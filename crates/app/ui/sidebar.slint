@@ -1,0 +1,136 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { Family } from "family.slint";
+import { Icon, MenuButton } from "controls.slint";
+
+// One line of the project tree. `rel` is the path below the project folder, with `/`.
+export struct TreeItem { name: string, rel: string, depth: int, is-dir: bool, expanded: bool, active: bool }
+
+// Shows or hides the file tree. It stays in the same place (the left end of the tab row), so the same click undoes it.
+export component SidebarToggle inherits Rectangle {
+    in property <string> label;
+    in property <bool> open;
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: Family.control-radius;
+    background: touch.has-hover ? Palette.foreground.with-alpha(0.1) : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    Path {
+        width: 16px;
+        height: 14px;
+        viewbox-width: 16;
+        viewbox-height: 14;
+        // A window with a panel on its left.
+        commands: "M 1.5 1.5 H 14.5 V 12.5 H 1.5 Z M 6 1.5 V 12.5";
+        stroke: Palette.foreground.with-alpha(0.8);
+        stroke-width: 1.5px;
+        stroke-line-join: round;
+    }
+    // The panel is filled while the tree is shown.
+    if root.open: Path {
+        width: 16px;
+        height: 14px;
+        viewbox-width: 16;
+        viewbox-height: 14;
+        commands: "M 1.5 1.5 H 6 V 12.5 H 1.5 Z";
+        fill: Palette.foreground.with-alpha(0.35);
+    }
+    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Tooltip { text: @markdown("\{root.label}"); }
+}
+
+// The project's files: the folder's name and the burger on top, then the tree.
+export component Sidebar inherits Rectangle {
+    in property <string> project-name;
+    in property <[TreeItem]> rows;
+    in property <string> menu-label;
+    callback clicked(string, bool);
+    callback menu();
+    // A right click on a row: its `rel` and where in the window.
+    callback context(string, length, length);
+    background: Palette.alternate-background;
+    VerticalLayout {
+        // 32 px with a hairline under it: the same strip as the tab row beside it.
+        Rectangle {
+            height: 32px;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
+            HorizontalLayout {
+                padding: 2px;
+                padding-left: 12px;
+                spacing: 8px;
+                Text {
+                    text: root.project-name;
+                    font-weight: Family.section-weight;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    MenuButton { label: root.menu-label; clicked => { root.menu(); } }
+                }
+            }
+        }
+        ListView {
+            for row in root.rows: Rectangle {
+                height: 26px;
+                background: row.active ? Family.selected : touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
+                if row.active: Rectangle {
+                    x: 0px;
+                    y: 0px;
+                    width: Family.selected-bar;
+                    height: parent.height;
+                    background: Palette.accent-background;
+                }
+                HorizontalLayout {
+                    padding-left: 10px + row.depth * 14px;
+                    padding-right: 8px;
+                    spacing: 6px;
+                    // Folders get a chevron (down when open), files a page icon, in slots of one width so names line up.
+                    // The chevron is drawn: the software renderer ignores a rotation on an image.
+                    VerticalLayout {
+                        alignment: center;
+                        if row.is-dir: Path {
+                            width: 14px;
+                            height: 14px;
+                            viewbox-width: 14;
+                            viewbox-height: 14;
+                            commands: row.expanded ? "M 3 5 L 7 9 L 11 5" : "M 5 3 L 9 7 L 5 11";
+                            stroke: Palette.foreground.with-alpha(0.7);
+                            stroke-width: 1.5px;
+                            stroke-line-cap: round;
+                            stroke-line-join: round;
+                        }
+                        if !row.is-dir: Icon {
+                            source: @image-url("icons/file.svg");
+                            width: 14px;
+                            height: 14px;
+                            tone: Palette.foreground.with-alpha(0.5);
+                        }
+                    }
+                    Text {
+                        text: row.name;
+                        font-size: Family.body;
+                        // The chevron already marks a folder; the one strong name is the open file.
+                        font-weight: row.active ? Family.section-weight : 400;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                }
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.clicked(row.rel, row.is-dir); }
+                    pointer-event(e) => {
+                        // shortcut: the tree has no keyboard walk, so this menu is by mouse only until it does.
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                            root.context(row.rel, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

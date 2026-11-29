@@ -1,0 +1,69 @@
+app-id: io.github.evandro777.FastEdit
+runtime: org.freedesktop.Platform
+# Bump together with: the container image tag and the rust-stable lines in .github/workflows/flatpak.yml, and the
+# header of flatpak/build.sh.
+runtime-version: "26.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: fastedit
+
+# Wayland when available, otherwise X11. Keep this list as small as the app allows: no network or GPU access (software
+# rendering). An app that needs a global hotkey, clipboard watching or synthetic keys is X11-only: use `--socket=x11`
+# instead of the two socket lines. A tray needs `--talk-name=org.kde.StatusNotifierWatcher`.
+# An editor is the one thing that needs the files: a project is a folder the person picks and the app then lists and
+# reads at will, and a file dialog (the portal) only grants one file at a time. The home folder is the narrowest place
+# that holds a person's projects.
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --filesystem=home
+  # The sandbox has no cursor theme, so the resize and text pointers fall back to the plain arrow. Share the host's
+  # themes (read-only) and point the cursor loader at them; /run/host/share is the host's /usr/share.
+  - --filesystem=xdg-data/icons:ro
+  - --filesystem=~/.icons:ro
+  - --env=XCURSOR_PATH=/run/host/user-share/icons:/run/host/share/icons
+
+modules:
+  - name: fastedit
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/fastedit/cargo
+    build-commands:
+      - cargo build --release --offline --locked
+      - install -Dm755 target/release/fastedit ${FLATPAK_DEST}/bin/fastedit
+      - install -Dm644 packaging/io.github.evandro777.FastEdit.desktop ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop
+      - install -Dm644 packaging/io.github.evandro777.FastEdit.metainfo.xml ${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - install -Dm644 packaging/io.github.evandro777.FastEdit.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/${FLATPAK_ID}.svg
+      # A development build (app-id ...FastEdit.Devel) must not collide with an installed release.
+      - sed -i "s/io\\.github\\.evandro777\\.FastEdit/${FLATPAK_ID}/g" ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop ${FLATPAK_DEST}/share/metainfo/${FLATPAK_ID}.metainfo.xml
+      - case "${FLATPAK_ID}" in *.Devel) sed -i "s/^Name=FastEdit$/Name=FastEdit (Devel)/" ${FLATPAK_DEST}/share/applications/${FLATPAK_ID}.desktop ;; esac
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - .git
+          - docs/screenshots
+          - dev
+          - .claude
+          - flatpak/build-dir
+          - flatpak/devel
+          - flatpak/.flatpak-builder
+          - flatpak/repo
+          - flatpak/vendor
+          - flatpak/io.github.evandro777.FastEdit.Devel.yml
+          - flatpak/fastedit.flatpak
+          - appimage/AppDir
+          - squashfs-root
+      # Crates are vendored by flatpak/build.sh, because the build runs without network access.
+      - type: dir
+        path: vendor
+        dest: vendor
+      - type: file
+        path: cargo-config.toml
+        dest: .cargo
+        dest-filename: config.toml

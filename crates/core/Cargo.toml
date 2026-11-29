@@ -1,0 +1,17 @@
+[package]
+name = "fastedit-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+percent-encoding = "2"
+pulldown-cmark = { version = "0.13", default-features = false }
+# Lists a file's ACL and tags before a save replaces it; std cannot. Already in the tree.
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
+serde ={ version = "1", features = ["derive"] }
+syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-fancy", "parsing"] }
+toml = "1.1"
+unicode-linebreak = "0.1"

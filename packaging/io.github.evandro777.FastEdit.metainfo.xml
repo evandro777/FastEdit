@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+    <id>io.github.evandro777.FastEdit</id>
+    <name>FastEdit</name>
+    <summary>A light and fast editor for Markdown and source code</summary>
+    <metadata_license>FSFAP</metadata_license>
+    <project_license>GPL-3.0-or-later</project_license>
+    <developer id="io.github.evandro777">
+        <name translatable="no">evandro777</name>
+    </developer>
+    <url type="homepage">https://evandro777.github.io/FastEdit/</url>
+    <url type="bugtracker">https://github.com/evandro777/FastEdit/issues</url>
+    <url type="vcs-browser">https://github.com/evandro777/FastEdit</url>
+    <description>
+        <p>FastEdit opens in a blink and stays small. It is made for writing Markdown notes and for reading and changing source code, as a lighter alternative to a full code editor.</p>
+        <ul>
+            <li>Syntax highlighting for Markdown and many programming languages, with the Markdown marks dimmed so the words stand out</li>
+            <li>Open a folder as a project: a file tree, and Ctrl+E to find a file by a few letters</li>
+            <li>Tabs, with a warning before unsaved work is lost</li>
+            <li>One window per project folder: opening it again brings the same window forward</li>
+            <li>Lists continue when you press Enter, and word wrap can be turned off</li>
+        </ul>
+    </description>
+    <screenshots>
+        <screenshot type="default">
+            <image type="source" width="860" height="640">https://raw.githubusercontent.com/evandro777/FastEdit/master/docs/screenshots/main-light.png</image>
+            <caption>A project: its files on the left, the open files as tabs</caption>
+        </screenshot>
+        <screenshot>
+            <image type="source" width="860" height="640">https://raw.githubusercontent.com/evandro777/FastEdit/master/docs/screenshots/quick-light.png</image>
+            <caption>Quick open: a few letters of a file name</caption>
+        </screenshot>
+    </screenshots>
+    <branding>
+        <color type="primary" scheme_preference="light">#f0c4da</color>
+        <color type="primary" scheme_preference="dark">#7d2a53</color>
+    </branding>
+    <categories>
+        <category>Utility</category>
+        <category>TextEditor</category>
+    </categories>
+    <keywords>
+        <keyword>markdown</keyword>
+        <keyword>editor</keyword>
+        <keyword>notes</keyword>
+    </keywords>
+    <provides>
+        <binary>fastedit</binary>
+    </provides>
+    <launchable type="desktop-id">io.github.evandro777.FastEdit.desktop</launchable>
+    <content_rating type="oars-1.1"/>
+    <releases>
+        <release version="0.1.0" date="2026-11-29">
+            <description>
+                <p>First release.</p>
+            </description>
+        </release>
+    </releases>
+</component>

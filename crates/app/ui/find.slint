@@ -1,0 +1,164 @@
+import { Button, LineEdit, Palette } from "std-widgets.slint";
+import { Family } from "family.slint";
+import { CloseButton, SearchBox, StepButton } from "controls.slint";
+
+// Ctrl+F: a strip above the text. Typing selects the next match, Enter goes to the next, Shift+Enter to the previous,
+// Esc closes; the buttons do the same. Ctrl+H adds the replace row, where Enter replaces; Tab goes between the boxes.
+// Not `Dialog`: the text stays in view and editable below it.
+export component FindBar inherits Rectangle {
+    in property <bool> replacing;
+    in property <bool> missing;
+    in property <int> index;
+    in property <int> total;
+    in property <int> focus-seq;
+    // The search box's text. Setting it does not search: the caller does.
+    in-out property <string> query <=> search.text;
+    changed focus-seq => {
+        search.focus();
+        search.select-all();
+    }
+    // The "Aa" button, or Alt+C in either box.
+    in-out property <bool> match-case;
+    callback case-changed();
+    function toggle-case() {
+        root.match-case = !root.match-case;
+        root.case-changed();
+    }
+    callback query-changed(string);
+    callback step(bool);
+    callback replace(string);
+    callback replace-all(string);
+    callback dismiss();
+    height: root.replacing ? 88px : 44px;
+    background: Palette.background;
+    init => {
+        search.focus();
+        search.select-all();
+    }
+    // A button takes the keyboard: hand it back, so Enter and Esc keep working.
+    function step-and-return(forward: bool) {
+        root.step(forward);
+        search.focus();
+    }
+
+    TouchArea { }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
+    HorizontalLayout {
+        y: 0px;
+        height: 44px;
+        padding: 6px;
+        padding-left: 12px;
+        spacing: 8px;
+        search := SearchBox {
+            max-width: 420px;
+            // Takes the free width first; the spacer before the × only gets what is left past 420 px.
+            horizontal-stretch: 100;
+            placeholder: @tr("Find in this file");
+            edited(text) => { root.query-changed(text); }
+            accepted => { root.step(true); }
+            key(event) => {
+                if event.text == Key.Escape {
+                    root.dismiss();
+                    return accept;
+                }
+                if event.modifiers.alt && !event.modifiers.control && (event.text == "c" || event.text == "C") {
+                    root.toggle-case();
+                    return accept;
+                }
+                if event.text == Key.Return && event.modifiers.shift {
+                    root.step(false);
+                    return accept;
+                }
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    if root.replacing {
+                        with.focus();
+                    }
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        Button {
+            text: "Aa";
+            accessible-label: @tr("Match case (Alt+C)");
+            checkable: true;
+            checked <=> root.match-case;
+            clicked => {
+                root.case-changed();
+                search.focus();
+            }
+        }
+        Text {
+            text: root.total > 0 ? @tr("{} of {}", root.index, root.total) : root.missing ? @tr("No match") : "";
+            color: Family.muted;
+            font-size: Family.caption;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            StepButton { up: true; label: @tr("Previous match"); clicked => { root.step-and-return(false); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            StepButton { label: @tr("Next match"); clicked => { root.step-and-return(true); } }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            CloseButton { label: @tr("Close"); clicked => { root.dismiss(); } }
+        }
+    }
+    HorizontalLayout {
+        visible: root.replacing;
+        y: 44px;
+        height: 44px;
+        padding: 6px;
+        padding-left: 12px;
+        spacing: 8px;
+        FocusScope {
+            max-width: 420px;
+            horizontal-stretch: 100;
+            // Captured, because the TextInput would otherwise handle the key first.
+            capture-key-pressed(event) => {
+                if event.text == Key.Escape {
+                    root.dismiss();
+                    return accept;
+                }
+                if event.modifiers.alt && !event.modifiers.control && (event.text == "c" || event.text == "C") {
+                    root.toggle-case();
+                    return accept;
+                }
+                if event.text == Key.Tab || event.text == Key.Backtab {
+                    search.focus();
+                    return accept;
+                }
+                // Tab never reaches the buttons, so the keyboard needs its own way to Replace all.
+                if event.text == Key.Return && event.modifiers.control {
+                    root.replace-all(with.text);
+                    return accept;
+                }
+                return reject;
+            }
+            with := LineEdit {
+                width: parent.width;
+                placeholder-text: @tr("Replace with");
+                accepted => { root.replace(self.text); }
+            }
+        }
+        Button {
+            text: @tr("Replace");
+            clicked => {
+                root.replace(with.text);
+                with.focus();
+            }
+        }
+        Button {
+            text: @tr("Replace all");
+            clicked => {
+                root.replace-all(with.text);
+                with.focus();
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}

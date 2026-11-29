@@ -1,0 +1,165 @@
+// The rendered Markdown. Rust splits the text into blocks (crates/core/src/markdown.rs); paragraphs and lists are Slint's
+// `StyledText` (bold, italic, code, links, lists), everything it cannot draw is its own item here.
+import { Palette, ScrollView } from "std-widgets.slint";
+import { Syntax } from "editor.slint";
+import { Family } from "family.slint";
+
+// kind: 0 paragraph, 1 heading (level 1 to 6), 2 code, 3 rule, 4 image, 5 raw source (HTML), 6 list, 7 table.
+// `plain` is the source or the alt text; `image` is empty when it could not be loaded. A code block's colors are in its
+// text: `text` for the light theme, `dark` for the dark one.
+// A table cell; `align` 0 left, 1 center, 2 right; `width` is its column's share of the table (the shares add up to 1).
+export struct TableCell { text: styled-text, align: int, width: float }
+export struct TableRow { cells: [TableCell] }
+export struct ViewBlock { kind: int, level: int, text: styled-text, dark: styled-text, plain: string, image: image, depth: int, rows: [TableRow] }
+
+component BlockView inherits HorizontalLayout {
+    in property <ViewBlock> b;
+    in property <length> font-size;
+    in property <string> font-family;
+    // The width of the column the blocks are in.
+    in property <length> column-width;
+    callback link-clicked(string);
+    spacing: Family.gap-l;
+    padding-left: max(0, root.b.depth - 1) * Family.gap-l;
+    if root.b.depth > 0: Rectangle { width: 3px; background: Syntax.color(5); }
+    content := VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: start;
+        spacing: Family.gap-s;
+        // A heading belongs to what follows it: more air above than between paragraphs.
+        padding-top: root.b.kind == 1 ? 12px : 0px;
+        padding-left: root.b.kind == 6 ? 12px : 0px;
+        if root.b.kind == 0 || root.b.kind == 1 || root.b.kind == 6: StyledText {
+            text: root.b.text;
+            default-color: Palette.foreground;
+            link-color: Syntax.color(3);
+            default-font-size: root.b.kind == 1 ? root.font-size * [2.0, 1.6, 1.3, 1.15, 1.0, 1.0][clamp(root.b.level - 1, 0, 5)] : root.font-size;
+            selectable: true;
+            link-clicked(url) => { root.link-clicked(url); }
+        }
+        // Visible section breaks in a long note.
+        if root.b.kind == 1 && root.b.level <= 2: Rectangle { height: 1px; background: Palette.border; }
+        if root.b.kind == 2 ||root.b.kind == 5: Rectangle {
+            background: Palette.alternate-background;
+            border-radius: Family.control-radius;
+            // A layout child gives the rectangle its height; a bare Text with a hand-made preferred-height collapsed to 0.
+            VerticalLayout {
+                padding: 8px;
+                if root.b.kind == 2: StyledText {
+                    text: Family.dark ? root.b.dark : root.b.text;
+                    default-font-family: root.font-family;
+                    default-font-size: root.font-size * 0.95;
+                    default-color: Syntax.color(4);
+                }
+                if root.b.kind == 5: Text {
+                    text: root.b.plain;
+                    font-family: root.font-family;
+                    font-size: root.font-size * 0.95;
+                    color: Palette.foreground;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        // A 1 px line under the header, a hairline between the other rows. Columns have a fixed share of the width, so
+        // they line up across rows.
+        if root.b.kind == 7: VerticalLayout {
+            for row[r] in root.b.rows: VerticalLayout {
+                HorizontalLayout {
+                    alignment: start;
+                    for cell in row.cells: VerticalLayout {
+                        // From the view's width, not this layout's: that would be a binding loop. A quote takes its indent
+                        // per level, then the 3 px bar and the gap after it.
+                        width: (root.column-width - max(0, root.b.depth - 1) * Family.gap-l - (root.b.depth > 0 ? 3px + Family.gap-l : 0px)) * cell.width;
+                        padding: 8px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        alignment: start;
+                        StyledText {
+                            text: cell.text;
+                            default-color: Palette.foreground;
+                            link-color: Syntax.color(3);
+                            default-font-size: root.font-size;
+                            horizontal-alignment: cell.align == 2 ? right : cell.align == 1 ? center : left;
+                            link-clicked(url) => { root.link-clicked(url); }
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 1px;
+                    background: r == 0 ? Palette.foreground.with-alpha(0.4) : Palette.foreground.with-alpha(0.1);
+                }
+            }
+        }
+        if root.b.kind == 3: VerticalLayout {
+            padding-top: 6px;
+            padding-bottom: 6px;
+            Rectangle { height: 1px; background: Palette.border; }
+        }
+        if root.b.kind == 4 && root.b.image.width > 0: Image {
+            source: root.b.image;
+            image-fit: contain;
+            horizontal-alignment: left;
+            height: min(root.b.image.height * 1px, 480px);
+        }
+        if root.b.kind == 4 && root.b.image.width == 0: Text {
+            text: "[" + root.b.plain + "]";
+            color: Family.muted;
+            font-size: root.font-size;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component MarkdownView inherits Rectangle {
+    in property <[ViewBlock]> blocks;
+    in property <length> font-size: 14px;
+    in property <string> font-family;
+    callback link-clicked(string);
+    // About 75 characters, and it follows the text size.
+    private property <length> measure: root.font-size * 38;
+    public function focus-view() { scope.focus(); }
+    out property <length> scroll: view.content-y;
+    public function scroll-to(y: length) {
+        view.content-y = clamp(y, min(0px, view.visible-height - view.content-height), 0px);
+    }
+    background: Palette.background;
+    // The keys that scroll: the view is read-only, so nothing else is taken (window shortcuts pass through).
+    function scroll-by(dy: length) {
+        root.scroll-to(view.content-y + dy);
+    }
+    scope := FocusScope {
+        key-pressed(e) => {
+            if e.modifiers.control || e.modifiers.alt { return reject; }
+            if e.text == Key.UpArrow { root.scroll-by(40px); }
+            else if e.text == Key.DownArrow { root.scroll-by(-40px); }
+            else if e.text == Key.PageUp { root.scroll-by(view.visible-height - 40px); }
+            else if e.text == Key.PageDown || e.text == " " { root.scroll-by(-(view.visible-height - 40px)); }
+            else if e.text == Key.Home { root.scroll-by(view.content-height); }
+            else if e.text == Key.End { root.scroll-by(-view.content-height); }
+            else { return reject; }
+            return accept;
+        }
+        view := ScrollView {
+            VerticalLayout {
+                // A reading measure: long lines are hard to follow.
+                width: min(root.width, root.measure + 32px);
+                // Centered like a page, not hugging the left edge of a wide window.
+                x: max(0px, (view.visible-width - self.width) / 2);
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 16px;
+                padding-bottom: 24px;
+                spacing: 12px;
+                // Without this a short text is stretched to fill the window, with gaps between the blocks.
+                alignment: start;
+                for b in root.blocks: BlockView {
+                    b: b;
+                    column-width: min(root.width - 32px, root.measure);
+                    font-size: root.font-size;
+                    font-family: root.font-family;
+                    link-clicked(url) => { root.link-clicked(url); }
+                }
+            }
+        }
+    }
+}

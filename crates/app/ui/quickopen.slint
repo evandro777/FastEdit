@@ -1,0 +1,169 @@
+import { ListView, Palette } from "std-widgets.slint";
+import { Family } from "family.slint";
+import { Icon, SearchBox } from "controls.slint";
+
+// A piece of a file name; `hit` when the letters were matched by what the person typed.
+export struct NameRun { text: string, hit: bool }
+// One match of the quick-open list: the file name in runs (so the matched letters can be marked) and its folder.
+export struct QuickItem { runs: [NameRun], dir: string }
+
+// Ctrl+E: type a few letters of a file name, pick with the arrows, open with Enter. It does not use `Dialog`, because the
+// search box must have the keyboard from the start and the shell's own focus would take it.
+export component QuickOpen inherits Rectangle {
+    in property <[QuickItem]> results;
+    // True when there is a folder to search; without one the list holds the open tabs.
+    in property <bool> has-project;
+    // Ctrl+Shift+F: the rows are lines found in the files, not file names.
+    in property <bool> lines;
+    // The rows are the Markdown problems of the open text.
+    in property <bool> problems;
+    // The rows are the types the open text can be read as.
+    in property <bool> types;
+    // A search is on its way: the rows still shown are the previous one's.
+    in property <bool> searching;
+    in-out property <string> query;
+    in-out property <int> index: 0;
+    callback query-changed(string);
+    callback accepted(int);
+    callback dismiss();
+    background: Family.scrim;
+    init => { search.focus(); }
+    // Rows are 30 px with 2 px between them. In a short window the list scrolls, following the picked row.
+    private property <length> row-pitch: Family.control-height;
+    changed index => { list.ensure-row-visible(root.index, ScrollBehavior.instant); }
+    changed results => {
+        root.index = 0;
+        list.content-y = 0px;
+    }
+
+    TouchArea { clicked => { root.dismiss(); } }
+    Rectangle {
+        width: min(560px, parent.width - 32px);
+        height: box.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: min(64px, max(16px, parent.height - self.height - 16px));
+        background: Palette.background;
+        border-radius: Family.radius;
+        border-width: 1px;
+        border-color: Palette.border;
+        TouchArea { }
+        box := VerticalLayout {
+            padding: 12px;
+            // Each row carries the 2 px under it.
+            padding-bottom: root.results.length > 0 ? 10px : 12px;
+            spacing: 8px;
+            search := SearchBox {
+                placeholder: root.types ? @tr("Search file types")
+                    : root.problems ? @tr("Filter problems")
+                    : root.lines
+                    ?(root.has-project ? @tr("Search text in this folder") : @tr("Search text in open files"))
+                    : (root.has-project ? @tr("Search files in this folder") : @tr("Search open files"));
+                edited(text) => {
+                    root.query = text;
+                    root.index = 0;
+                    root.query-changed(text);
+                }
+                accepted => { root.accepted(root.index); }
+                // Captured before the text field sees it, so the arrows move through the list instead of the caret.
+                key(event) => {
+                    if event.text == Key.Escape {
+                        root.dismiss();
+                        return accept;
+                    }
+                    if event.text == Key.DownArrow {
+                        root.index = min(root.index + 1, root.results.length - 1);
+                        return accept;
+                    }
+                    if event.text == Key.UpArrow {
+                        root.index = max(root.index - 1, 0);
+                        return accept;
+                    }
+                    // Keeps Tab from moving focus to the widgets hidden behind the overlay.
+                    if event.text == Key.Tab || event.text == Key.Backtab {
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+            if root.searching: Text {
+                text: @tr("Searching…");
+                color: Family.muted;
+                font-size: Family.caption;
+            }
+            if root.results.length == 0 && !root.searching: Text {
+                text: root.types ? @tr("No type matches “{}”", root.query)
+                    : root.problems ? (root.query != "" ? @tr("No problem matches “{}”", root.query) : @tr("No problems found."))
+                    : root.lines ? (root.query.character-count >= 2 ? @tr("No line contains “{}”", root.query) : @tr("Type at least 2 characters to search the files."))
+                    : root.query != "" ? @tr("No file matches “{}”", root.query)
+                    : root.has-project ? @tr("This folder has no files to show.") : @tr("Open a folder to search its files.");
+                color: Family.muted;
+                wrap: word-wrap;
+            }
+            // A ListView makes only the rows in view: all 500 at once froze the window.
+            list := ListView {
+                // 106 px:the card's padding, the search box and the margins above and below the card; 26 px more for
+                // the "Searching…" line.
+                height: max(0px, min(root.results.length * root.row-pitch, root.height - 106px -(root.searching ? 26px : 0px)));
+                // A long row is cut, not scrolled sideways.
+                content-width: self.visible-width;
+                for item[i] in root.results: Rectangle {
+                    height: root.row-pitch;
+                    Rectangle {
+                        y: 0px;
+                        height: 30px;
+                        border-radius: Family.control-radius;
+                        background: i == root.index ? Family.selected : touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
+                        if i == root.index: Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: Family.selected-bar;
+                            height: parent.height;
+                            background: Palette.accent-background;
+                        }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 10px;
+                            VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    source: @image-url("icons/file.svg");
+                                    width: 14px;
+                                    height: 14px;
+                                    tone: Palette.foreground.with-alpha(0.5);
+                                }
+                            }
+                            // Matched letters are bold in the accent color; the open row's name is bold as a whole.
+                            HorizontalLayout {
+                                spacing: 0px;
+                                for run[r] in item.runs: Text {
+                                    text: run.text;
+                                    // The rest of a found line gives way to its file and line number.
+                                    min-width: (root.lines && r == 2) || root.problems ? 0px : self.preferred-width;
+                                    overflow: (root.lines && r == 2) || root.problems ? elide : clip;
+                                    font-weight: run.hit || i == root.index ? Family.section-weight : 400;
+                                    color: run.hit ? Palette.accent-background : Palette.foreground;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            Text {
+                                text: item.dir;
+                                // A found line is long: its file and line number keep their room.
+                                min-width: root.lines || root.problems ? min(self.preferred-width, 220px) : 0px;
+                                color: Family.muted;
+                                font-size: Family.caption;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.accepted(i); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,63 @@
+import { Palette } from "std-widgets.slint";
+import { Family } from "family.slint";
+
+// The shell of every dialog: an in-window overlay, not a second window (closing Main always ends the app, and
+// ui-snapshot.sh can capture it). The dialog's content goes inside the card.
+export component Dialog inherits Rectangle {
+    in property <length> card-width: Family.dialog-width;
+    callback dismiss();
+    // Enter that no control took: the dialog's main action, for those that have one.
+    callback confirm();
+    background: Family.scrim;
+    init => { keys.focus(); }
+
+    // Swallows clicks so nothing behind the overlay is reachable; a click outside the card closes it.
+    TouchArea { clicked => { root.dismiss(); } }
+    // Around the card, so the keys its controls do not use come here. Tab walks the controls.
+    keys := FocusScope {
+        width: min(root.card-width, parent.width - 32px);
+        // A dialog with a ScrollView shrinks to fit a small window instead of outgrowing it.
+        height: min(box.preferred-height, parent.height - 32px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            if event.text == Key.Return {
+                // Only with no control picked: a focused button must never set off a different one's action.
+                if self.has-focus {
+                    root.confirm();
+                }
+                return accept;
+            }
+            // Before the first control there is only the window behind the overlay.
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) && self.has-focus {
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            background: Palette.background;
+            border-radius: Family.radius;
+            border-width: 1px;
+            border-color: Palette.border;
+            TouchArea { }
+            box := VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                @children
+            }
+        }
+        // Tab past the last control lands here and goes back to the top, not to the widgets behind the overlay.
+        // 1 px: Tab skips an element with no size.
+        FocusScope {
+            x: 0px;
+            y: 0px;
+            width: 1px;
+            height: 1px;
+            focus-gained => { keys.focus(); }
+        }
+    }
+}

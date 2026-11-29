@@ -1,0 +1,22 @@
+[package]
+name = "fastedit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Light and fast editor for Markdown and source code"
+
+[dependencies]
+# Slint's loader reads only PNG and JPEG (and SVG). WebP is decoded here; the crate is already in the tree through resvg.
+image-webp = "0.2"
+fastedit-core = { path = "../core" }
+# Links in Markdown arrive percent-encoded ("my%20file.md"); already in the tree.
+percent-encoding = "2"
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
+rustix = { version = "1", default-features = false, features = ["event", "fs", "std"] }
+slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts", "compat-1-2", "unstable-winit-030"] }
+
+[build-dependencies]
+slint-build = "1.19"
