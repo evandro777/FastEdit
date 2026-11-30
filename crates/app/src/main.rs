@@ -8,6 +8,7 @@ use fastedit_core::{
     project::{self, Hit, Project},
     settings::{FONT_SIZES, Session, Settings},
 };
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent as WinitWindowEvent};
 use slint::{CloseRequestResponse, ComponentHandle, ModelRc, SharedString, VecModel, platform::Key as SlintKey};
 use std::{
     cell::RefCell,
@@ -47,6 +48,7 @@ const LINT_DELAY: Duration = Duration::from_millis(300);
 enum Event {
     PickedFile(PathBuf),
     PickedFolder(PathBuf),
+    DroppedPath(PathBuf),
     SaveAs {
         doc: u64,
         path: PathBuf,
@@ -1577,6 +1579,14 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
         Event::DiskProbe(request, outcome) => apply_disk_probe(app, ui, request, outcome),
         Event::PickedFile(path) => open_path(app, ui, &path),
         Event::PickedFolder(dir) => open_folder(app, ui, weak, &dir),
+        Event::DroppedPath(path) if !ui.get_overlay_open() => {
+            if path.is_dir() {
+                open_folder(app, ui, weak, &path);
+            } else {
+                open_path(app, ui, &path);
+            }
+        }
+        Event::DroppedPath(_) => {}
         Event::SaveAs { doc, path, close_after } => {
             set_lint(app, ui);
             let Some(index) = app.tabs.index_of(doc) else { return };
@@ -1899,6 +1909,15 @@ fn main() {
     }
     let ui = Main::new().unwrap();
     let weak = ui.as_weak();
+    ui.window().on_winit_window_event({
+        let weak = weak.clone();
+        move |_, event| {
+            if let WinitWindowEvent::DroppedFile(path) = event {
+                post(&weak, Event::DroppedPath(path.clone()));
+            }
+            EventResult::Propagate
+        }
+    });
     ui.set_font_family(monospace_family().into());
     ui.set_wrap(settings.wrap);
     ui.set_line_numbers(settings.line_numbers);
