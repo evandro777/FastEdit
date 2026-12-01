@@ -71,8 +71,90 @@ pub fn is_markdown_name(name: &str) -> bool {
         .is_some_and(|(_, e)| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
 
+/// The comment of a grammar (by its name): what starts it and, for a block comment, what ends it.
+fn comment_marks(language: &str) -> Option<(&'static str, &'static str)> {
+    Some(match language {
+        "ActionScript" | "C" | "C#" | "C++" | "D" | "Go" | "Graphviz (DOT)" | "Groovy" | "Java" | "JavaScript"
+        | "Objective-C" | "Objective-C++" | "Pascal" | "PHP" | "Rust" | "Scala" => ("//", ""),
+        "Batch File" => ("::", ""),
+        "Bourne Again Shell (bash)"
+        | "Java Properties"
+        | "Makefile"
+        | "Perl"
+        | "Python"
+        | "R"
+        | "Ruby"
+        | "Ruby on Rails"
+        | "Tcl"
+        | "YAML" => ("#", ""),
+        "AppleScript" | "Haskell" | "Lua" | "SQL" | "SQL (Rails)" => ("--", ""),
+        "Erlang" | "LaTeX" | "MATLAB" | "TeX" => ("%", ""),
+        "Clojure" | "Lisp" => (";", ""),
+        "HTML" | "Markdown" | "XML" => ("<!--", "-->"),
+        "CSS" => ("/*", "*/"),
+        "OCaml" => ("(*", "*)"),
+        _ => return None,
+    })
+}
+
+/// `block` (whole lines) with its comment put on or, when it has one, taken off.
+/// shortcut: a block comment inside the block is not escaped, when someone comments out HTML that has comments.
+fn comment_toggled(block: &str, open: &str, close: &str) -> String {
+    if !close.is_empty() {
+        // What is inside, when `s` is one comment from end to end.
+        let inside = |s: &str| {
+            let inner = s.strip_prefix(open)?.strip_suffix(close)?;
+            let inner = inner.strip_prefix(' ').unwrap_or(inner);
+            let inner = inner.strip_suffix(' ').unwrap_or(inner);
+            (!inner.contains(close)).then(|| inner.to_string())
+        };
+        // The space around the text stays outside the marks, or a blank line would be lost.
+        let around = |s: &str, with: &dyn Fn(&str) -> String| {
+            let (body, lead) = (s.trim(), s.len() - s.trim_start().len());
+            format!("{}{}{}", &s[..lead], with(body), &s[lead + body.len()..])
+        };
+        let mut filled = block.split('\n').filter(|l| !l.trim().is_empty()).peekable();
+        let each_line = filled.peek().is_some() && filled.all(|l| inside(l.trim()).is_some());
+        return if inside(block.trim()).is_some() {
+            around(block, &|body| inside(body).unwrap_or_default())
+        } else if each_line {
+            let lines = block.split('\n');
+            let off = lines.map(|l| around(l, &|body| inside(body).unwrap_or_default()));
+            off.collect::<Vec<_>>().join("\n")
+        } else {
+            around(block, &|body| format!("{open} {body} {close}"))
+        };
+    }
+    let filled = || block.split('\n').filter(|l| !l.trim().is_empty());
+    let commented = filled().next().is_some() && filled().all(|l| l.trim_start().starts_with(open));
+    let indent = filled()
+        .map(|l| l.len() - l.trim_start_matches([' ', '\t']).len())
+        .min();
+    block
+        .split('\n')
+        .map(|line| {
+            // Blank lines stay as they are, unless there is nothing else.
+            if line.trim().is_empty() && indent.is_some() {
+                line.to_string()
+            } else if commented {
+                let at = line.len() - line.trim_start().len();
+                let rest = &line[at + open.len()..];
+                format!("{}{}", &line[..at], rest.strip_prefix(' ').unwrap_or(rest))
+            } else {
+                let (head, tail) = line.split_at(indent.unwrap_or(line.len()));
+                format!("{head}{open} {tail}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub struct Editor {
     pub buf: Buffer,
+    /// The other carets (bare, no selection), good only while the text is at revision `extra_rev`: any edit that did
+    /// not go through all of them drops them.
+    extra: Vec<usize>,
+    extra_rev: u64,
     wrapped: Wrapped,
     cols: usize,
     /// The file name the grammar comes from, kept so the highlighter can be made when the grammars finish loading.
@@ -95,6 +177,8 @@ impl Editor {
     pub fn new(text: &str, cols: usize) -> Self {
         let mut e = Self {
             buf: Buffer::new(text),
+            extra: Vec::new(),
+            extra_rev: 0,
             wrapped: Wrapped::default(),
             playing: false,
             by_lines: false,
@@ -399,6 +483,10 @@ impl Editor {
     /// text makes that text a link to it.
     /// shortcut: an input method that commits a whole address is taken for a paste, when someone's does that.
     pub fn insert(&mut self, s: &str) {
+        self.at_each(|e| e.insert_here(s));
+    }
+
+    fn insert_here(&mut self, s: &str) {
         if self.buf.surround(s) {
             return self.sync();
         }
@@ -486,11 +574,146 @@ impl Editor {
         }
     }
 
+    fn extras(&self) -> &[usize] {
+        if self.extra_rev == self.buf.revision() {
+            &self.extra
+        } else {
+            &[]
+        }
+    }
+
+    /// Visual row and column of each caret besides the main one.
+    pub fn extra_carets(&self) -> Vec<(usize, usize)> {
+        self.extras().iter().map(|&at| self.wrapped.locate(at)).collect()
+    }
+
+    /// Leaves only the main caret; false when it already was alone.
+    pub fn single_caret(&mut self) -> bool {
+        let had = !self.extras().is_empty();
+        self.extra.clear();
+        had
+    }
+
+    /// `at` becomes the main caret (so the view follows it) and the old one stays as another.
+    fn add_caret(&mut self, at: usize, want: Option<usize>) {
+        let mut extra = self.extras().to_vec();
+        extra.push(self.buf.cursor());
+        extra.retain(|&c| c != at);
+        extra.sort_unstable();
+        extra.dedup();
+        match want {
+            Some(col) => self.buf.set_cursor_keep_col(at, false, col),
+            None => self.buf.set_cursor(at, false),
+        }
+        (self.extra, self.extra_rev) = (extra, self.buf.revision());
+    }
+
+    /// Alt+Shift+Up or Down: one more caret on the line past the outermost one, at the main caret's column.
+    fn add_caret_by_line(&mut self, down: bool) {
+        let cursor = self.buf.cursor();
+        let all = self.extras().iter().copied().chain([cursor]);
+        let from = if down { all.max() } else { all.min() }.unwrap_or(cursor);
+        let b = &self.buf;
+        if (down && b.line_end(from) == b.text().len()) || (!down && b.line_start(from) == 0) {
+            return;
+        }
+        let want = b
+            .want_col()
+            .unwrap_or_else(|| advance(0, &b.text()[b.line_start(cursor)..cursor], b.tab()));
+        self.buf.set_cursor_keep_col(from, false, want);
+        self.vertical_lines(if down { 1 } else { -1 }, false);
+        let at = self.buf.cursor();
+        self.buf.set_cursor(cursor, false);
+        self.add_caret(at, Some(want));
+    }
+
+    /// Alt+click: a caret there, or the one that was there goes.
+    pub fn press_alt(&mut self, row: usize, col: usize) {
+        let at = self.wrapped.offset_at(row, col);
+        let mut extra = self.extras().to_vec();
+        if let Some(i) = extra.iter().position(|&c| c == at) {
+            extra.remove(i);
+        } else if at == self.buf.cursor()
+            && let Some(next) = extra.pop()
+        {
+            self.buf.set_cursor(next, false);
+        } else {
+            return self.add_caret(at, None);
+        }
+        (self.extra, self.extra_rev) = (extra, self.buf.revision());
+    }
+
+    /// Runs `f` at every caret, last one first so the earlier offsets stay good, as one undo step.
+    /// shortcut: the step keeps all the text between the first and last caret that changed; keep one edit per caret if
+    /// far apart carets make undo use too much memory.
+    /// shortcut: the other carets have no selection and no remembered column, add them when someone asks.
+    fn at_each(&mut self, f: impl Fn(&mut Self)) {
+        let extra = self.extras().to_vec();
+        self.extra.clear();
+        if extra.is_empty() {
+            return f(self);
+        }
+        let main = self.buf.cursor();
+        let mut carets: Vec<(usize, bool)> = extra.into_iter().map(|at| (at, false)).collect();
+        carets.push((main, true));
+        carets.sort_unstable_by_key(|c| std::cmp::Reverse(c.0));
+        let group = self.buf.begin_group();
+        let mut done: Vec<(usize, bool)> = Vec::with_capacity(carets.len());
+        for (at, is_main) in carets {
+            let len = self.buf.text().len();
+            self.buf.set_cursor(at, false);
+            f(self);
+            let now = self.buf.cursor();
+            let delta = self.buf.text().len() as isize - len as isize;
+            if delta != 0 {
+                for c in &mut done {
+                    c.0 = c.0.saturating_add_signed(delta).max(now);
+                }
+            }
+            done.push((now, is_main));
+        }
+        let main = done.iter().find(|c| c.1).map_or(0, |c| c.0);
+        self.buf.set_cursor(main, false);
+        self.buf.end_group(group);
+        let mut extra: Vec<usize> = done.into_iter().map(|c| c.0).filter(|&at| at != main).collect();
+        extra.sort_unstable();
+        extra.dedup();
+        (self.extra, self.extra_rev) = (extra, self.buf.revision());
+        self.sync();
+    }
+
     /// A key that is not text. True when the editor used it, so the window does not.
     /// `page_rows` is how many rows a screen holds.
     pub fn key(&mut self, key: Key, m: Mods, page_rows: usize) -> bool {
         if m.alt {
-            return false;
+            if m.ctrl || !matches!(key, Key::Up | Key::Down) {
+                return false;
+            }
+            if m.shift {
+                self.add_caret_by_line(key == Key::Down);
+            } else {
+                self.single_caret();
+                self.buf.move_lines(key == Key::Up);
+                self.sync();
+            }
+            return true;
+        }
+        let each = match key {
+            Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End => !m.shift,
+            Key::Backspace | Key::Delete | Key::Enter => true,
+            Key::Tab => !m.ctrl,
+            Key::PageUp | Key::PageDown => false,
+        };
+        if !self.extras().is_empty() {
+            if each {
+                self.at_each(|e| {
+                    e.key(key, m, page_rows);
+                });
+                return true;
+            }
+            if key != Key::Tab {
+                self.single_caret();
+            }
         }
         let markdown = self.is_markdown();
         let b = &mut self.buf;
@@ -609,7 +832,15 @@ impl Editor {
     /// Ctrl+`letter` (lower case). Cut and Copy with nothing selected take the whole line, like most code editors.
     pub fn shortcut(&mut self, letter: char, shift: bool) -> Shortcut {
         let whole_line = |b: &Buffer| b.line_range(b.cursor());
+        // A paste goes to every caret; its text arrives through `insert`.
+        if letter != 'v' {
+            self.single_caret();
+        }
         let out = match letter {
+            '/' => {
+                self.toggle_comment();
+                Shortcut::Handled
+            }
             'a' => {
                 self.buf.select_all();
                 Shortcut::Handled
@@ -639,6 +870,31 @@ impl Editor {
         };
         self.sync();
         out
+    }
+
+    /// Comments out the selected lines, or takes the comment off; nothing in a language without one.
+    pub fn toggle_comment(&mut self) {
+        let Some((open, close)) = self.language().and_then(comment_marks) else {
+            return;
+        };
+        let range = self.buf.selected_lines();
+        let (selected, cursor) = (self.buf.selection().is_some(), self.buf.cursor());
+        let old = &self.buf.text()[range.clone()];
+        let new = comment_toggled(old, open, close);
+        let delta = new.len() as isize - old.len() as isize;
+        self.buf.replace_lines(range.clone(), &new);
+        if !selected {
+            // The closing mark goes after the caret, so it does not push it.
+            let by = if close.is_empty() {
+                delta
+            } else {
+                delta.signum() * (open.len() as isize + 1)
+            };
+            let at = cursor.saturating_add_signed(by);
+            self.buf
+                .set_cursor(at.clamp(range.start, range.start + new.len()), false);
+        }
+        self.sync();
     }
 
     /// Puts `len` stars (1 italic, 2 bold) around the selection or the caret, or takes them off.
@@ -705,6 +961,7 @@ impl Editor {
     /// shortcut: without `match_case`, case is ignored for ASCII only (keeps byte offsets), when someone searches "É"
     /// by "é".
     pub fn find(&mut self, needle: &str, forward: bool, stay: bool) -> (usize, usize) {
+        self.single_caret();
         let needle = self.fold(needle);
         self.needle.clone_from(&needle);
         if needle.is_empty() {
@@ -795,6 +1052,7 @@ impl Editor {
 
     /// A mouse press on `row`/`col`. `clicks` is 1, 2 (a word) or 3 (the line).
     pub fn press(&mut self, row: usize, col: usize, shift: bool, clicks: u8) {
+        self.single_caret();
         let at = self.wrapped.offset_at(row, col);
         match clicks {
             2 => self.buf.select(self.buf.word_at(at)),
@@ -805,6 +1063,7 @@ impl Editor {
 
     /// The mouse moved with the button down: the selection follows.
     pub fn drag(&mut self, row: usize, col: usize) {
+        self.single_caret();
         self.buf.set_cursor(self.wrapped.offset_at(row, col), true);
     }
 
@@ -815,6 +1074,10 @@ impl Editor {
             "convert" => self.convert_to_table(),
             "compact" | "align" => self.format_table(name == "align"),
             "link" => self.make_link(),
+            // Esc, so that a macro records it.
+            "single-caret" => {
+                self.single_caret();
+            }
             "code" | "note" | "important" | "warning" | "tip" | "numbered" | "bullets" => self.markdown_lines(name),
             _ => {}
         }
@@ -826,6 +1089,7 @@ impl Editor {
     /// shortcut: the window waits with no cancel, and each edit moves the rest of the text, so the time grows with the
     /// square of the file; when someone plays over files of 100 000 lines.
     pub fn play(&mut self, steps: &[Step], times: Option<usize>, page_rows: usize) {
+        self.single_caret();
         self.playing = true;
         self.set_by_lines(true);
         let group = self.buf.begin_group();
@@ -1329,6 +1593,7 @@ mod tests {
     fn alt_keys_are_left_to_the_window() {
         let mut e = editor("x", 80, 0);
         assert!(!e.key(Key::Left, Mods { alt: true, ..NONE }, 10));
+        assert!(!e.key(Key::Up, Mods { ctrl: true, ..ALT }, 10));
         assert!(!e.key(Key::Tab, CTRL, 10));
     }
 
@@ -1407,6 +1672,145 @@ mod tests {
         e.buf.set_cursor(0, false);
         e.insert("x");
         assert_eq!(runs(&e.spans(0, 1))[0], (0, 0, "x# Hi ", Role::Plain));
+    }
+
+    const ALT: Mods = Mods {
+        ctrl: false,
+        shift: false,
+        alt: true,
+    };
+    const ALT_SHIFT: Mods = Mods {
+        ctrl: false,
+        shift: true,
+        alt: true,
+    };
+
+    #[test]
+    fn alt_arrows_move_lines_and_keep_the_selection_and_the_last_line_break() {
+        let mut e = editor("a\nbb\nccc\n", 80, 3);
+        e.key(Key::Up, ALT, 10);
+        assert_eq!((e.buf.text(), e.buf.cursor()), ("bb\na\nccc\n", 1));
+        e.key(Key::Up, ALT, 10);
+        assert_eq!(e.buf.text(), "bb\na\nccc\n", "already first");
+        e.shortcut('z', false);
+        assert_eq!((e.buf.text(), e.buf.cursor()), ("a\nbb\nccc\n", 3));
+        // A backward selection over two lines stays backward.
+        e.buf.set_cursor(4, false);
+        e.buf.set_cursor(0, true);
+        e.key(Key::Down, ALT, 10);
+        assert_eq!(e.buf.text(), "ccc\na\nbb\n");
+        assert_eq!((e.buf.selection(), e.buf.cursor()), (Some(4..8), 4));
+        e.key(Key::Down, ALT, 10);
+        assert_eq!(e.buf.text(), "ccc\na\nbb\n", "the line break at the end stays there");
+        let mut e = editor("a\nb", 80, 0);
+        e.key(Key::Down, ALT, 10);
+        assert_eq!((e.buf.text(), e.buf.cursor()), ("b\na", 2));
+    }
+
+    #[test]
+    fn many_carets_type_and_delete_together_in_one_undo_step() {
+        let mut e = editor("abcd\nx\nabcd", 80, 3);
+        e.key(Key::Down, ALT_SHIFT, 10);
+        e.key(Key::Down, ALT_SHIFT, 10);
+        assert_eq!(e.extra_carets(), [(0, 3), (1, 1)]);
+        assert_eq!(e.caret(), (2, 3), "the column comes back after the short line");
+        e.insert("!");
+        assert_eq!(e.buf.text(), "abc!d\nx!\nabc!d");
+        e.shortcut('z', false);
+        assert_eq!(e.buf.text(), "abcd\nx\nabcd");
+        assert!(e.extra_carets().is_empty());
+
+        let mut e = editor("ab\ncd", 80, 2);
+        e.key(Key::Down, ALT_SHIFT, 10);
+        e.key(Key::Backspace, NONE, 10);
+        e.insert("(");
+        assert_eq!(e.buf.text(), "a()\nc()");
+        e.key(Key::Home, NONE, 10);
+        e.insert("-");
+        e.key(Key::Delete, NONE, 10);
+        assert_eq!(e.buf.text(), "-()\n-()");
+        e.key(Key::End, NONE, 10);
+        e.key(Key::Enter, NONE, 10);
+        assert_eq!(e.buf.text(), "-()\n\n-()\n");
+        assert_eq!(e.extra_carets(), [(1, 0)]);
+
+        // Carets that meet become one.
+        let mut e = editor("abc", 80, 2);
+        e.press_alt(0, 3);
+        e.key(Key::Backspace, NONE, 10);
+        assert_eq!((e.buf.text(), e.extra_carets().len()), ("a", 0));
+    }
+
+    #[test]
+    fn other_carets_go_with_a_click_an_escape_or_another_edit() {
+        let mut e = editor("ab\ncd", 80, 0);
+        e.press_alt(1, 1);
+        assert_eq!(e.extra_carets(), [(0, 0)]);
+        e.press_alt(1, 1);
+        assert_eq!((e.buf.cursor(), e.extra_carets().len()), (0, 0), "clicked again");
+        e.press_alt(1, 1);
+        assert!(e.single_caret());
+        assert!(!e.single_caret());
+        e.press_alt(0, 1);
+        e.press(0, 0, false, 1);
+        assert!(e.extra_carets().is_empty());
+        e.press_alt(1, 1);
+        e.replace_range(0..1, "z");
+        assert!(e.extra_carets().is_empty(), "stale after an edit at one place");
+    }
+
+    #[test]
+    fn ctrl_slash_toggles_the_comment_of_the_language() {
+        crate::highlight::syntax_set_for_tests();
+        let toggled = |name: &str, text: &str| {
+            let mut e = editor(text, 80, 0);
+            e.set_name(name);
+            e.buf.select_all();
+            e.shortcut('/', false);
+            let once = e.buf.text().to_string();
+            e.shortcut('/', false);
+            assert_eq!(e.buf.text(), text, "{name}: the second takes it off");
+            once
+        };
+        assert_eq!(toggled("a.rs", "    a\n\n        b"), "    // a\n\n    //     b");
+        assert_eq!(toggled("a.py", "a\nb"), "# a\n# b");
+        assert_eq!(toggled("a.md", "  a\nb"), "  <!-- a\nb -->");
+        assert_eq!(toggled("a.css", "p {}"), "/* p {} */");
+        assert_eq!(toggled("a.md", "a\n\n"), "<!-- a -->\n\n", "the blank line stays");
+        let mut e = editor("<!-- a -->\n\n  <!-- b -->", 80, 0);
+        e.set_name("a.md");
+        e.buf.select_all();
+        e.shortcut('/', false);
+        assert_eq!(e.buf.text(), "a\n\n  b", "each line its own comment");
+        let mut e = editor("// a\nb", 80, 0);
+        e.set_name("a.rs");
+        e.buf.select_all();
+        e.shortcut('/', false);
+        assert_eq!(e.buf.text(), "// // a\n// b", "not all commented: comment all");
+        let mut e = editor("  ab", 80, 3);
+        e.set_name("a.rs");
+        e.shortcut('/', false);
+        assert_eq!((e.buf.text(), e.buf.cursor()), ("  // ab", 6));
+        let mut e = editor("ab", 80, 1);
+        e.set_name("a.md");
+        e.shortcut('/', false);
+        assert_eq!((e.buf.text(), e.buf.cursor()), ("<!-- ab -->", 6));
+        let mut e = editor("ab", 80, 0);
+        e.set_name("a.txt");
+        e.shortcut('/', false);
+        assert_eq!(e.buf.text(), "ab");
+        let known: Vec<String> = crate::highlight::file_types().into_iter().map(|t| t.0).collect();
+        for name in [
+            "Rust",
+            "C#",
+            "Bourne Again Shell (bash)",
+            "Java Properties",
+            "Graphviz (DOT)",
+            "OCaml",
+        ] {
+            assert!(known.iter().any(|k| k == name), "{name} in {known:?}");
+            assert!(comment_marks(name).is_some());
+        }
     }
 
     #[test]

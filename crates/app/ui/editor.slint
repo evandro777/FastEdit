@@ -42,6 +42,8 @@ export component Editor inherits Rectangle {
     min-height: 0px;
     in property <[Span]> spans;
     in property <[SelRect]> selection;
+    // The carets besides the main one; `len` is not used.
+    in property <[SelRect]> carets;
     // The find bar is open.
     in property <bool> finding;
     // Rust's count of visual rows and the longest row (in columns, used when the text does not wrap).
@@ -308,6 +310,14 @@ export component Editor inherits Rectangle {
             height: root.line-height;
             background: Palette.foreground;
         }
+        for c in root.carets: Rectangle {
+            visible: sink.has-focus && root.blink;
+            x: root.left + c.col * root.char-width;
+            y: root.pad + c.row * root.line-height;
+            width: 2px;
+            height: root.line-height;
+            background: Palette.foreground;
+        }
         pointer := TouchArea {
             width: flick.content-width;
             height: flick.content-height;
@@ -326,7 +336,7 @@ export component Editor inherits Rectangle {
                 if e.button != PointerEventButton.left { return; }
                 if e.kind == PointerEventKind.down {
                     sink.focus();
-                    root.mouse(0, root.row-at(self.mouse-y), root.col-at(self.mouse-x), e.modifiers.shift, e.modifiers.control);
+                    root.mouse(e.modifiers.alt ? 4 : 0, root.row-at(self.mouse-y), root.col-at(self.mouse-x), e.modifiers.shift, e.modifiers.control);
                 } else if e.kind == PointerEventKind.up {
                     root.mouse(2, root.row-at(self.mouse-y), root.col-at(self.mouse-x), false, false);
                 }

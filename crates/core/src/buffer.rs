@@ -582,6 +582,36 @@ impl Buffer {
         self.select(new);
     }
 
+    /// Swaps the selected lines with the one above or below, selection included.
+    pub fn move_lines(&mut self, up: bool) {
+        if self.read_only {
+            return;
+        }
+        let Range { start, end } = self.selected_lines();
+        let len = self.text.len();
+        // The empty line after the last line break is not one to swap with, or the file would lose that break.
+        if (up && (start == 0 || start == len)) || (!up && end + 1 >= len) {
+            return;
+        }
+        let (anchor, cursor) = (self.anchor, self.cursor);
+        let block = self.text[start..end].to_string();
+        let (range, new, by) = if up {
+            let above = self.line_start(start - 1);
+            let other = &self.text[above..start - 1];
+            (above..end, format!("{block}\n{other}"), -((start - above) as isize))
+        } else {
+            let below = self.line_end(end + 1);
+            let other = &self.text[end + 1..below];
+            (start..below, format!("{other}\n{block}"), (below - end) as isize)
+        };
+        self.apply(range, &new, Kind::Other);
+        let moved = |at: usize| at.saturating_add_signed(by).min(self.text.len());
+        (self.anchor, self.cursor) = (moved(anchor), moved(cursor));
+        if let Some(edit) = self.undo.last_mut() {
+            edit.after = (self.anchor, self.cursor);
+        }
+    }
+
     /// What a save may be asked to fix: spaces and tabs at the ends of lines, and a missing last line break. One undo
     /// step over the part that changed; the caret stays on its line.
     pub fn tidy(&mut self, trim: bool, final_newline: bool) {

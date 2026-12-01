@@ -347,6 +347,12 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem
     let rects: Vec<SelRect> = editor.buf.selection().into_iter().flat_map(sel_rects).collect();
     ui.set_selection(model(rects));
     ui.set_has_selection(editor.buf.selection().is_some());
+    let carets = editor.extra_carets().into_iter().map(|(row, col)| SelRect {
+        row: row as i32,
+        col: col as i32,
+        len: 0,
+    });
+    ui.set_carets(model(carets.collect()));
     // Only when the preference is on: the first visual row of each line in view gets its number.
     let (numbers, digits) = if ui.get_line_numbers() {
         let rows = wrapped
@@ -504,6 +510,7 @@ fn refresh_editor(app: &mut App, ui: &Main) {
             ui.set_broken(model(Vec::new()));
             ui.set_matches(model(Vec::new()));
             ui.set_selection(model(Vec::new()));
+            ui.set_carets(model(Vec::new()));
             ui.set_has_selection(false);
             ui.set_total_rows(1);
             ui.set_caret_row(0);
@@ -2060,14 +2067,20 @@ fn main() {
                 let ed = &mut doc.editor;
                 ed.set_by_lines(recording);
                 let step;
-                if let Some((key, implied_shift)) = special_key(&text) {
+                if text.starts_with(char::from(SlintKey::Escape)) && !ctrl && !alt {
+                    if !ed.single_caret() {
+                        return false;
+                    }
+                    step = Some(Step::Action("single-caret".into()));
+                } else if let Some((key, implied_shift)) = special_key(&text) {
                     mods.shift |= implied_shift;
                     if !ed.key(key, mods, ui.get_visible_rows().max(0) as usize) {
                         return false;
                     }
                     step = Some(Step::Key(key, mods));
                 } else if ctrl && !alt {
-                    let Some(letter) = ctrl_letter(&text) else { return false };
+                    let letter = if text == "/" { Some('/') } else { ctrl_letter(&text) };
+                    let Some(letter) = letter else { return false };
                     step = match ed.shortcut(letter, shift) {
                         Shortcut::Ignored => return false,
                         Shortcut::Copy(s) => {
@@ -2174,6 +2187,15 @@ fn main() {
                     })
                     .collect();
                 return weak.unwrap().set_hovered(model(rects));
+            }
+            // Alt+click: one more caret. The rest of that press must not drag a selection, which would drop them all.
+            if kind == 4 {
+                (a.following, a.last_press) = (true, None);
+                if let Some(doc) = a.tabs.active() {
+                    doc.editor.press_alt(r, c);
+                    edited(&mut a, &weak.unwrap());
+                }
+                return;
             }
             if kind == 0 {
                 // A Ctrl+click on a link follows it; the rest of that click must not select text, here or there.

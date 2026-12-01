@@ -422,6 +422,7 @@ export component Main inherits Window {
     // The editor, forwarded so Rust can reach it.
     in property <[Span]> spans <=> editor.spans;
     in property <[SelRect]> selection <=> editor.selection;
+    in property <[SelRect]> carets <=> editor.carets;
     in property <bool> has-selection <=> editor.has-selection;
     callback editor-action(string);
 
@@ -926,7 +927,11 @@ export component Main inherits Window {
                         redirect-focus => { md-view.focus-view(); }
                         key(text, ctrl, shift, alt) => { return root.key(text, ctrl, shift, alt); }
                         typed(t) => { root.typed(t); }
-                        mouse(kind, row, col, shift, ctrl) => { root.mouse(kind, row, col, shift, ctrl); }
+                        mouse(kind, row, col, shift, ctrl) => {
+                            // Alt+click: releasing Alt after it must not open the menu.
+                            if kind == 4 { root.alt-armed = false; }
+                            root.mouse(kind, row, col, shift, ctrl);
+                        }
                         layout-changed => { root.layout-changed(); }
                         pointer-moved(x, y) => { root.pointer-moved(x, y); }
                         markdown: root.can-view;

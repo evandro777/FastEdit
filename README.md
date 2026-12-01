@@ -64,6 +64,9 @@ Page: <https://evandro777.github.io/FastEdit/>
 | Ctrl+Left, Ctrl+Right, Ctrl+Backspace, Ctrl+Delete | By word |
 | Double click, triple click | Select a word, a line |
 | Ctrl+click | Follow a link in the text |
+| Alt+Up, Alt+Down | Move the line, or the selected lines, up or down |
+| Ctrl+/ | Comment the line or the selected lines, or take the comment off, in the language of the file: `//`, `#`, `--`, `%`, `;`, `::`, `<!-- -->`, `/* */` or `(* *)`. Nothing happens in plain text or a language without a grammar here (TOML, TypeScript) |
+| Alt+Shift+Up, Alt+Shift+Down, Alt+click | More carets: on the line above or below, or where you click (click one again to remove it). Typing, paste, Enter, Tab, Backspace, Delete, arrows, Home and End act on all of them, and one Undo takes back what a key did at all of them. Esc, a plain click or a Ctrl shortcut other than paste (Undo included) goes back to one caret. They select nothing. Some desktops take Alt+click to move windows |
 
 ## Limitations
 
