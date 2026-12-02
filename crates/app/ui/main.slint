@@ -650,7 +650,8 @@ export component Main inherits Window {
         }
     }
     // Alt pressed and nothing since: its release opens the menu.
-    private property <bool> alt-armed;
+    // Rust clears it for the made-up Alt events winit sends when a window-manager shortcut (Alt+F10) takes the keyboard.
+    in-out property <bool> alt-armed;
 
     private property <length> tab-width: 168px;
     // The tree's width as drawn: in a narrow window it gives way, so the text side keeps 240 px.

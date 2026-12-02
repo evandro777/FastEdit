@@ -9,7 +9,13 @@ use fastedit_core::{
     project::{self, Hit, Project},
     settings::{FONT_SIZES, Session, Settings},
 };
-use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent as WinitWindowEvent};
+use slint::winit_030::{
+    EventResult, WinitWindowAccessor,
+    winit::{
+        event::WindowEvent as WinitWindowEvent,
+        keyboard::{Key as WinitKey, NamedKey},
+    },
+};
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel, platform::Key as SlintKey};
 use std::{
     cell::RefCell,
@@ -2069,6 +2075,20 @@ fn main() {
         move |_, event| {
             if let WinitWindowEvent::DroppedFile(path) = event {
                 post(&weak, Event::DroppedPath(path.clone()));
+            }
+            // A window-manager grab (Alt+F10) moves the focus away and back, and winit answers with a made-up Alt
+            // release and press: the press would arm the menu again. Slint hides the flag, so drop them here.
+            if let WinitWindowEvent::KeyboardInput {
+                event,
+                is_synthetic: true,
+                ..
+            } = event
+                && event.logical_key == WinitKey::Named(NamedKey::Alt)
+            {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_alt_armed(false);
+                }
+                return EventResult::PreventDefault;
             }
             EventResult::Propagate
         }
