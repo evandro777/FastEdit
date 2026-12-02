@@ -263,6 +263,9 @@ impl Highlighter {
                 }
                 _ => state.fence = None,
             }
+            if self.syntax.name == "Markdown" && !was_fenced && !in_fence(&state.stack) {
+                strike(&s[..s.len() - 1], &mut tokens);
+            }
             if line >= lines.start {
                 out.push(tokens);
             }
@@ -314,6 +317,36 @@ fn in_fence(stack: &ScopeStack) -> bool {
     FENCE
         .get_or_init(|| Scope::new("markup.raw.code-fence").ok())
         .is_some_and(|fence| stack.as_slice().iter().any(|s| fence.is_prefix_of(*s)))
+}
+
+/// The bundled Markdown grammar knows no `~~strikethrough~~`, so mark `~~text~~` (markers and text) as `Muted`, the
+/// faded look strikethrough stands for. Only stretches the grammar left plain are touched, so code spans keep their color.
+/// shortcut: no real line-through (Slint's `Text` has none) and no pairing across lines, when Slint adds one.
+fn strike(line: &str, tokens: &mut Tokens) {
+    let plain = |at: usize, tokens: &Tokens| tokens.iter().any(|(r, role)| *role == Role::Plain && r.contains(&at));
+    let mut from = 0;
+    while let Some(open) = line[from..].find("~~").map(|i| i + from) {
+        let Some(close) = line[open + 2..].find("~~").map(|i| i + open + 2) else {
+            break;
+        };
+        if close > open + 2 && plain(open, tokens) && plain(close, tokens) {
+            let mut out = Vec::with_capacity(tokens.len() + 2);
+            for (r, role) in tokens.drain(..) {
+                let (a, b) = (r.start.max(open), r.end.min(close + 2));
+                if role != Role::Plain || a >= b {
+                    out.push((r, role));
+                    continue;
+                }
+                for (range, role) in [(r.start..a, role), (a..b, Role::Muted), (b..r.end, role)] {
+                    if !range.is_empty() {
+                        push_merged(&mut out, range, role);
+                    }
+                }
+            }
+            *tokens = out;
+        }
+        from = close + 2;
+    }
 }
 
 fn push_merged(tokens: &mut Vec<(Range<usize>, Role)>, range: Range<usize>, role: Role) {
@@ -412,6 +445,14 @@ mod tests {
         assert_eq!(role_of(&lines[0], "Title"), Role::Heading);
         assert!(lines[1].is_empty(), "an empty line has nothing to color");
         assert_eq!(role_of(&lines[2], "plain"), Role::Plain);
+    }
+
+    #[test]
+    fn markdown_strikethrough_is_faded() {
+        let mut h = highlighter("a.md");
+        let lines = marked(&mut h, "a ~~gone~~ b `~~x~~`");
+        assert_eq!(role_of(&lines[0], "~~gone~~"), Role::Muted);
+        assert_eq!(role_of(&lines[0], " b "), Role::Plain);
     }
 
     #[test]
