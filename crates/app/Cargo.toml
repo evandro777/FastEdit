@@ -12,6 +12,8 @@ description = "Light and fast editor for Markdown and source code"
 # Slint's loader reads only PNG and JPEG (and SVG). WebP is decoded here; the crate is already in the tree through resvg.
 image-webp = "0.2"
 fastedit-core = { path = "../core" }
+# Embeds images in an exported page; already in the tree.
+base64 = { version = "0.23", default-features = false, features = ["std"] }
 # Links in Markdown arrive percent-encoded ("my%20file.md"); already in the tree.
 percent-encoding = "2"
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }

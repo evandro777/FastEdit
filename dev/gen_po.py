@@ -16,6 +16,10 @@ T = [
     ("Tr", "{} was not saved: Windows-1252 has no “{}”.", ["{} não foi salvo: o Windows-1252 não tem “{}”."]),
     ("Tr", "{}: saving will change its old-style line breaks (lone carriage returns).", ["{}: salvar vai alterar as quebras de linha no formato antigo (retornos de carro isolados)."]),
     ("Tr", "No heading", ["Sem título"]),
+    ("Tr", "Exported to {}", ["Exportado para {}"]),
+    ("Tr", "Could not export {}: {}", ["Não foi possível exportar {}: {}"]),
+    ("Editor", "Export as HTML…", ["Exportar como HTML…"]),
+    ("Editor", "Export as HTML with images…", ["Exportar como HTML com imagens…"]),
     # Markdown lint.
     ("Main", "Format Markdown", ["Formatar Markdown"]),
     ("Main", "1 problem", ["1 problema"]),

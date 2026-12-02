@@ -30,6 +30,8 @@ export global Tr {
     public pure function opened-end(name: string, mb: int) -> string { return @tr("{} is read-only: only its last {} MB are shown.", name, mb); }
     public pure function open-failed(name: string, why: string) -> string { return @tr("Could not open {}: {}", name, why); }
     public pure function save-failed(name: string, why: string) -> string { return @tr("Could not save {}: {}", name, why); }
+    public pure function exported(name: string) -> string { return @tr("Exported to {}", name); }
+    public pure function export-failed(name: string, why: string) -> string { return @tr("Could not export {}: {}", name, why); }
     public pure function save-failed-copy(name: string, why: string, copy: string) -> string { return @tr("Could not save {}: {}. Your text is in {}", name, why, copy); }
     public pure function changed-on-disk(name: string) -> string { return @tr("{} changed on disk after it was opened. Save again to replace it with your version.", name); }
     public pure function disk-dirty(name: string) -> string { return @tr("{} changed on disk. Your unsaved edits are still here.", name); }

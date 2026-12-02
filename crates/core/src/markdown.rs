@@ -63,7 +63,7 @@ pub fn code_markup<'a>(
 }
 
 /// The info string of a fence (`rust`, `py title=x`); empty for an indented block.
-fn info(kind: CodeBlockKind) -> String {
+pub(crate) fn info(kind: CodeBlockKind) -> String {
     match kind {
         CodeBlockKind::Fenced(info) => info.into_string(),
         CodeBlockKind::Indented => String::new(),

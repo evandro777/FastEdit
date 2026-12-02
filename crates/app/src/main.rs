@@ -3,6 +3,7 @@ use fastedit_core::{
     doc::{DiskVersion, Doc, OpenError, SaveError, Tabs, file_name, read_text},
     editor::{Editor, Key, Mods, Shortcut, Step, split_emoji},
     highlight::{self, Role},
+    html,
     lint::Problem,
     markdown,
     project::{self, Hit, Project},
@@ -53,6 +54,12 @@ enum Event {
         doc: u64,
         path: PathBuf,
         close_after: bool,
+    },
+    /// Where "Export as HTML" was told to write, for the document `doc`; `embed` puts its local images in the page.
+    Export {
+        doc: u64,
+        path: PathBuf,
+        embed: bool,
     },
     Scanned {
         root: PathBuf,
@@ -1044,6 +1051,60 @@ fn pick_save_path(weak: slint::Weak<Main>, dir: Option<PathBuf>, doc: u64, name:
     });
 }
 
+fn pick_export_path(weak: slint::Weak<Main>, dir: Option<PathBuf>, doc: u64, stem: String, embed: bool) {
+    std::thread::spawn(move || {
+        let dialog = dialog_dir(dir)
+            .set_file_name(format!("{}.html", if stem.is_empty() { "untitled" } else { &stem }))
+            .add_filter("HTML", &["html", "htm"]);
+        if let Some(path) = dialog.save_file() {
+            post(&weak, Event::Export { doc, path, embed });
+        }
+    });
+}
+
+/// The stylesheet of an exported page: the code colors of `SYNTAX` for light and dark, so the page follows the
+/// reader's system as the window does.
+fn export_css() -> String {
+    let colors = |pick: fn((&'static str, &'static str)) -> &'static str| {
+        SYNTAX
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| !pick(**c).is_empty())
+            .map(|(role, c)| format!(".t{role}{{color:{}}}\n", pick(*c)))
+            .collect::<String>()
+    };
+    format!(
+        "{}{}@media (prefers-color-scheme: dark){{\n{}{}}}\n",
+        include_str!("export.css"),
+        colors(|c| c.0),
+        include_str!("export-dark.css"),
+        colors(|c| c.1),
+    )
+}
+
+/// An image file as a `data:` URL; None for what is not a regular file, is too big to be worth embedding, or has an
+/// extension a browser would not show.
+fn embedded_image(path: &Path) -> Option<String> {
+    use base64::Engine;
+    const MAX: u64 = 20 << 20;
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => return None,
+    };
+    // A pipe or a device could block the window forever.
+    let meta = std::fs::metadata(path).ok().filter(|m| m.is_file() && m.len() <= MAX)?;
+    let bytes = std::fs::read(path).ok().filter(|b| b.len() as u64 == meta.len())?;
+    Some(format!(
+        "data:{mime};base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
 enum Saved {
     Yes,
     /// An untitled text: a name is needed first.
@@ -1604,6 +1665,31 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             }
         }
         Event::DroppedPath(_) => {}
+        Event::Export { doc, path, embed } => {
+            let Some(d) = app.tabs.index_of(doc).and_then(|i| app.tabs.docs().get(i)) else {
+                return;
+            };
+            let dir = d.path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+            let title = d
+                .path
+                .as_deref()
+                .map_or_else(|| d.editor.name().to_string(), |p| file_name(p).to_string());
+            let image = |url: &str| {
+                image_path(dir.as_deref(), url)
+                    .filter(|_| embed)
+                    .and_then(|p| embedded_image(&p))
+            };
+            let page = html::to_html(d.editor.buf.text(), &title, &export_css(), image);
+            let tr = ui.global::<Tr>();
+            let text = match fastedit_core::files::write_atomic(&path, page)
+                // write_atomic makes the file private; a page is meant to be shared.
+                .and_then(|()| std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)))
+            {
+                Ok(()) => tr.invoke_exported(file_name(&path).into()),
+                Err(e) => tr.invoke_export_failed(file_name(&path).into(), e.to_string().into()),
+            };
+            notice(ui, text);
+        }
         Event::SaveAs { doc, path, close_after } => {
             set_lint(app, ui);
             let Some(index) = app.tabs.index_of(doc) else { return };
@@ -2223,6 +2309,22 @@ fn main() {
             let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
             match name.as_str() {
                 "file-type" => types_open(&mut a, &ui),
+                "export-html" | "export-html-embed" => {
+                    let dir = a
+                        .tabs
+                        .active()
+                        .and_then(|d| d.path.as_deref()?.parent().map(Path::to_path_buf));
+                    let dir = dir.or_else(|| start_dir(&mut a));
+                    if let Some(doc) = a.tabs.active() {
+                        let stem = doc
+                            .path
+                            .as_deref()
+                            .and_then(Path::file_stem)
+                            .map(|s| s.to_string_lossy().into_owned());
+                        let stem = stem.unwrap_or_else(|| doc.save_name().trim_end_matches(".md").to_string());
+                        pick_export_path(weak.clone(), dir, doc.id, stem, name == "export-html-embed");
+                    }
+                }
                 name => {
                     if let Some(doc) = a.tabs.active() {
                         doc.editor.action(name);

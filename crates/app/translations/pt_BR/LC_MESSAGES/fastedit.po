@@ -31,6 +31,22 @@ msgctxt "Tr"
 msgid "No heading"
 msgstr "Sem título"
 
+msgctxt "Tr"
+msgid "Exported to {}"
+msgstr "Exportado para {}"
+
+msgctxt "Tr"
+msgid "Could not export {}: {}"
+msgstr "Não foi possível exportar {}: {}"
+
+msgctxt "Editor"
+msgid "Export as HTML…"
+msgstr "Exportar como HTML…"
+
+msgctxt "Editor"
+msgid "Export as HTML with images…"
+msgstr "Exportar como HTML com imagens…"
+
 msgctxt "Main"
 msgid "Format Markdown"
 msgstr "Formatar Markdown"

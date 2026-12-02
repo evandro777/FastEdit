@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 percent-encoding = "2"
-pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 # Lists a file's ACL and tags before a save replaces it; std cannot. Already in the tree.
 rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 serde ={ version = "1", features = ["derive"] }

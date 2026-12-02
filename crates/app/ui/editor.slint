@@ -508,6 +508,9 @@ export component Editor inherits Rectangle {
                 }
                 MenuItem { title: @tr("Numbered list"); enabled: root.has-selection; activated => { root.run("numbered"); } }
                 MenuItem { title: @tr("Bulleted list"); enabled: root.has-selection; activated => { root.run("bullets"); } }
+                MenuSeparator { }
+                MenuItem { title: @tr("Export as HTML…"); activated => { root.run("export-html"); } }
+                MenuItem { title: @tr("Export as HTML with images…"); activated => { root.run("export-html-embed"); } }
             }
         }
     }
