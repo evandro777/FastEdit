@@ -151,6 +151,7 @@ fn prepare(src: &str) -> String {
     let mut link: Option<(String, usize)> = None;
     // The open image that goes: its source range and its description.
     let mut image: Option<(std::ops::Range<usize>, String)> = None;
+    let mut in_heading = false;
     for (event, range) in Parser::new_ext(src, options()).into_offset_iter() {
         if let Some((_, end)) = &mut link
             && !matches!(event, Event::End(TagEnd::Link))
@@ -177,7 +178,19 @@ fn prepare(src: &str) -> String {
                 image = Some((range, String::new()));
             }
             Event::End(TagEnd::Image) => edits.extend(image.take()),
-            Event::Text(t) | Event::Code(t) => {
+            Event::Start(Tag::Heading { .. }) => in_heading = true,
+            Event::End(TagEnd::Heading(_)) => in_heading = false,
+            Event::Code(t) => {
+                if let Some((_, alt)) = &mut image {
+                    alt.push_str(&t);
+                }
+                // StyledText draws inline code with no padding; no-break spaces (which CommonMark does not strip)
+                // give it some. Not in headings (their text is taken without markup) or when the source is not exactly `code` (an escaped pipe in a table, a longer fence).
+                if !in_heading && src[range.clone()] == format!("`{t}`") {
+                    edits.push((range, format!("`\u{a0}{t}\u{a0}`")));
+                }
+            }
+            Event::Text(t) => {
                 if let Some((_, alt)) = &mut image {
                     alt.push_str(&t);
                 }
