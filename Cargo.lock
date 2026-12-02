@@ -1028,6 +1028,7 @@ dependencies = [
  "syntect",
  "toml",
  "unicode-linebreak",
+ "unicode-width",
 ]
 
 [[package]]

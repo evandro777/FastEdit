@@ -67,7 +67,7 @@ appimage/build.sh             # needs appimagetool on PATH; writes FastEdit-<ver
 
 `$XDG_DATA_HOME/FastEdit/settings.toml` (defaults to `~/.local/share/FastEdit`; in the Flatpak under `~/.var/app/<app-id>/data/`):
 
-The options, their defaults and their limits are documented on `Settings` in [`crates/core/src/settings.rs`](crates/core/src/settings.rs). Choices made in the app are saved as they change; the window size is saved when the app exits.
+The options, their defaults and their limits are documented on `Settings` in [`crates/core/src/settings.rs`](crates/core/src/settings.rs). Choices made in the app are saved as they change; the window size, position and maximized state are saved when the app exits (the position is ignored on Wayland).
 
 The text is shown in the desktop's monospace font (`fc-match monospace`).
 

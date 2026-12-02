@@ -64,6 +64,34 @@ pub struct RowSpan {
     pub col: usize,
     pub text: String,
     pub role: Role,
+    /// The run is emoji only (see `is_emoji`).
+    pub emoji: bool,
+}
+
+/// shortcut: the astral planes from U+1F000 (pictographs, symbols, emoji), the common BMP ones that show as emoji by
+/// default (✅ ❌ ✨ ⭐ ❓ ⚡...), and a variation selector or joiner that follows one; other BMP symbols (⚠ ✔) stay in
+/// the text font. Upgrade with the full Emoji_Presentation table if one is missed.
+/// The emoji a text starts with and the rest, without the spaces between them: the Markdown view draws a heading's
+/// emoji with the emoji font and the rest with the text font.
+pub fn split_emoji(s: &str) -> (&str, &str) {
+    let mut emoji = false;
+    let end = s
+        .char_indices()
+        .find(|&(_, c)| {
+            emoji = is_emoji(c, emoji);
+            !emoji && !c.is_whitespace()
+        })
+        .map_or(s.len(), |(i, _)| i);
+    let (lead, rest) = s.split_at(end);
+    (lead.trim_end(), rest)
+}
+
+fn is_emoji(c: char, after_emoji: bool) -> bool {
+    c >= '\u{1F000}'
+        || matches!(c, '\u{231A}'..='\u{231B}' | '\u{23E9}'..='\u{23EC}' | '\u{23F0}' | '\u{23F3}' | '\u{26A1}'
+            | '\u{2705}' | '\u{2728}' | '\u{274C}' | '\u{274E}' | '\u{2753}'..='\u{2755}' | '\u{2757}'
+            | '\u{2795}'..='\u{2797}' | '\u{2B50}' | '\u{2B55}')
+        || (after_emoji && matches!(c, '\u{FE0F}' | '\u{200D}'))
 }
 
 pub fn is_markdown_name(name: &str) -> bool {
@@ -250,7 +278,9 @@ impl Editor {
     }
 
     /// The colored runs of the rows `from..to`, in order. Without a grammar every row is one plain run.
-    pub fn spans(&mut self, from: usize, to: usize) -> Vec<RowSpan> {
+    /// With `ligatures` off, two symbols in a row (`->`, `!=`) go into separate runs: the window draws each run on its
+    /// own, so the font cannot join them.
+    pub fn spans(&mut self, from: usize, to: usize, ligatures: bool) -> Vec<RowSpan> {
         let Self {
             buf,
             wrapped,
@@ -275,9 +305,28 @@ impl Editor {
                     return;
                 }
                 // Tabs become spaces here: the window draws each run on its own, with no tab stops.
-                let from = col;
+                let mut from = col;
                 let mut shown = String::with_capacity(bytes.len());
+                let mut prev = ' ';
+                let mut emoji = false;
                 for c in text[bytes].chars() {
+                    // An emoji is its own run, so the window can draw it in the color emoji font: the fallback that
+                    // fontconfig picks for it is often a black-and-white symbol font with the wrong picture.
+                    let c_emoji = is_emoji(c, emoji);
+                    if !shown.is_empty()
+                        && (c_emoji != emoji || (!ligatures && prev.is_ascii_punctuation() && c.is_ascii_punctuation()))
+                    {
+                        out.push(RowSpan {
+                            row: row.row,
+                            col: from,
+                            text: std::mem::take(&mut shown),
+                            role,
+                            emoji,
+                        });
+                        from = col;
+                    }
+                    emoji = c_emoji;
+                    prev = c;
                     let w = width(c, col, wrapped.tab());
                     if c == '\t' {
                         shown.extend(std::iter::repeat_n(' ', w));
@@ -291,6 +340,7 @@ impl Editor {
                     col: from,
                     text: shown,
                     role,
+                    emoji,
                 });
             };
             match tokens.get(row.line - first.line) {
@@ -1640,7 +1690,7 @@ mod tests {
     fn without_a_grammar_each_row_is_one_plain_run() {
         let mut e = editor("aaaa bbbb\n\ncc", 5, 0);
         // Rows: "aaaa " "bbbb" | "" | "cc"; the empty row has nothing to draw.
-        let spans = e.spans(0, 9);
+        let spans = e.spans(0, 9, true);
         assert_eq!(
             runs(&spans),
             [
@@ -1652,11 +1702,57 @@ mod tests {
     }
 
     #[test]
+    fn a_leading_emoji_is_split_from_the_text() {
+        assert_eq!(
+            split_emoji("🏷\u{FE0F} Título da tarefa"),
+            ("🏷\u{FE0F}", "Título da tarefa")
+        );
+        assert_eq!(split_emoji("📥📤  Out"), ("📥📤", "Out"));
+        assert_eq!(split_emoji("Plain 🏷"), ("", "Plain 🏷"));
+        assert_eq!(split_emoji("🎯"), ("🎯", ""));
+        assert_eq!(split_emoji(""), ("", ""));
+    }
+
+    #[test]
+    fn emoji_are_runs_of_their_own() {
+        // 🏷 + variation selector, then a joined pair, then ✅ (emoji by default) and ⚠ (a text symbol).
+        let mut e = editor("a 🏷\u{FE0F} b 👨\u{200D}👩 ✅⚠", 40, 0);
+        let spans = e.spans(0, 1, true);
+        let got: Vec<(&str, bool)> = spans.iter().map(|s| (s.text.as_str(), s.emoji)).collect();
+        assert_eq!(
+            got,
+            [
+                ("a ", false),
+                ("🏷\u{FE0F}", true),
+                (" b ", false),
+                ("👨\u{200D}👩", true),
+                (" ", false),
+                ("✅", true),
+                ("⚠", false)
+            ]
+        );
+    }
+
+    #[test]
+    fn symbols_are_cut_apart_only_without_ligatures() {
+        let mut e = editor("a->b != c", 20, 0);
+        assert_eq!(runs(&e.spans(0, 1, true)), [(0, 0, "a->b != c", Role::Plain)]);
+        assert_eq!(
+            runs(&e.spans(0, 1, false)),
+            [
+                (0, 0, "a-", Role::Plain),
+                (0, 2, ">b !", Role::Plain),
+                (0, 6, "= c", Role::Plain)
+            ]
+        );
+    }
+
+    #[test]
     fn colored_runs_follow_the_wrap_and_know_their_column() {
         crate::highlight::syntax_set_for_tests();
         let mut e = editor("# Hi there friend", 8, 0);
         e.set_name("a.md");
-        let spans = e.spans(0, 9);
+        let spans = e.spans(0, 9, true);
         // Rows "# Hi " | "there " | "friend": words move whole to the next row, the heading color follows the text
         // across the breaks, and the `#` is dimmed.
         assert_eq!(
@@ -1671,7 +1767,7 @@ mod tests {
         // An edit on the first line re-colors it.
         e.buf.set_cursor(0, false);
         e.insert("x");
-        assert_eq!(runs(&e.spans(0, 1))[0], (0, 0, "x# Hi ", Role::Plain));
+        assert_eq!(runs(&e.spans(0, 1, true))[0], (0, 0, "x# Hi ", Role::Plain));
     }
 
     const ALT: Mods = Mods {

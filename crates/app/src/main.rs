@@ -1,7 +1,7 @@
 use fastedit_core::{
     complete,
     doc::{DiskVersion, Doc, OpenError, SaveError, Tabs, file_name, read_text},
-    editor::{Editor, Key, Mods, Shortcut, Step},
+    editor::{Editor, Key, Mods, Shortcut, Step, split_emoji},
     highlight::{self, Role},
     lint::Problem,
     markdown,
@@ -9,7 +9,7 @@ use fastedit_core::{
     settings::{FONT_SIZES, Session, Settings},
 };
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent as WinitWindowEvent};
-use slint::{CloseRequestResponse, ComponentHandle, ModelRc, SharedString, VecModel, platform::Key as SlintKey};
+use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel, platform::Key as SlintKey};
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -285,13 +285,14 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem
     let count = ui.get_visible_rows().max(0) as usize;
     let (from, to) = (first.saturating_sub(MARGIN_ROWS), first + count + MARGIN_ROWS);
     let spans: Vec<Span> = editor
-        .spans(from, to)
+        .spans(from, to, ui.get_ligatures())
         .into_iter()
         .map(|s| Span {
             row: s.row as i32,
             col: s.col as i32,
             text: s.text.into(),
             role: s.role as i32,
+            emoji: s.emoji,
         })
         .collect();
     ui.set_spans(model(spans));
@@ -601,13 +602,19 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
         Kind::List => (6, 0),
         Kind::Table => (7, 0),
     };
-    // StyledText has no headings and no font weight: a heading is bold text in a bigger size.
     let (text, dark) = match b.kind {
         Kind::Text | Kind::List => (styled(&b.text), styled("")),
-        Kind::Heading(_) => (styled(&format!("**{}**", b.text)), styled("")),
         Kind::Code => code_text(&b.lang, &b.text),
         _ => (styled(""), styled("")),
     };
+    // StyledText has no headings, no font weight and one font per block: a heading is a plain `Text` in a bigger size,
+    // with a leading emoji split off to be drawn in the emoji font. Its inline markup is dropped.
+    let heading_text = if matches!(b.kind, Kind::Heading(_)) {
+        markdown::plain(&b.text)
+    } else {
+        String::new()
+    };
+    let (lead, heading) = split_emoji(&heading_text);
     // No network: a remote image, or one that does not load, shows its alt text.
     let image = (b.kind == Kind::Image)
         .then(|| image_path(dir, &b.url))
@@ -653,8 +660,11 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
         text,
         dark,
         rows: model(rows),
-        plain: if matches!(b.kind, Kind::Text | Kind::List | Kind::Heading(_) | Kind::Code) {
+        lead: lead.into(),
+        plain: if matches!(b.kind, Kind::Text | Kind::List | Kind::Code) {
             "".into()
+        } else if matches!(b.kind, Kind::Heading(_)) {
+            heading.into()
         } else {
             b.text.into()
         },
@@ -1737,6 +1747,37 @@ fn monospace_family() -> String {
         .unwrap_or_else(|| "DejaVu Sans Mono".into())
 }
 
+/// The desktop's color emoji font, asked the way Pango does (the emoji language tag), so a user's own choice in
+/// fontconfig is honored. Empty when fontconfig cannot say: emoji then use the text font and Slint's fallback.
+fn emoji_family() -> String {
+    std::process::Command::new("fc-match")
+        .args(["-f", "%{family[0]}", ":lang=und-zsye"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|f| f.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// The installed monospace families, sorted, for the font picker.
+fn mono_families() -> Vec<String> {
+    let out = std::process::Command::new("fc-list")
+        .args([":spacing=mono", "family"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    // A line is "Family,Alias": the first name is the family.
+    let mut names: Vec<String> = out
+        .lines()
+        .filter_map(|l| l.split(',').next())
+        .map(|n| n.replace("\\-", "-").trim().to_string())
+        .filter(|n| !n.is_empty())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 /// The files and folders on the command line: options are skipped, and after `--` everything is a name.
 fn file_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<PathBuf> {
     let mut only_names = false;
@@ -1925,7 +1966,46 @@ fn main() {
             EventResult::Propagate
         }
     });
-    ui.set_font_family(monospace_family().into());
+    // shortcut: a chosen font that was uninstalled falls back to Slint's default, not the system monospace; upgrade
+    // by checking it against `mono_families()` here if that ever bites.
+    ui.set_font_family(
+        if settings.font_family.is_empty() {
+            monospace_family()
+        } else {
+            settings.font_family.clone()
+        }
+        .into(),
+    );
+    ui.set_emoji_family(emoji_family().into());
+    ui.set_ligatures(settings.ligatures);
+    ui.on_settings_opened({
+        // The list is built once, on the first open, so the font stored at start-up is the one to select.
+        let (weak, chosen) = (weak.clone(), settings.font_family.clone());
+        move || {
+            let ui = weak.unwrap();
+            if ui.get_font_names().row_count() > 0 {
+                return;
+            }
+            #[cfg(debug_assertions)]
+            let mut families = if fixture_run {
+                fixtures::font_families()
+            } else {
+                mono_families()
+            };
+            #[cfg(not(debug_assertions))]
+            let mut families = mono_families();
+            // A font that is chosen but no longer listed stays selectable, or opening Preferences would drop it.
+            if !chosen.is_empty() && !families.contains(&chosen) {
+                families.insert(0, chosen.clone());
+            }
+            let index = families.iter().position(|f| *f == chosen).map_or(0, |i| i + 1);
+            let names: Vec<slint::SharedString> = std::iter::once(ui.global::<Tr>().invoke_system_font())
+                .chain(families.into_iter().map(Into::into))
+                .collect();
+            ui.set_font_names(model(names));
+            ui.set_font_index(index as i32);
+        }
+    });
     ui.set_wrap(settings.wrap);
     ui.set_line_numbers(settings.line_numbers);
     ui.set_text_size(settings.font_size as i32);
@@ -2598,6 +2678,33 @@ fn main() {
                     }
                 }
             }
+            if s.ligatures != ui.get_ligatures() {
+                s.ligatures = ui.get_ligatures();
+                s.save_changes(&mut saved.borrow_mut());
+                refresh_editor(&mut app.borrow_mut(), &ui);
+            }
+            // Before the list is built (it waits for Preferences to open) the index means nothing.
+            let names = ui.get_font_names();
+            if names.row_count() > 0 {
+                let index = ui.get_font_index().max(0) as usize;
+                let pick = if index == 0 {
+                    String::new()
+                } else {
+                    names.row_data(index).unwrap_or_default().to_string()
+                };
+                if s.font_family != pick {
+                    s.font_family = pick;
+                    s.save_changes(&mut saved.borrow_mut());
+                    ui.set_font_family(
+                        if s.font_family.is_empty() {
+                            monospace_family()
+                        } else {
+                            s.font_family.clone()
+                        }
+                        .into(),
+                    );
+                }
+            }
             if s.indent_tabs != (ui.get_indent_index() == 1) {
                 s.indent_tabs = ui.get_indent_index() == 1;
                 s.save_changes(&mut saved.borrow_mut());
@@ -2756,20 +2863,20 @@ fn main() {
     }
     {
         let s = settings.borrow();
-        ui.window()
-            .set_size(slint::LogicalSize::new(s.width as f32, s.height as f32));
+        instance::place(ui.window(), (s.width, s.height), s.x.zip(s.y), s.maximized);
     }
-    ui.run().unwrap();
+    ui.show().unwrap();
+    instance::activate_when_mapped(&ui);
+    slint::run_event_loop().unwrap();
     // Normal exit only. A fixture run closed by hand must not overwrite the real file either.
     if fixture_run {
         return;
     }
     let mut settings = settings.borrow_mut();
-    // A maximized window's size is the screen's: keep the last normal size instead.
-    if !ui.window().is_maximized() {
-        let size = ui.window().size().to_logical(ui.window().scale_factor());
-        settings.width = size.width.round() as u32;
-        settings.height = size.height.round() as u32;
+    // A maximized window's size is the screen's: keep the last normal geometry instead.
+    settings.maximized = ui.window().is_maximized();
+    if let Some((w, h, x, y)) = instance::normal_geometry(ui.window()) {
+        (settings.width, settings.height, settings.x, settings.y) = (w, h, Some(x), Some(y));
     }
     settings.theme = theme_name(ui.get_color_scheme_index()).into();
     settings.save_changes(&mut saved.borrow_mut());

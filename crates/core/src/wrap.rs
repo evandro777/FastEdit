@@ -1,18 +1,23 @@
 //! Soft wrap of a monospace text into visual rows, the same way Slint's TextInput breaks it (UAX #14 break
 //! opportunities, trailing spaces hang past the edge, a word longer than a row breaks anywhere). The editor draws its
 //! colored text itself, so these rows must match the ones Slint lays out under it.
-//! shortcut: a tab goes to the next multiple of the tab width and every other char is one column, so a glyph from a
-//! fallback font (CJK, emoji) can drift; upgrade with `unicode-width`.
+//! shortcut: a tab goes to the next multiple of the tab width and every other char takes its `unicode-width` columns
+//! (emoji, CJK: 2; combining marks: 0), so a fallback font that disagrees with that table can still drift.
 use std::ops::Range;
 
 use unicode_linebreak::linebreaks;
+use unicode_width::UnicodeWidthChar;
 
 /// The tab width when neither Preferences nor `.editorconfig` says another.
 pub const TAB: usize = 4;
 
 /// The columns `c` takes when it starts at column `col` of its visual row, with tab stops every `tab` (at least 1).
 pub fn width(c: char, col: usize, tab: usize) -> usize {
-    if c == '\t' { tab - col % tab } else { 1 }
+    if c == '\t' {
+        tab - col % tab
+    } else {
+        c.width().unwrap_or(1)
+    }
 }
 
 /// The column after `s`, which starts at column `col`.
@@ -263,6 +268,12 @@ impl Wrapped {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wide_chars_take_two_columns() {
+        assert_eq!(advance(0, "## 👣 a", TAB), 7);
+        assert_eq!(advance(0, "e\u{301}", TAB), 1);
+    }
 
     fn rows(line: &str, cols: usize) -> Vec<&str> {
         visual_rows(line, cols, TAB).into_iter().map(|r| &line[r]).collect()

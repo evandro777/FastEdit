@@ -876,6 +876,18 @@ msgid "Text size"
 msgstr "Tamanho do texto"
 
 msgctxt "SettingsDialog"
+msgid "Font"
+msgstr "Fonte"
+
+msgctxt "SettingsDialog"
+msgid "Ligatures"
+msgstr "Ligaduras"
+
+msgctxt "Tr"
+msgid "System"
+msgstr "Sistema"
+
+msgctxt "SettingsDialog"
 msgid "Indent with"
 msgstr "Indentar com"
 

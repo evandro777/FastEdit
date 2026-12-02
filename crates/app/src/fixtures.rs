@@ -11,6 +11,13 @@ pub fn mode() -> Option<usize> {
     }
 }
 
+/// The font picker's families, the same on every machine.
+pub fn font_families() -> Vec<String> {
+    ["DejaVu Sans Mono", "Fira Code", "JetBrains Mono", "Liberation Mono"]
+        .map(String::from)
+        .to_vec()
+}
+
 /// A Markdown note that exercises the wrap: a long paragraph, a URL, an unbreakable word, trailing spaces, a tab,
 /// accents and the sequences a ligature font would merge.
 const NOTE: &str = "# Wrap check\n\n\
@@ -21,12 +28,13 @@ trailing spaces   \n\
 \tindented with a tab\n\
 Accents: ação, coração, ünïcödé, naïve café.\n\
 A [missing file](nowhere.md) and https://example.com in a sentence.\n\
-Ligatures: -> => != == <= >= ::  /* */ //\n";
+Ligatures: -> => != == <= >= ::  /* */ //\n\
+Emoji: 🏷️ 📥 📤 🧩 🔍 ✅\n";
 
 const README: &str = concat!(
     "# Garden notes\n\n\
 A small project for the plants on the balcony: what grows, what needs water, and when to repot.\n\n\
-## Contents\n\n\
+## 🧩 Contents\n\n\
 - [Watering](docs/watering.md) and the calendar\n\
 - [Soil](docs/soil.md): mixes, pH, and what to avoid\n\n\
 - Seeds saved for next spring\n\n\
@@ -35,7 +43,8 @@ A small project for the plants on the balcony: what grows, what needs water, and
 make calendar > watering.md\n\
 ```\n\n\
 ---\n\n\
-### Plants\n\n\
+### 📥 Plants\n\n\
+Tags: 🏷️ water, 📤 repot, ✅ done.\n\n\
 | **Plant** | Where it lives | Days between waterings |\n|---|:-:|--:|\n| **Basil** | the sunny end of the balcony, away from the wind | 2 |\n| Aloe | `indoors` | 14 |\n\n\
 Some **bold**, *italic*, ~~struck~~ and `inline code`, then a [web link](https://example.com), a [missing note](gone.md) and a long sentence that has to wrap across more than one row of the window.\n\n\
 1. First step\n2. Second step\n\n\

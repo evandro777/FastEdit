@@ -34,6 +34,10 @@ pub struct Settings {
     /// The window size in px, kept between `MIN_SIZE` and `MAX_SIZE`.
     pub width: u32,
     pub height: u32,
+    /// Top-left of the normal (not maximized) window; `None` lets the window manager choose.
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
     /// Long lines continue on the next row instead of running off the edge.
     pub wrap: bool,
     /// Line numbers in a strip on the left of the text. Off by default: notes read better without them.
@@ -58,6 +62,10 @@ pub struct Settings {
     pub auto_reload: bool,
     /// A bigger file (in MB) is not opened whole; the window offers its last part, read-only.
     pub max_file_mb: u32,
+    /// The editor's font; "" is the desktop's monospace font.
+    pub font_family: String,
+    /// Fonts that join symbols (`->`, `!=`) show them joined.
+    pub ligatures: bool,
 }
 
 impl Default for Settings {
@@ -67,6 +75,9 @@ impl Default for Settings {
             theme: String::new(),
             width: 1000,
             height: 700,
+            x: None,
+            y: None,
+            maximized: false,
             wrap: true,
             line_numbers: false,
             font_size: 14,
@@ -79,6 +90,8 @@ impl Default for Settings {
             markdown_lint: true,
             auto_reload: true,
             max_file_mb: DEFAULT_FILE_MB,
+            font_family: String::new(),
+            ligatures: true,
         }
     }
 }
@@ -147,6 +160,9 @@ impl Settings {
             theme,
             width,
             height,
+            x,
+            y,
+            maximized,
             wrap,
             line_numbers,
             font_size,
@@ -159,6 +175,8 @@ impl Settings {
             markdown_lint,
             auto_reload,
             max_file_mb,
+            font_family,
+            ligatures,
         } = self;
         macro_rules! keep {
             ($($f:ident),*) => {$(
@@ -172,6 +190,9 @@ impl Settings {
             theme,
             width,
             height,
+            x,
+            y,
+            maximized,
             wrap,
             line_numbers,
             font_size,
@@ -183,7 +204,9 @@ impl Settings {
             menu_bar,
             markdown_lint,
             auto_reload,
-            max_file_mb
+            max_file_mb,
+            font_family,
+            ligatures
         );
         disk.save_to(dir)?;
         *base = self.clone();
@@ -387,6 +410,9 @@ mod tests {
             theme: "dark".into(),
             width: 700,
             height: 500,
+            x: None,
+            y: None,
+            maximized: false,
             wrap: false,
             line_numbers: true,
             font_size: 18,
@@ -399,10 +425,13 @@ mod tests {
             markdown_lint: false,
             auto_reload: false,
             max_file_mb: 7,
+            font_family: "Fira Code".into(),
+            ligatures: false,
         };
         s.save_to(&dir).unwrap();
         let loaded = Settings::load_from(&dir);
         assert_eq!(loaded.max_file_mb, 7);
+        assert_eq!((loaded.font_family.as_str(), loaded.ligatures), ("Fira Code", false));
         assert!(!loaded.auto_reload);
         assert_eq!(
             (
@@ -436,6 +465,12 @@ mod tests {
         let on_disk = Settings::load_from(&dir);
         assert_eq!((on_disk.theme.as_str(), on_disk.width), ("dark", 800));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_files_use_the_system_font_with_ligatures() {
+        let old: Settings = toml::from_str("wrap = false").unwrap();
+        assert_eq!((old.font_family.as_str(), old.ligatures), ("", true));
     }
 
     #[test]

@@ -18,6 +18,7 @@ export struct TabInfo { title: string, dirty: bool, pinned: bool }
 
 // Strings built in Rust go through this global (never `format!` user-visible text in Rust).
 export global Tr {
+    public pure function system-font() -> string { return @tr("System"); }
     public pure function not-text(name: string) -> string { return @tr("{} is not a regular file, so it was not opened.", name); }
     public pure function opened-read-only(name: string) -> string { return @tr("{} is read-only: it looks binary.", name); }
     public pure function opened-legacy(name: string, encoding: string) -> string { return @tr("{} is in {} and is saved back that way.", name, encoding); }
@@ -115,6 +116,10 @@ component SettingsDialog inherits Dialog {
     in-out property <bool> wrap;
     in-out property <bool> line-numbers;
     in-out property <int> text-size;
+    // The picker's entries (the first is the system font) and the chosen one.
+    in property <[string]> font-names;
+    in-out property <int> font-index;
+    in-out property <bool> ligatures;
     in-out property <int> tab-size;
     // 0 spaces, 1 tabs (settings.indent_tabs).
     in-out property <int> indent-index;
@@ -196,6 +201,19 @@ component SettingsDialog inherits Dialog {
                     maximum: 32;
                     value <=> root.text-size;
                 }
+            }
+            PrefRow {
+                label: @tr("Font");
+                ComboBox {
+                    width: Family.control-width;
+                    model: root.font-names;
+                    current-index <=> root.font-index;
+                }
+            }
+            PrefRow {
+                height: Family.control-height;
+                label: @tr("Ligatures");
+                Switch { checked <=> root.ligatures; }
             }
             PrefRow {
                 label: @tr("Indent with");
@@ -447,6 +465,10 @@ export component Main inherits Window {
     in-out property <bool> wrap: true;
     in-out property <bool> line-numbers: false;
     in-out property <int> text-size: 14;
+    in property <[string]> font-names;
+    in-out property <int> font-index;
+    in-out property <bool> ligatures: true;
+    callback settings-opened();
     in-out property <int> tab-size: 4;
     in-out property <int> indent-index;
     in-out property <bool> restore-tabs: true;
@@ -468,6 +490,7 @@ export component Main inherits Window {
     // Closing About goes back to where it was opened from.
     private property <bool> about-from-settings;
     in property <string> font-family <=> editor.font-family;
+    in property <string> emoji-family <=> editor.emoji-family;
     callback editor-settings-changed();
     out property <int> cols <=> editor.cols;
     out property <int> first-row <=> editor.first-row;
@@ -650,6 +673,16 @@ export component Main inherits Window {
     changed wrap => { root.editor-settings-changed(); }
     changed line-numbers => { root.editor-settings-changed(); }
     changed text-size => { root.editor-settings-changed(); }
+    changed settings-open => {
+        if root.settings-open {
+            root.settings-opened();
+        }
+    }
+    changed font-index => {
+        root.editor-settings-changed();
+        root.layout-changed();
+    }
+    changed ligatures => { root.editor-settings-changed(); }
     changed tab-size => {
         root.editor-settings-changed();
         // The open text has to be wrapped and drawn again.
@@ -945,6 +978,7 @@ export component Main inherits Window {
                         blocks: root.view-blocks;
                         font-size: root.text-size * 1px;
                         font-family: editor.font-family;
+                        emoji-family: editor.emoji-family;
                         link-clicked(url) => { root.link-clicked(url); }
                     }
                     // Nothing is open: an invitation to open something, over the empty editor.
@@ -1296,6 +1330,9 @@ export component Main inherits Window {
         wrap <=> root.wrap;
         line-numbers <=> root.line-numbers;
         text-size <=> root.text-size;
+        font-names: root.font-names;
+        font-index <=> root.font-index;
+        ligatures <=> root.ligatures;
         tab-size <=> root.tab-size;
         indent-index <=> root.indent-index;
         restore-tabs <=> root.restore-tabs;

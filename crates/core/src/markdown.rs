@@ -576,6 +576,17 @@ pub fn wrap_lines(lines: &str, how: &str) -> String {
     out
 }
 
+/// The text of some inline Markdown without its markup.
+pub fn plain(inline: &str) -> String {
+    Parser::new_ext(inline, options())
+        .filter_map(|e| match e {
+            Event::Text(t) | Event::Code(t) => Some(t.into_string()),
+            Event::SoftBreak | Event::HardBreak => Some(" ".into()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Each heading as (plain text, GitHub's anchor for it).
 pub fn headings(src: &str) -> Vec<(String, String)> {
     let mut used = std::collections::HashSet::new();
@@ -583,13 +594,7 @@ pub fn headings(src: &str) -> Vec<(String, String)> {
         .into_iter()
         .filter(|b| matches!(b.kind, Kind::Heading(_)))
         .map(|b| {
-            let title: String = Parser::new_ext(&b.text, options())
-                .filter_map(|e| match e {
-                    Event::Text(t) | Event::Code(t) => Some(t.into_string()),
-                    Event::SoftBreak | Event::HardBreak => Some(" ".into()),
-                    _ => None,
-                })
-                .collect();
+            let title = plain(&b.text);
             let base: String = title
                 .to_lowercase()
                 .chars()

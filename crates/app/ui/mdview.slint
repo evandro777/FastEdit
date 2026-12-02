@@ -8,14 +8,16 @@ import { Family } from "family.slint";
 // `plain` is the source or the alt text; `image` is empty when it could not be loaded. A code block's colors are in its
 // text: `text` for the light theme, `dark` for the dark one.
 // A table cell; `align` 0 left, 1 center, 2 right; `width` is its column's share of the table (the shares add up to 1).
+// A heading is plain `Text`: `plain` is its text and `lead` the emoji it starts with, drawn in the emoji font.
 export struct TableCell { text: styled-text, align: int, width: float }
 export struct TableRow { cells: [TableCell] }
-export struct ViewBlock { kind: int, level: int, text: styled-text, dark: styled-text, plain: string, image: image, depth: int, rows: [TableRow] }
+export struct ViewBlock { lead: string, kind: int, level: int, text: styled-text, dark: styled-text, plain: string, image: image, depth: int, rows: [TableRow] }
 
 component BlockView inherits HorizontalLayout {
     in property <ViewBlock> b;
     in property <length> font-size;
     in property <string> font-family;
+    in property <string> emoji-family;
     // The width of the column the blocks are in.
     in property <length> column-width;
     callback link-clicked(string);
@@ -29,13 +31,32 @@ component BlockView inherits HorizontalLayout {
         // A heading belongs to what follows it: more air above than between paragraphs.
         padding-top: root.b.kind == 1 ? 12px : 0px;
         padding-left: root.b.kind == 6 ? 12px : 0px;
-        if root.b.kind == 0 || root.b.kind == 1 || root.b.kind == 6: StyledText {
+        if root.b.kind == 0 || root.b.kind == 6: StyledText {
             text: root.b.text;
             default-color: Palette.foreground;
             link-color: Syntax.color(3);
-            default-font-size: root.b.kind == 1 ? root.font-size * [2.0, 1.6, 1.3, 1.15, 1.0, 1.0][clamp(root.b.level - 1, 0, 5)] : root.font-size;
+            default-font-size: root.font-size;
             selectable: true;
             link-clicked(url) => { root.link-clicked(url); }
+        }
+        // Sizes and weight like the VS Code preview.
+        if root.b.kind == 1: HorizontalLayout {
+            private property <length> size: root.font-size * [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][clamp(root.b.level - 1, 0, 5)];
+            spacing: self.size * 0.3;
+            if root.b.lead != "": Text {
+                text: root.b.lead;
+                font-family: root.emoji-family;
+                font-size: parent.size;
+                vertical-alignment: top;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.b.plain;
+                color: Palette.foreground;
+                font-size: parent.size;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
         }
         // Visible section breaks in a long note.
         if root.b.kind == 1 && root.b.level <= 2: Rectangle { height: 1px; background: Palette.border; }
@@ -114,9 +135,8 @@ export component MarkdownView inherits Rectangle {
     in property <[ViewBlock]> blocks;
     in property <length> font-size: 14px;
     in property <string> font-family;
+    in property <string> emoji-family;
     callback link-clicked(string);
-    // About 75 characters, and it follows the text size.
-    private property <length> measure: root.font-size * 38;
     public function focus-view() { scope.focus(); }
     out property <length> scroll: view.content-y;
     public function scroll-to(y: length) {
@@ -141,10 +161,8 @@ export component MarkdownView inherits Rectangle {
         }
         view := ScrollView {
             VerticalLayout {
-                // A reading measure: long lines are hard to follow.
-                width: min(root.width, root.measure + 32px);
-                // Centered like a page, not hugging the left edge of a wide window.
-                x: max(0px, (view.visible-width - self.width) / 2);
+                // The whole width, left-aligned, like the VS Code preview.
+                width: view.visible-width;
                 padding-left: 16px;
                 padding-right: 16px;
                 padding-top: 16px;
@@ -154,9 +172,10 @@ export component MarkdownView inherits Rectangle {
                 alignment: start;
                 for b in root.blocks: BlockView {
                     b: b;
-                    column-width: min(root.width - 32px, root.measure);
+                    column-width: view.visible-width - 32px;
                     font-size: root.font-size;
                     font-family: root.font-family;
+                    emoji-family: root.emoji-family;
                     link-clicked(url) => { root.link-clicked(url); }
                 }
             }

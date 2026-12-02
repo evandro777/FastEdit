@@ -7,7 +7,7 @@ import { Palette } from "std-widgets.slint";
 import { Family } from "family.slint";
 
 // One run of one visual row: `row` counts from the top of the file, `col` from the left edge of the text.
-export struct Span { row: int, col: int, text: string, role: int }
+export struct Span { row: int, col: int, text: string, role: int, emoji: bool }
 // The selected columns of one visual row.
 export struct SelRect { row: int, col: int, len: int }
 // A line number: drawn beside visual row `row`, which is the first row of line `line` (counted from 1).
@@ -63,6 +63,8 @@ export component Editor inherits Rectangle {
     out property <length> gutter: root.line-numbers ? (root.gutter-digits + 2) * root.char-width : 0px;
     in property <length> font-size: 14px;
     in property <string> font-family: "DejaVu Sans Mono";
+    // The font for emoji runs (`Span.emoji`); empty leaves them to the text font and Slint's fallback.
+    in property <string> emoji-family;
     // Measured from 100 characters, so a column is exact to a hundredth of a pixel.
     out property <length> char-width: probe.preferred-width / 100;
     // The row pitch: a quarter more than the font's own line, for air between lines, in whole pixels so row 7000 does not
@@ -275,7 +277,7 @@ export component Editor inherits Rectangle {
             vertical-alignment: center;
             text: s.text;
             color: Syntax.color(s.role);
-            font-family: root.font-family;
+            font-family: s.emoji && root.emoji-family != "" ? root.emoji-family : root.font-family;
             font-size: root.font-size;
             wrap: no-wrap;
         }
