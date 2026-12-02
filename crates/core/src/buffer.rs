@@ -54,6 +54,8 @@ pub struct Buffer {
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     dirty: bool,
+    /// Hash of the text as last read or saved, so undo back to it reads as unmodified; None after `mark_modified`.
+    saved: Option<u64>,
     /// Goes up with every change of the text, so the wrap is only redone when there was one.
     revision: u64,
     /// Tab inserts a real tab or spaces; None goes by the first indented line, else `default_tabs`.
@@ -96,8 +98,10 @@ pub(crate) fn normalize(s: &str) -> String {
 
 impl Buffer {
     pub fn new(text: &str) -> Self {
+        let text = normalize(text);
         Self {
-            text: normalize(text),
+            saved: Some(hash(&text)),
+            text,
             ..Self::default()
         }
     }
@@ -114,14 +118,15 @@ impl Buffer {
         self.dirty
     }
 
-    /// After a successful save. Undoing back to the saved text still reads as modified (`shortcut`: no save point).
     pub fn mark_saved(&mut self) {
         self.dirty = false;
+        self.saved = Some(hash(&self.text));
     }
 
     /// For a change to what a save writes that is not a change to the text (the encoding).
     pub fn mark_modified(&mut self) {
         self.dirty = true;
+        self.saved = None;
     }
 
     pub fn want_col(&self) -> Option<usize> {
@@ -755,7 +760,7 @@ impl Buffer {
         self.text.replace_range(e.at..e.at + e.inserted.len(), &e.removed);
         (self.anchor, self.cursor) = e.before;
         self.want_col = None;
-        self.dirty = true;
+        self.dirty = self.saved != Some(hash(&self.text));
         self.revision += 1;
         self.redo.push(e);
         true
@@ -766,11 +771,18 @@ impl Buffer {
         self.text.replace_range(e.at..e.at + e.removed.len(), &e.inserted);
         (self.anchor, self.cursor) = e.after;
         self.want_col = None;
-        self.dirty = true;
+        self.dirty = self.saved != Some(hash(&self.text));
         self.revision += 1;
         self.undo.push(e);
         true
     }
+}
+
+fn hash(text: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 /// An ordered item's indent, number and delimiter.
@@ -1108,6 +1120,10 @@ mod tests {
         b.insert("y");
         assert!(b.is_dirty());
         b.mark_saved();
+        assert!(!b.is_dirty());
+        b.undo();
+        assert!(b.is_dirty());
+        b.redo();
         assert!(!b.is_dirty());
     }
 
