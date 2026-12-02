@@ -571,7 +571,7 @@ fn image_path(dir: Option<&Path>, url: &str) -> Option<PathBuf> {
 /// One block of the Markdown view. `dir` is the folder of the file, where its relative images are.
 /// The `Syntax` colors of ui/editor.slint as (light, dark), by `Role`: `StyledText` takes its colors in the text, so
 /// Rust needs them too (a test keeps the two in step). "" is the block's own color.
-const SYNTAX: [(&str, &str); 10] = [
+const SYNTAX: [(&str, &str); 12] = [
     ("", ""),
     ("#656d76", "#8b949e"),
     ("#0550ae", "#79c0ff"),
@@ -582,6 +582,8 @@ const SYNTAX: [(&str, &str); 10] = [
     ("#0550ae", "#569cd6"),
     ("#8250df", "#d2a8ff"),
     ("#953800", "#ffa657"),
+    ("", ""),
+    ("", ""),
 ];
 
 /// A code block colored by its language, for the light and the dark theme, so a change of theme needs no rebuild.

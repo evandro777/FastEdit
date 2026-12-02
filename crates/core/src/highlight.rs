@@ -27,6 +27,10 @@ pub enum Role {
     Function = 8,
     /// Names of types and the like, and list markers.
     Entity = 9,
+    /// Markdown `**bold**`: drawn in a bold weight.
+    Strong = 10,
+    /// Markdown `*italic*`: drawn slanted.
+    Emphasis = 11,
 }
 
 static SET: OnceLock<SyntaxSet> = OnceLock::new();
@@ -335,6 +339,10 @@ fn classify(scope: &str) -> Option<Role> {
         Role::Heading
     } else if starts("markup.underline.link") || starts("string.other.link") || starts("meta.link") {
         Role::Link
+    } else if starts("markup.bold") {
+        Role::Strong
+    } else if starts("markup.italic") {
+        Role::Emphasis
     } else if starts("markup.raw") {
         Role::Code
     } else if starts("markup.quote") {
@@ -404,6 +412,15 @@ mod tests {
         assert_eq!(role_of(&lines[0], "Title"), Role::Heading);
         assert!(lines[1].is_empty(), "an empty line has nothing to color");
         assert_eq!(role_of(&lines[2], "plain"), Role::Plain);
+    }
+
+    #[test]
+    fn markdown_bold_and_italic_get_their_own_roles() {
+        let mut h = highlighter("a.md");
+        let lines = marked(&mut h, "a **bold** and *slanted* b");
+        assert_eq!(role_of(&lines[0], "bold"), Role::Strong);
+        assert_eq!(role_of(&lines[0], "slanted"), Role::Emphasis);
+        assert_eq!(role_of(&lines[0], "**"), Role::Muted);
     }
 
     #[test]

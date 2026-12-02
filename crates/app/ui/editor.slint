@@ -279,6 +279,8 @@ export component Editor inherits Rectangle {
             color: Syntax.color(s.role);
             font-family: s.emoji && root.emoji-family != "" ? root.emoji-family : root.font-family;
             font-size: root.font-size;
+            font-weight: s.role == 2 || s.role == 10 ? 700 : 400;
+            font-italic: s.role == 11;
             wrap: no-wrap;
         }
         // Under the broken links, which say more. At least a column wide: a blank line can be the problem.
