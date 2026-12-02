@@ -21,9 +21,13 @@ component BlockView inherits HorizontalLayout {
     // The width of the column the blocks are in.
     in property <length> column-width;
     callback link-clicked(string);
+    // Not Syntax.color(3): in light it is nearly the text color, so only the underline marked a link.
+    private property <color> link: Family.dark ? Syntax.color(3) : #0550ae;
+    // Pure white on a long note glares; the VS Code preview uses a soft gray in dark.
+    private property <color> ink: Family.dark ? #cccccc : Palette.foreground;
     spacing: Family.gap-l;
     padding-left: max(0, root.b.depth - 1) * Family.gap-l;
-    if root.b.depth > 0: Rectangle { width: 3px; background: Syntax.color(5); }
+    if root.b.depth > 0: Rectangle { width: 3px; background: Syntax.color(5).with-alpha(0.6); }
     content := VerticalLayout {
         horizontal-stretch: 1;
         alignment: start;
@@ -33,8 +37,8 @@ component BlockView inherits HorizontalLayout {
         padding-left: root.b.kind == 6 ? 12px : 0px;
         if root.b.kind == 0 || root.b.kind == 6: StyledText {
             text: root.b.text;
-            default-color: Palette.foreground;
-            link-color: Syntax.color(3);
+            default-color: root.ink;
+            link-color: root.link;
             default-font-size: root.font-size;
             selectable: true;
             link-clicked(url) => { root.link-clicked(url); }
@@ -52,14 +56,14 @@ component BlockView inherits HorizontalLayout {
             Text {
                 horizontal-stretch: 1;
                 text: root.b.plain;
-                color: Palette.foreground;
+                color: root.ink;
                 font-size: parent.size;
                 font-weight: 600;
                 wrap: word-wrap;
             }
         }
         // Visible section breaks in a long note.
-        if root.b.kind == 1 && root.b.level <= 2: Rectangle { height: 1px; background: Palette.border; }
+        if root.b.kind == 1 && root.b.level <= 2: Rectangle { height: 1px; background: Palette.foreground.with-alpha(0.2); }
         if root.b.kind == 2 ||root.b.kind == 5: Rectangle {
             background: Palette.alternate-background;
             border-radius: Family.control-radius;
@@ -76,7 +80,7 @@ component BlockView inherits HorizontalLayout {
                     text: root.b.plain;
                     font-family: root.font-family;
                     font-size: root.font-size * 0.95;
-                    color: Palette.foreground;
+                    color: root.ink;
                     wrap: word-wrap;
                 }
             }
@@ -97,8 +101,8 @@ component BlockView inherits HorizontalLayout {
                         alignment: start;
                         StyledText {
                             text: cell.text;
-                            default-color: Palette.foreground;
-                            link-color: Syntax.color(3);
+                            default-color: root.ink;
+                            link-color: root.link;
                             default-font-size: root.font-size;
                             horizontal-alignment: cell.align == 2 ? right : cell.align == 1 ? center : left;
                             link-clicked(url) => { root.link-clicked(url); }
@@ -114,7 +118,7 @@ component BlockView inherits HorizontalLayout {
         if root.b.kind == 3: VerticalLayout {
             padding-top: 6px;
             padding-bottom: 6px;
-            Rectangle { height: 1px; background: Palette.border; }
+            Rectangle { height: 1px; background: Palette.foreground.with-alpha(0.2); }
         }
         if root.b.kind == 4 && root.b.image.width > 0: Image {
             source: root.b.image;
@@ -160,9 +164,13 @@ export component MarkdownView inherits Rectangle {
             return accept;
         }
         view := ScrollView {
+            // Pinned to the visible width: a long unwrapped line made the content wider, centered and scrollable.
+            content-width: self.visible-width;
             VerticalLayout {
                 // The whole width, left-aligned, like the VS Code preview.
+                x: 0px;
                 width: view.visible-width;
+                min-width: 0px;
                 padding-left: 16px;
                 padding-right: 16px;
                 padding-top: 16px;
