@@ -129,6 +129,7 @@ component SettingsDialog inherits Dialog {
     in-out property <bool> menu-bar;
     in-out property <bool> markdown-lint;
     in-out property <bool> auto-reload;
+    in-out property <bool> start-empty;
     in-out property <int> max-file-mb;
     callback show-about();
 
@@ -181,6 +182,11 @@ component SettingsDialog inherits Dialog {
                 height: Family.control-height;
                 label: @tr("Automatically reload changed files");
                 Switch { checked <=> root.auto-reload; }
+            }
+            PrefRow {
+                height: Family.control-height;
+                label: @tr("Start with an empty text");
+                Switch { checked <=> root.start-empty; }
             }
             VerticalLayout {
                 PrefRow {
@@ -477,6 +483,7 @@ export component Main inherits Window {
     in-out property <bool> menu-bar: true;
     in-out property <bool> markdown-lint: true;
     in-out property <bool> auto-reload: true;
+    in-out property <bool> start-empty: true;
     in-out property <int> max-file-mb: 10;
     // Markdown problems: how many, and what is wrong with the caret's line.
     in property <int> lint-count;
@@ -704,6 +711,7 @@ export component Main inherits Window {
     changed restore-tabs => { root.editor-settings-changed(); }
     changed markdown-lint => { root.editor-settings-changed(); }
     changed auto-reload => { root.editor-settings-changed(); }
+    changed start-empty => { root.editor-settings-changed(); }
     changed menu-bar => { root.editor-settings-changed(); }
     changed max-file-mb => { root.editor-settings-changed(); }
 
@@ -1345,6 +1353,7 @@ export component Main inherits Window {
         menu-bar <=> root.menu-bar;
         markdown-lint <=> root.markdown-lint;
         auto-reload <=> root.auto-reload;
+        start-empty <=> root.start-empty;
         max-file-mb <=> root.max-file-mb;
         dismiss => {
             root.settings-open = false;

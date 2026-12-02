@@ -2124,6 +2124,7 @@ fn main() {
     ui.set_menu_bar(settings.menu_bar);
     ui.set_markdown_lint(settings.markdown_lint);
     ui.set_auto_reload(settings.auto_reload);
+    ui.set_start_empty(settings.start_empty);
     ui.set_max_file_mb(settings.max_file_mb as i32);
     select_language(&language(&settings));
     ui.set_language_index(LANGUAGES.iter().position(|l| *l == settings.language).unwrap_or(0) as i32);
@@ -2204,6 +2205,11 @@ fn main() {
                 p.reveal("docs/soil.md");
                 a.project = Some(p);
             }
+        }
+        // Nothing asked for and nothing restored: the person starts typing at once.
+        if settings.start_empty && !fixture_run && folder.is_none() && files.is_empty() {
+            let doc = Doc::untitled(a.cols);
+            a.tabs.add(doc);
         }
         refresh(&mut a, &ui);
     }
@@ -2790,6 +2796,10 @@ fn main() {
                 s.markdown_lint = ui.get_markdown_lint();
                 s.save_changes(&mut saved.borrow_mut());
                 refresh_editor(&mut app.borrow_mut(), &ui);
+            }
+            if s.start_empty != ui.get_start_empty() {
+                s.start_empty = ui.get_start_empty();
+                s.save_changes(&mut saved.borrow_mut());
             }
             if s.auto_reload != ui.get_auto_reload() {
                 s.auto_reload = ui.get_auto_reload();

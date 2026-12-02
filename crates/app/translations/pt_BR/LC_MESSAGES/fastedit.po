@@ -888,6 +888,10 @@ msgid "Automatically reload changed files"
 msgstr "Recarregar arquivos alterados automaticamente"
 
 msgctxt "SettingsDialog"
+msgid "Start with an empty text"
+msgstr "Começar com um texto vazio"
+
+msgctxt "SettingsDialog"
 msgid "Text size"
 msgstr "Tamanho do texto"
 

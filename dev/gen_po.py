@@ -234,6 +234,7 @@ T = [
     ("SettingsDialog", "Line numbers", ["Números de linha"]),
     ("SettingsDialog", "Reopen a folder's files", ["Reabrir arquivos da pasta"]),
     ("SettingsDialog", "Automatically reload changed files", ["Recarregar arquivos alterados automaticamente"]),
+    ("SettingsDialog", "Start with an empty text", ["Começar com um texto vazio"]),
     ("SettingsDialog", "Text size", ["Tamanho do texto"]),
     ("SettingsDialog", "Font", ["Fonte"]),
     ("SettingsDialog", "Ligatures", ["Ligaduras"]),

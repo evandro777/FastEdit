@@ -66,6 +66,8 @@ pub struct Settings {
     pub font_family: String,
     /// Fonts that join symbols (`->`, `!=`) show them joined.
     pub ligatures: bool,
+    /// A start with no folder or file opens an empty text; off, it shows the page that offers to open one.
+    pub start_empty: bool,
 }
 
 impl Default for Settings {
@@ -92,6 +94,7 @@ impl Default for Settings {
             max_file_mb: DEFAULT_FILE_MB,
             font_family: String::new(),
             ligatures: true,
+            start_empty: true,
         }
     }
 }
@@ -177,6 +180,7 @@ impl Settings {
             max_file_mb,
             font_family,
             ligatures,
+            start_empty,
         } = self;
         macro_rules! keep {
             ($($f:ident),*) => {$(
@@ -206,7 +210,8 @@ impl Settings {
             auto_reload,
             max_file_mb,
             font_family,
-            ligatures
+            ligatures,
+            start_empty
         );
         disk.save_to(dir)?;
         *base = self.clone();
@@ -327,6 +332,7 @@ mod tests {
         assert!(parsed.menu_bar, "on by default");
         assert!(parsed.markdown_lint, "on by default");
         assert!(parsed.auto_reload, "on by default");
+        assert!(parsed.start_empty, "on by default");
         assert_eq!(parsed.max_file_mb, DEFAULT_FILE_MB);
         let mut zero: Settings = toml::from_str("max_file_mb = 0").unwrap();
         zero.normalize();
@@ -427,12 +433,14 @@ mod tests {
             max_file_mb: 7,
             font_family: "Fira Code".into(),
             ligatures: false,
+            start_empty: false,
         };
         s.save_to(&dir).unwrap();
         let loaded = Settings::load_from(&dir);
         assert_eq!(loaded.max_file_mb, 7);
         assert_eq!((loaded.font_family.as_str(), loaded.ligatures), ("Fira Code", false));
         assert!(!loaded.auto_reload);
+        assert!(!loaded.start_empty);
         assert_eq!(
             (
                 loaded.language.as_str(),
