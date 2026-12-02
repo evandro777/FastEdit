@@ -83,6 +83,19 @@ export component Editor inherits Rectangle {
     public function scroll-to(y: length) {
         flick.content-y = clamp(y, min(0px, flick.height - flick.content-height), 0px);
     }
+    // How far down, 0 to 1: lets the Markdown view open at about the same place (and back).
+    out property <float> scroll-fraction: -flick.content-y / max(1px, flick.content-height - flick.height);
+    // Kept for a moment and applied again as the height settles (Rust sets the row count after this is called).
+    private property <float> pending: -1;
+    public function scroll-to-fraction(f: float) {
+        root.pending = f;
+        root.scroll-to(-f * (flick.content-height - flick.height));
+    }
+    Timer {
+        running: root.pending >= 0;
+        interval: 500ms;
+        triggered => { root.pending = -1; }
+    }
     // A key that is not text. Rust answers true when it used it; a false lets the key through (a letter reaches `typed`).
     callback key(string, bool, bool, bool) -> bool;
     // Text typed or pasted: it arrives through the hidden input so dead keys and input methods work.
@@ -235,6 +248,9 @@ export component Editor inherits Rectangle {
         wrap: no-wrap;
     }
     flick := Flickable {
+        changed content-height => {
+            if root.pending >= 0 { root.scroll-to(-root.pending * (self.content-height - self.height)); }
+        }
         x: root.gutter;
         width: root.width - root.gutter;
         height: root.height;
@@ -355,7 +371,8 @@ export component Editor inherits Rectangle {
         // emptied after every edit: the text lives in Rust.
         sink := TextInput {
             x: root.left + root.caret-x;
-            y: root.pad + root.caret-y;
+            // While a scroll from the Markdown view settles it stays in view: Flickable scrolls to a focused input.
+            y: root.pending >= 0 ? -flick.content-y + root.pad : root.pad + root.caret-y;
             width: 1px;
             height: root.line-height;
             opacity: 0;

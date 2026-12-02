@@ -146,6 +146,18 @@ export component MarkdownView inherits Rectangle {
     public function scroll-to(y: length) {
         view.content-y = clamp(y, min(0px, view.visible-height - view.content-height), 0px);
     }
+    out property <float> scroll-fraction: -view.content-y / max(1px, view.content-height - view.visible-height);
+    // Kept for a moment and applied again while the blocks settle to their real height.
+    private property <float> pending: -1;
+    public function scroll-to-fraction(f: float) {
+        root.pending = f;
+        root.scroll-to(-f * (view.content-height - view.visible-height));
+    }
+    Timer {
+        running: root.pending >= 0;
+        interval: 500ms;
+        triggered => { root.pending = -1; }
+    }
     background: Palette.background;
     // The keys that scroll: the view is read-only, so nothing else is taken (window shortcuts pass through).
     function scroll-by(dy: length) {
@@ -164,6 +176,9 @@ export component MarkdownView inherits Rectangle {
             return accept;
         }
         view := ScrollView {
+            changed content-height => {
+                if root.pending >= 0 { root.scroll-to(-root.pending * (self.content-height - self.visible-height)); }
+            }
             // Pinned to the visible width: a long unwrapped line made the content wider, centered and scrollable.
             content-width: self.visible-width;
             VerticalLayout {

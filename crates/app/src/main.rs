@@ -702,11 +702,23 @@ fn toggle_view(app: &mut App, ui: &Main) {
     let Some(doc) = app.tabs.active().filter(|d| d.is_markdown()) else {
         return;
     };
+    let was_viewing = doc.view;
+    // Roughly the same place on the other side: the share scrolled, not an exact line.
+    let fraction = if was_viewing {
+        ui.get_preview_scroll_fraction()
+    } else {
+        ui.get_scroll_fraction()
+    };
     doc.view = !doc.view;
     ui.set_find_open(false);
     refresh_chrome(app, ui);
     refresh_view(app, ui);
-    restore_scroll(app, ui);
+    // The components re-apply it while their height settles (the new blocks have none until the next layout).
+    if was_viewing {
+        ui.invoke_scroll_to_fraction(fraction);
+    } else {
+        ui.invoke_preview_scroll_to_fraction(fraction);
+    }
     // Goes to the view or back to the text, whichever is showing.
     ui.invoke_focus_editor();
 }
@@ -872,6 +884,13 @@ fn restore_scroll(app: &mut App, ui: &Main) {
         ui.invoke_scroll_to(doc.scroll);
         if doc.view {
             ui.invoke_preview_scroll_to(doc.preview_scroll);
+            // Again once laid out: just-built blocks have no height yet, so the first call clamps to the top.
+            let (weak, y) = (ui.as_weak(), doc.preview_scroll);
+            slint::Timer::single_shot(Duration::from_millis(30), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_preview_scroll_to(y);
+                }
+            });
         }
     }
 }

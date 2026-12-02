@@ -522,6 +522,10 @@ export component Main inherits Window {
     out property <length> editor-line-height: editor.line-height;
     out property <length> preview-scroll: md-view.scroll;
     public function preview-scroll-to(y: length) { md-view.scroll-to(y); }
+    out property <float> scroll-fraction: editor.scroll-fraction;
+    public function scroll-to-fraction(f: float) { editor.scroll-to-fraction(f); }
+    out property <float> preview-scroll-fraction: md-view.scroll-fraction;
+    public function preview-scroll-to-fraction(f: float) { md-view.scroll-to-fraction(f); }
 
     // The files and the windows around them.
     callback app-key(string, bool, bool, bool) -> bool;
