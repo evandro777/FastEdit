@@ -807,7 +807,11 @@ impl Editor {
                 };
                 self.buf.set_cursor(target, m.shift);
             }
-            Key::Backspace => b.backspace(m.ctrl),
+            Key::Backspace => {
+                if !(markdown && !m.ctrl && b.backspace_item()) {
+                    b.backspace(m.ctrl)
+                }
+            }
             Key::Delete => b.delete(m.ctrl),
             Key::Enter => b.newline(markdown),
             Key::Tab => {

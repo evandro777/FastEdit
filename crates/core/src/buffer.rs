@@ -491,7 +491,66 @@ impl Buffer {
             }
             lead = next;
         }
+        // A new numbered item pushes the numbers of the items below it.
+        if markdown && let Some(tail) = self.renumbered_below(&lead, range.end) {
+            let (end, text) = tail;
+            let rest = &self.text[range.end..self.line_end(range.end)];
+            let cursor = range.start + 1 + lead.len();
+            self.apply(range.start..end, &format!("\n{lead}{rest}{text}"), Kind::Other);
+            self.set_cursor(cursor, false);
+            return;
+        }
         self.apply(range, &format!("\n{lead}"), Kind::Other);
+    }
+
+    /// When `lead` is a numbered marker: the end of the run of same-level numbered items after the line of `from`, and
+    /// the text from the end of that line to there, with the numbers continuing after `lead`'s.
+    fn renumbered_below(&self, lead: &str, from: usize) -> Option<(usize, String)> {
+        let (indent, num, delim) = ordered(lead)?;
+        let mut next = num + 1;
+        let first = self.line_end(from);
+        let (mut end, mut out) = (first, String::new());
+        let mut pos = first;
+        while pos < self.text.len() {
+            let line_start = pos + 1;
+            let line_end = self.line_end(line_start);
+            let line = &self.text[line_start..line_end];
+            match ordered(line) {
+                Some((i, _, d)) if i == indent && d == delim => {
+                    let digits = indent.len() + line[indent.len()..].bytes().take_while(u8::is_ascii_digit).count();
+                    out.push_str(&format!("\n{indent}{next}{}", &line[digits..]));
+                    next += 1;
+                }
+                // A nested line belongs to the item above it; anything else ends the list.
+                _ if line.starts_with(indent) && line[indent.len()..].starts_with([' ', '\t']) => {
+                    out.push_str(&format!("\n{line}"))
+                }
+                _ => break,
+            }
+            end = line_end;
+            pos = line_end;
+        }
+        // Trailing nested lines with no item after them stay as they were.
+        (next > num + 1).then_some((end, out))
+    }
+
+    /// Backspace in an item with nothing in it, the caret after its marker: the whole line goes. False when it is
+    /// not that, so the caller does the usual backspace.
+    pub fn backspace_item(&mut self) -> bool {
+        if self.read_only || self.selection().is_some() {
+            return false;
+        }
+        let start = self.line_start(self.cursor);
+        let end = self.line_end(start);
+        match list_marker(&self.text[start..end]) {
+            Some((len, _)) if self.cursor == start + len && start + len == end => {
+                // Take the line break before it too, so no empty line is left; the first line has none.
+                let from = start.saturating_sub(1);
+                self.apply(from..end, "", Kind::Other);
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Tab: spaces up to the next multiple of the indent size (the tab width unless set), or every selected line indented by it.
@@ -714,6 +773,21 @@ impl Buffer {
     }
 }
 
+/// An ordered item's indent, number and delimiter.
+fn ordered(line: &str) -> Option<(&str, u64, &str)> {
+    let indent_len = line.len() - line.trim_start_matches([' ', '\t']).len();
+    let rest = &line[indent_len..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    if !(1..=9).contains(&digits) || !matches!(rest[digits..].chars().next(), Some('.' | ')')) {
+        return None;
+    }
+    Some((
+        &line[..indent_len],
+        rest[..digits].parse().ok()?,
+        &rest[digits..digits + 1],
+    ))
+}
+
 /// The list or quote marker at the start of `line`: its length in bytes (indent included) and the marker the next line
 /// starts with.
 fn list_marker(line: &str) -> Option<(usize, String)> {
@@ -919,6 +993,31 @@ mod tests {
             b.newline(true);
             assert_eq!(b.text(), format!("{line}{next}"), "{line}");
         }
+    }
+
+    #[test]
+    fn enter_in_a_numbered_list_fixes_the_numbers_below() {
+        let mut b = at("1. a\n2. b\n3. c\n\n1. z", 4);
+        b.newline(true);
+        assert_eq!(b.text(), "1. a\n2. \n3. b\n4. c\n\n1. z");
+        assert_eq!(b.cursor(), 8);
+        let mut b = at("1. a\n   - x\n2. b", 4);
+        b.newline(true);
+        assert_eq!(b.text(), "1. a\n2. \n   - x\n3. b");
+        assert!(b.undo());
+        assert_eq!(b.text(), "1. a\n   - x\n2. b");
+    }
+
+    #[test]
+    fn backspace_on_an_empty_item_removes_the_line() {
+        let mut b = at("- a\n- ", 6);
+        assert!(b.backspace_item());
+        assert_eq!(b.text(), "- a");
+        let mut b = at("1. a\n2. \n3. c", 8);
+        assert!(b.backspace_item());
+        assert_eq!(b.text(), "1. a\n3. c");
+        let mut b = at("- a", 3);
+        assert!(!b.backspace_item());
     }
 
     #[test]
