@@ -25,9 +25,39 @@ pub fn advance(col: usize, s: &str, tab: usize) -> usize {
     s.chars().fold(col, |col, c| col + width(c, col, tab))
 }
 
+/// The columns the continuation rows of a Markdown line are indented by, so they start under its text: past its
+/// leading blanks, quote marks, list marker and task box. 0 when that would take more than half the row.
+/// shortcut: judged per line, so list- or quote-like lines inside a code fence hang too; when someone minds it.
+fn hang(line: &str, cols: usize, tab: usize) -> usize {
+    let blank = [' ', '\t'];
+    let mut rest = line.trim_start_matches(blank);
+    while let Some(r) = rest.strip_prefix('>') {
+        rest = r.trim_start_matches(blank);
+    }
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let marker = if digits > 0 {
+        rest[digits..]
+            .strip_prefix(". ")
+            .or_else(|| rest[digits..].strip_prefix(") "))
+    } else {
+        ["- ", "* ", "+ "].iter().find_map(|m| rest.strip_prefix(m))
+    };
+    if let Some(r) = marker {
+        rest = ["[ ] ", "[x] ", "[X] "]
+            .iter()
+            .find_map(|b| r.strip_prefix(b))
+            .unwrap_or(r);
+    }
+    let hang = advance(0, &line[..line.len() - rest.len()], tab);
+    if hang > cols / 2 { 0 } else { hang }
+}
+
 /// Byte ranges (relative to `line`) of the visual rows of one line without `\n`. An empty line is one empty row.
-pub fn visual_rows(line: &str, cols: usize, tab: usize) -> Vec<Range<usize>> {
-    let cols = cols.max(1);
+/// Rows after the first have `hang` columns less room.
+pub fn visual_rows(line: &str, cols: usize, hang: usize, tab: usize) -> Vec<Range<usize>> {
+    let full = cols.max(1);
+    let mut cols = full;
+    let next = full.saturating_sub(hang).max(1);
     let mut rows = Vec::new();
     let (mut start, mut col, mut seg_start) = (0, 0, 0);
     for (end, _) in linebreaks(line) {
@@ -38,6 +68,7 @@ pub fn visual_rows(line: &str, cols: usize, tab: usize) -> Vec<Range<usize>> {
             rows.push(start..seg_start);
             start = seg_start;
             col = 0;
+            cols = next;
         }
         for (i, c) in seg.char_indices() {
             let at = seg_start + i;
@@ -46,6 +77,7 @@ pub fn visual_rows(line: &str, cols: usize, tab: usize) -> Vec<Range<usize>> {
                 rows.push(start..at);
                 start = at;
                 col = 0;
+                cols = next;
             }
             col += width(c, col, tab);
         }
@@ -62,8 +94,11 @@ pub struct Wrapped {
     cols: usize,
     /// The tab width asked for; 0 until then, which is `TAB`.
     tab: usize,
-    /// Per line: its byte offset in `text`, its rows relative to that offset, and its width in columns unwrapped.
-    lines: Vec<(usize, Vec<Range<usize>>, usize)>,
+    /// Continuation rows are indented (`hang`): Markdown only.
+    hanging: bool,
+    /// Per line: its byte offset in `text`, its rows relative to that offset, its width in columns unwrapped and the
+    /// indent of its continuation rows.
+    lines: Vec<(usize, Vec<Range<usize>>, usize, usize)>,
     /// `first_row[i]` is the visual row where line `i` starts; the last entry is the total.
     first_row: Vec<usize>,
     /// The first line whose text differs from before the last `update` (the line count when nothing changed).
@@ -77,6 +112,8 @@ pub struct Row {
     pub first: bool,
     pub last: bool,
     pub bytes: Range<usize>,
+    /// The columns left empty before the row's text. Tab stops are counted from after them.
+    pub indent: usize,
 }
 
 impl Wrapped {
@@ -106,6 +143,14 @@ impl Wrapped {
     pub fn set_tab(&mut self, tab: usize) {
         if tab != self.tab() {
             self.tab = tab;
+            self.cols = 0;
+        }
+    }
+
+    /// Takes effect at the next `update`, like `set_tab`.
+    pub fn set_hanging(&mut self, on: bool) {
+        if on != self.hanging {
+            self.hanging = on;
             self.cols = 0;
         }
     }
@@ -153,7 +198,8 @@ impl Wrapped {
         old_iter.by_ref().take(skipped).for_each(drop);
         for i in head..starts.len() - tail {
             let line = &text[line_at(text, &starts, i)];
-            lines.push((0, visual_rows(line, cols, tab), advance(0, line, tab)));
+            let hang = if self.hanging { hang(line, cols, tab) } else { 0 };
+            lines.push((0, visual_rows(line, cols, hang, tab), advance(0, line, tab), hang));
         }
         lines.extend(old_iter);
         let mut first_row = Vec::with_capacity(lines.len() + 1);
@@ -179,7 +225,7 @@ impl Wrapped {
             .iter()
             .enumerate()
             .skip(first_line)
-            .flat_map(move |(line, (start, rows, _))| {
+            .flat_map(move |(line, (start, rows, _, hang))| {
                 let base = self.first_row[line];
                 rows.iter().enumerate().map(move |(i, r)| Row {
                     row: base + i,
@@ -187,6 +233,7 @@ impl Wrapped {
                     first: i == 0,
                     last: i + 1 == rows.len(),
                     bytes: start + r.start..start + r.end,
+                    indent: if i == 0 { 0 } else { *hang },
                 })
             })
             .skip_while(move |r| r.row < from)
@@ -199,11 +246,12 @@ impl Wrapped {
             return (0, 0);
         }
         let line = self.lines.partition_point(|l| l.0 <= offset).saturating_sub(1);
-        let (start, rows, _) = &self.lines[line];
+        let (start, rows, _, hang) = &self.lines[line];
         let rel = offset - start;
         let i = rows.partition_point(|r| r.end <= rel).min(rows.len() - 1);
         let to = start + rel.max(rows[i].start);
-        let col = advance(0, &self.text[start + rows[i].start..to], self.tab());
+        let indent = if i == 0 { 0 } else { *hang };
+        let col = indent + advance(0, &self.text[start + rows[i].start..to], self.tab());
         (self.first_row[line] + i, col)
     }
 
@@ -216,8 +264,9 @@ impl Wrapped {
         }
         let row = row.min(self.total_rows() - 1);
         let line = self.first_row.partition_point(|&r| r <= row).saturating_sub(1);
-        let (start, rows, _) = &self.lines[line];
+        let (start, rows, _, hang) = &self.lines[line];
         let i = row - self.first_row[line];
+        let col = col.saturating_sub(if i == 0 { 0 } else { *hang });
         let at = start + rows[i].start;
         let slice = &self.text[at..start + rows[i].end];
         let last_row = i + 1 == rows.len();
@@ -255,7 +304,7 @@ impl Wrapped {
             let (s, e) = (sel.start.clamp(rs, re), sel.end.clamp(rs, re));
             let col = advance(0, &self.text[rs..s], self.tab());
             let end = advance(col, &self.text[s..e], self.tab());
-            out.push((r.row, col, end - col + usize::from(newline)));
+            out.push((r.row, r.indent + col, end - col + usize::from(newline)));
         }
         out
     }
@@ -276,7 +325,32 @@ mod tests {
     }
 
     fn rows(line: &str, cols: usize) -> Vec<&str> {
-        visual_rows(line, cols, TAB).into_iter().map(|r| &line[r]).collect()
+        visual_rows(line, cols, 0, TAB).into_iter().map(|r| &line[r]).collect()
+    }
+
+    #[test]
+    fn markdown_continuation_rows_hang_under_the_text() {
+        assert_eq!(hang("- [ ] task", 40, TAB), 6);
+        assert_eq!(
+            (
+                hang("  12. x", 40, TAB),
+                hang("> > q", 40, TAB),
+                hang("plain -x", 40, TAB)
+            ),
+            (6, 4, 0)
+        );
+        assert_eq!(hang("- narrow", 3, TAB), 0);
+        let mut w = Wrapped::default();
+        w.set_hanging(true);
+        w.update("- aaa bbb ccc", 8);
+        let got: Vec<_> = w.rows(0, 9).map(|r| (r.indent, &w.text()[r.bytes])).collect();
+        assert_eq!(got, [(0, "- aaa "), (2, "bbb "), (2, "ccc")]);
+        for offset in 0..=w.text().len() {
+            let (row, col) = w.locate(offset);
+            assert_eq!(w.offset_at(row, col), offset, "offset {offset}");
+        }
+        assert_eq!(w.offset_at(1, 0), 6, "a click in the indent is the row's start");
+        assert_eq!(w.selection_rects(6..9, 0, 9), [(1, 2, 3)]);
     }
 
     #[test]
@@ -313,7 +387,7 @@ mod tests {
     fn rows_cover_the_whole_line_without_gaps() {
         let line = "The quick brown fox   jumps over the lazy dog, again and again — ééé";
         for cols in 1..30 {
-            let r = visual_rows(line, cols, TAB);
+            let r = visual_rows(line, cols, 0, TAB);
             assert_eq!(r.first().unwrap().start, 0);
             assert_eq!(r.last().unwrap().end, line.len());
             assert!(r.windows(2).all(|w| w[0].end == w[1].start), "cols {cols}");
@@ -407,7 +481,7 @@ mod tests {
         // It takes room when wrapping, and no row is lost.
         assert_eq!(rows("ab\tcd", 4), ["ab\t", "cd"]);
         for cols in 1..10 {
-            let r = visual_rows("\ta\t\tbb ccc\td", cols, TAB);
+            let r = visual_rows("\ta\t\tbb ccc\td", cols, 0, TAB);
             assert_eq!((r[0].start, r.last().unwrap().end), (0, 12), "cols {cols}");
             assert!(r.windows(2).all(|w| w[0].end == w[1].start), "cols {cols}");
         }

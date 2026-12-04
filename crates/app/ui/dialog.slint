@@ -5,9 +5,14 @@ import { Family } from "family.slint";
 // ui-snapshot.sh can capture it). The dialog's content goes inside the card.
 export component Dialog inherits Rectangle {
     in property <length> card-width: Family.dialog-width;
+    // For a card whose height changes while open: how much shorter than its tallest it is now, so its top stays put.
+    in property <length> spare-height: 0px;
+    out property <length> content-height: box.preferred-height;
     callback dismiss();
     // Enter that no control took: the dialog's main action, for those that have one.
     callback confirm();
+    // Ctrl+Tab (true) and Ctrl+Shift+Tab, for a dialog with pages: true when it turned one.
+    callback turn-page(bool) -> bool;
     background: Family.scrim;
     init => { keys.focus(); }
 
@@ -19,7 +24,17 @@ export component Dialog inherits Rectangle {
         // A dialog with a ScrollView shrinks to fit a small window instead of outgrowing it.
         height: min(box.preferred-height, parent.height - 32px);
         x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
+        y: (parent.height - min(root.content-height + root.spare-height, parent.height - 32px)) / 2;
+        // Captured, so it works from any control of the dialog.
+        capture-key-pressed(event) => {
+            if event.modifiers.control && (event.text == Key.Tab || event.text == Key.Backtab) {
+                if !root.turn-page(event.text == Key.Tab && !event.modifiers.shift) { return reject; }
+                // Left on a control of the page now hidden, Space would still change it.
+                keys.focus();
+                return accept;
+            }
+            return reject;
+        }
         key-pressed(event) => {
             if event.text == Key.Escape {
                 root.dismiss();
@@ -42,7 +57,7 @@ export component Dialog inherits Rectangle {
             background: Palette.background;
             border-radius: Family.radius;
             border-width: 1px;
-            border-color: Palette.border;
+            border-color: Family.hairline;
             TouchArea { }
             box := VerticalLayout {
                 padding: 16px;

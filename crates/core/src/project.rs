@@ -2,7 +2,7 @@
 //! from a few typed letters. Reading the folder is `scan_files`, which the window runs on a thread; everything after
 //! that is plain data.
 //! shortcut: .gitignore is not obeyed (only hidden folders, a few well-known build folders and binary extensions are
-//! skipped), and an empty folder does not show in the tree; upgrade to the `ignore` crate if that gets in the way.
+//! skipped); upgrade to the `ignore` crate if that gets in the way.
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
@@ -18,14 +18,21 @@ const BINARY_EXTENSIONS: &[&str] = &[
     "mkv", "ogg", "wav", "ttf", "otf", "woff", "woff2", "so", "o", "a", "class", "jar", "exe", "dll", "bin", "pyc",
 ];
 
-/// The files below `root` as `dir/file.md` (always with `/`), sorted. Does not follow symlinked folders (they can loop).
+/// The files below `root` as `dir/file.md` (always with `/`), and each empty folder as `dir/`, sorted. Does not follow symlinked folders (they can loop).
 pub fn scan_files(root: &Path) -> Vec<String> {
     let mut files = Vec::new();
     let mut pending = vec![(root.to_path_buf(), String::new())];
     while let Some((dir, prefix)) = pending.pop() {
         let Ok(entries) = fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
+        let mut entries = entries.flatten().peekable();
+        if entries.peek().is_none() && !prefix.is_empty() {
+            files.push(prefix.clone());
+        }
+        for entry in entries {
+            // The tree holds names as text, and one that is not UTF-8 could not be opened by it.
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
             // A file in a worktree or submodule, git's own all the same.
             if name == ".git" {
                 continue;
@@ -62,6 +69,8 @@ impl Node {
     fn insert(&mut self, file: &str) {
         match file.split_once('/') {
             Some((dir, rest)) => self.dirs.entry(dir.to_string()).or_default().insert(rest),
+            // What is left of a folder's own `dir/`.
+            None if file.is_empty() => {}
             None => self.files.push(file.to_string()),
         }
     }
@@ -78,25 +87,65 @@ pub struct TreeRow {
     pub expanded: bool,
 }
 
+#[derive(Clone, Copy)]
+pub enum TreeStep {
+    Up,
+    Down,
+    First,
+    Last,
+    Left,
+    Right,
+}
+
 pub struct Project {
     pub root: PathBuf,
     pub files: Vec<String>,
+    /// Folders that were empty when read or made, as `dir/`: no file would bring them into the tree.
+    folders: Vec<String>,
     tree: Node,
     expanded: HashSet<String>,
+    /// Counts changes made from the window: a scan started before one is out of date.
+    pub edits: u64,
 }
 
 impl Project {
     pub fn new(root: PathBuf, files: Vec<String>) -> Self {
-        let mut tree = Node::default();
-        for file in &files {
-            tree.insert(file);
-        }
-        Self {
+        let (folders, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.ends_with('/'));
+        let mut project = Self {
             root,
             files,
-            tree,
+            folders,
+            tree: Node::default(),
             expanded: HashSet::new(),
+            edits: 0,
+        };
+        project.rebuild();
+        project
+    }
+
+    /// Takes a newer scan of the same folder, keeping the open folders that are still there. False when nothing changed.
+    pub fn refresh(&mut self, files: Vec<String>) -> bool {
+        let (folders, files): (Vec<_>, Vec<_>) = files.into_iter().partition(|f| f.ends_with('/'));
+        if files == self.files && folders == self.folders {
+            return false;
         }
+        (self.files, self.folders) = (files, folders);
+        self.rebuild();
+        let tree = &self.tree;
+        self.expanded.retain(|dir| {
+            dir.split('/')
+                .try_fold(tree, |node, name| node.dirs.get(name))
+                .is_some()
+        });
+        true
+    }
+
+    /// A folder made after the scan (`rel` without the final `/`).
+    pub fn add_folder(&mut self, rel: &str) {
+        self.edits += 1;
+        let dir = format!("{rel}/");
+        self.tree.insert(&dir);
+        self.folders.push(dir);
     }
 
     /// The folder's name, for the window title and the sidebar header.
@@ -109,6 +158,7 @@ impl Project {
     /// A file saved after the scan: it shows in the tree and in Ctrl+E without reading the folder again.
     pub fn add_file(&mut self, rel: &str) {
         if let Err(at) = self.files.binary_search_by(|f| f.as_str().cmp(rel)) {
+            self.edits += 1;
             self.files.insert(at, rel.to_string());
             self.tree.insert(rel);
         }
@@ -116,37 +166,68 @@ impl Project {
 
     /// A file or folder renamed on disk (`old` and `new` are paths below the root), without reading the folder again.
     pub fn rename(&mut self, old: &str, new: &str) {
+        self.edits += 1;
         let moved = |path: &str| match path.strip_prefix(old) {
             Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{new}{rest}"),
             _ => path.to_string(),
         };
         self.files = self.files.iter().map(|f| moved(f)).collect();
         self.files.sort();
+        self.folders = self.folders.iter().map(|d| moved(d)).collect();
         self.expanded = self.expanded.iter().map(|d| moved(d)).collect();
         self.rebuild();
     }
 
     /// A file or folder that is gone from disk.
     pub fn remove(&mut self, rel: &str) {
+        self.edits += 1;
         let gone = |path: &str| {
             path.strip_prefix(rel)
                 .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         };
         self.files.retain(|f| !gone(f));
+        self.folders.retain(|d| !gone(d));
         self.expanded.retain(|d| !gone(d));
         self.rebuild();
     }
 
     fn rebuild(&mut self) {
         self.tree = Node::default();
-        for file in &self.files {
-            self.tree.insert(file);
+        for path in self.files.iter().chain(&self.folders) {
+            self.tree.insert(path);
         }
     }
 
     pub fn toggle(&mut self, dir: &str) {
         if !self.expanded.remove(dir) {
             self.expanded.insert(dir.to_string());
+        }
+    }
+
+    /// A key of the tree's keyboard walk on row `at` of `rows()`: the row picked next. Right and Left also open and
+    /// close folders.
+    pub fn walk(&mut self, at: usize, step: TreeStep) -> usize {
+        let rows = self.rows();
+        let last = rows.len().saturating_sub(1);
+        let at = at.min(last);
+        let Some(row) = rows.get(at) else { return 0 };
+        match step {
+            TreeStep::Up => at.saturating_sub(1),
+            TreeStep::Down => (at + 1).min(last),
+            TreeStep::First => 0,
+            TreeStep::Last => last,
+            TreeStep::Right if row.is_dir && !row.expanded => {
+                self.toggle(&row.rel);
+                at
+            }
+            // Into an open folder; an empty one has nowhere to go.
+            TreeStep::Right if rows.get(at + 1).is_some_and(|next| next.depth > row.depth) => at + 1,
+            TreeStep::Right => at,
+            TreeStep::Left if row.expanded => {
+                self.toggle(&row.rel);
+                at
+            }
+            TreeStep::Left => rows[..at].iter().rposition(|r| r.depth < row.depth).unwrap_or(at),
         }
     }
 
@@ -338,10 +419,27 @@ pub struct Hit {
 
 /// Characters of the line shown before a match, and in all: a result is one row.
 const BEFORE: usize = 20;
-const SNIPPET: usize = 60;
+// Enough to fill the 900 px search card; the row cuts what does not fit.
+const SNIPPET: usize = 140;
 
-/// The first place `query` appears in each line, matching like Ctrl+F (case ignored for A-Z only), at most
-/// `limit`. A file comes with its text when it is open, else `read` gets it.Stops between files once `cancelled`.
+/// The byte range in `line` of the first match of `needle` (folded), ignoring case and accents like `rank`.
+fn find_folded(line: &str, needle: &str) -> Option<(usize, usize)> {
+    // Most lines of most files, and nothing in them changes length.
+    if line.is_ascii() {
+        let col = line.to_ascii_lowercase().find(needle)?;
+        return Some((col, col + needle.len()));
+    }
+    let folded: String = line.chars().map(fold).collect();
+    let at = folded.find(needle)?;
+    // `fold` gives one letter for one, so letters are counted in `folded` and found again in `line`.
+    let mut offsets = line.char_indices().map(|(i, _)| i).chain([line.len()]);
+    let col = offsets.nth(folded[..at].chars().count())?;
+    let end = offsets.nth(needle.chars().count() - 1)?;
+    Some((col, end))
+}
+
+/// The first place `query` appears in each line, ignoring case and accents, at most
+/// `limit`. A file comes with its text when it is open, else `read` gets it. Stops between files once `cancelled`.
 /// shortcut: every search reads the files again; keep an index if big projects make it slow.
 pub fn grep(
     files: &[(String, Option<String>)],
@@ -354,7 +452,8 @@ pub fn grep(
     if query.is_empty() {
         return hits;
     }
-    let needle = query.to_ascii_lowercase();
+    // Spaces count here, unlike in `fold_query`.
+    let needle: String = query.chars().map(fold).collect();
     for (file, open) in files {
         if cancelled() || hits.len() >= limit {
             break;
@@ -367,10 +466,8 @@ pub fn grep(
             continue;
         };
         for (n, line) in text.split('\n').enumerate() {
-            let lower = line.to_ascii_lowercase();
             // One row per line: it jumps to the line, and more files fit under the limit.
-            if let Some(col) = lower.find(&needle) {
-                let end = col + needle.len();
+            if let Some((col, end)) = find_folded(line, &needle) {
                 let mut start = line[..col].char_indices().rev().nth(BEFORE - 1).map_or(0, |(i, _)| i);
                 // A cut inside a word starts at the next one.
                 let cut = start > 0;
@@ -394,7 +491,7 @@ pub fn grep(
                     file: file.clone(),
                     line: n + 1,
                     col,
-                    len: needle.len(),
+                    len: end - col,
                     before: before.replace('\t', " "),
                     matched: matched.replace('\t', " "),
                     after: after.replace('\t', " "),
@@ -408,9 +505,107 @@ pub fn grep(
     hits
 }
 
+/// Which icon a file gets, as an index into the lists of `ui/fileicon.slint` (0 is the plain one). Whole names win
+/// over extensions, as in VS Code.
+pub fn file_kind(name: &str) -> i32 {
+    let name = name.to_ascii_lowercase();
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((&name, ""));
+    match name.as_str() {
+        "readme" | "readme.md" | "readme.txt" => return 2,
+        "license" | "license.md" | "license.txt" | "copying" => return 3,
+        "dockerfile" | ".dockerignore" => return 25,
+        "makefile" => return 26,
+        ".gitignore" | ".gitattributes" | ".gitmodules" => return 27,
+        _ => {}
+    }
+    if stem.starts_with("docker-compose") && matches!(ext, "yml" | "yaml") {
+        return 25;
+    }
+    // `.env.example` and the like.
+    if name.starts_with(".env.") {
+        return 10;
+    }
+    match ext {
+        "md" | "markdown" => 1,
+        "rs" => 4,
+        "py" => 5,
+        "js" | "mjs" | "cjs" | "jsx" => 6,
+        "ts" | "tsx" => 7,
+        "json" => 8,
+        "yml" | "yaml" => 9,
+        "toml" | "ini" | "cfg" | "conf" | "env" | "editorconfig" | "properties" => 10,
+        "xml" => 11,
+        "html" | "htm" => 12,
+        "css" => 13,
+        "scss" | "sass" => 14,
+        "c" | "h" => 15,
+        "cpp" | "hpp" | "cc" => 16,
+        "go" => 17,
+        "java" => 18,
+        "php" => 19,
+        "sh" | "bash" | "zsh" | "fish" => 20,
+        "sql" => 21,
+        "lock" => 22,
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "ico" | "bmp" => 23,
+        "svg" => 24,
+        _ => 0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_kind_follows_the_whole_name_then_the_extension_in_any_case() {
+        let by_ext = ["a.bin", "NOTES.MD", "x.tar.rs", "a.json", "logo.PNG", "notes", "md"].map(file_kind);
+        assert_eq!(by_ext, [0, 1, 4, 8, 23, 0, 0]);
+        let by_name = [
+            "README.md",
+            "LICENSE",
+            "Dockerfile",
+            "docker-compose.override.yml",
+            "Makefile",
+        ]
+        .map(file_kind);
+        assert_eq!(by_name, [2, 3, 25, 25, 26]);
+        assert_eq!(
+            [".env", ".env.example", ".gitignore", ".editorconfig"].map(file_kind),
+            [10, 10, 27, 10]
+        );
+    }
+
+    #[test]
+    fn the_tree_walk_opens_closes_and_goes_to_the_parent() {
+        use TreeStep::*;
+        let files = ["a/b/c.md", "z.md"].map(String::from).to_vec();
+        let mut p = Project::new(PathBuf::from("/p"), files);
+        assert_eq!(p.walk(0, Left), 0, "a closed top folder stays");
+        assert_eq!(p.walk(0, Right), 0);
+        assert_eq!(p.walk(0, Right), 1, "a second Right goes in");
+        p.walk(1, Right);
+        assert_eq!(p.walk(2, Left), 1, "a file goes to its folder");
+        assert_eq!(p.walk(1, Left), 1, "an open folder closes first");
+        assert_eq!(p.walk(1, Left), 0);
+        assert_eq!((p.walk(0, Up), p.walk(0, Last), p.walk(99, Down)), (0, 2, 2));
+    }
+
+    #[test]
+    fn a_refresh_shows_new_files_and_keeps_the_folders_that_are_left_open() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut p = Project::new("/x".into(), names(&["a/1.md", "b/2.md"]));
+        p.toggle("a");
+        p.toggle("b");
+        assert!(!p.refresh(names(&["a/1.md", "b/2.md"])));
+        assert!(p.refresh(names(&["a/1.md", "a/new.md", "empty/"])));
+        assert_eq!(p.files, ["a/1.md", "a/new.md"]);
+        let rows: Vec<_> = p.rows().into_iter().map(|r| (r.rel, r.expanded)).collect();
+        let want = [("a", true), ("a/1.md", false), ("a/new.md", false), ("empty", false)];
+        assert_eq!(rows, want.map(|(rel, open)| (rel.to_string(), open)));
+        // A folder that comes back later is closed.
+        assert!(p.refresh(names(&["a/1.md", "b/2.md"])));
+        assert!(p.rows().iter().any(|r| r.rel == "b" && !r.expanded));
+    }
 
     #[test]
     fn rename_and_remove_take_a_folder_with_them_but_not_its_namesakes() {
@@ -424,6 +619,19 @@ mod tests {
         assert_eq!(p.files, ["a.md", "docs-old/c.md"]);
         p.remove("a.md");
         assert_eq!(p.files, ["docs-old/c.md"]);
+    }
+
+    #[test]
+    fn grep_ignores_case_and_accents_and_keeps_the_bytes_of_the_line() {
+        let files = [("a.md".to_string(), Some("é A AÇÃO rápida".to_string()))];
+        for (query, found) in [("acao", "AÇÃO"), ("Ação R", "AÇÃO r"), ("RAPIDA", "rápida"), ("é", "é")] {
+            let hit = &grep(&files, |_| None, query, || false, 10)[0];
+            let line = files[0].1.as_deref().unwrap();
+            assert_eq!(
+                (&line[hit.col..hit.col + hit.len], hit.matched.as_str()),
+                (found, found)
+            );
+        }
     }
 
     #[test]
@@ -457,11 +665,11 @@ mod tests {
         // A long line of wide characters is cut between characters.
         let long = [(
             "l".to_string(),
-            Some(format!("{}cat{}", "é".repeat(100), "ü".repeat(100))),
+            Some(format!("{}cat{}", "é".repeat(100), "ü".repeat(200))),
         )];
         let hit = &grep(&long, read, "cat", || false, 10)[0];
-        // "…" and 20 characters before, the match, and the rest of the 60 with its own "…".
-        assert_eq!((hit.before.chars().count(), hit.after.chars().count()), (21, 37));
+        // "…" and 20 characters before, the match, and the rest of the 140 with its own "…".
+        assert_eq!((hit.before.chars().count(), hit.after.chars().count()), (21, 117));
         assert!(hit.after.ends_with('…'));
         let words = [(
             "w".to_string(),
@@ -610,7 +818,10 @@ mod tests {
     }
 
     fn temp_tree() -> PathBuf {
-        let root = std::env::temp_dir().join(format!("fastedit-project-{}", std::process::id()));
+        // One per call: tests run side by side and must not rebuild each other's tree.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("fastedit-project-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         for (dir, file) in [
             ("", "top.md"),
@@ -636,6 +847,43 @@ mod tests {
             scan_files(&root),
             [".hidden.md", "docs/a.md", "docs/deep/b.txt", "img/notes.md", "top.md"]
         );
+    }
+
+    #[test]
+    fn an_empty_folder_is_in_the_tree_but_is_not_a_file() {
+        let root = std::env::temp_dir().join(format!("fastedit-empty-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("new")).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::write(root.join("docs/a.md"), "x").unwrap();
+        let mut p = Project::new(root.clone(), scan_files(&root));
+        fs::remove_dir_all(&root).unwrap();
+        assert!(!p.files.iter().any(|f| f.ends_with('/')));
+        p.add_folder("docs/made");
+        p.toggle("docs");
+        let dirs = |p: &Project| {
+            p.rows()
+                .into_iter()
+                .filter(|r| r.is_dir)
+                .map(|r| r.rel)
+                .collect::<Vec<_>>()
+        };
+        assert!(dirs(&p).contains(&"new".into()) && dirs(&p).contains(&"docs/made".into()));
+        p.rename("new", "renamed");
+        p.remove("docs/made");
+        assert!(dirs(&p).contains(&"renamed".into()) && !dirs(&p).contains(&"docs/made".into()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_leaves_out_names_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = std::env::temp_dir().join(format!("fastedit-scan-latin1-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt")), "x").unwrap();
+        fs::write(root.join("ok.txt"), "x").unwrap();
+        assert_eq!(scan_files(&root), ["ok.txt"]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[cfg(unix)]

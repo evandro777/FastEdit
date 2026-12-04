@@ -158,6 +158,7 @@ struct Contents {
     bom: bool,
     crlf: bool,
     lone_cr: bool,
+    mixed_eol: bool,
     /// A binary, or text that could not be written back: only shown.
     read_only: bool,
 }
@@ -168,9 +169,11 @@ fn contents(bytes: Vec<u8>) -> Contents {
     if bom {
         text.remove(0);
     }
+    let (crlfs, lines) = (text.matches("\r\n").count(), text.matches('\n').count());
     Contents {
         // What most lines have: one stray CRLF must not turn the whole file into CRLF.
-        crlf: text.matches("\r\n").count() * 2 > text.matches('\n').count(),
+        crlf: crlfs * 2 > lines,
+        mixed_eol: crlfs > 0 && crlfs < lines,
         lone_cr: text.match_indices('\r').any(|(i, _)| !text[i + 1..].starts_with('\n')),
         read_only: !whole || text.contains('\0'),
         text,
@@ -367,6 +370,8 @@ pub struct Doc {
     /// The file has a `\r` without a `\n` after it. The editor only keeps LF and CRLF, so a save will rewrite it:
     /// the window warns until then.
     pub lone_cr: bool,
+    /// The file has both LF and CRLF, and a save writes only one: the window warns until then.
+    pub mixed_eol: bool,
     /// Only the end of a file too big to open, cut to this many bytes: read-only, because a save would lose the rest.
     pub partial: Option<u64>,
     /// Where the view was scrolled to, so a tab comes back as it was left.
@@ -384,12 +389,33 @@ pub struct Doc {
     /// revision.
     pub problems: Vec<Problem>,
     pub linted: Option<(u64, usize)>,
+    /// What `.editorconfig` said when last read.
+    pub rules: Style,
+    /// Picked by hand and not the default: kept over `.editorconfig` and the rest.
+    pub own_indent: bool,
+    pub own_eol: bool,
     /// Names this document for as long as the window lives, even when the tabs around it move or close, so an answer
     /// to a dialog that was open meanwhile still reaches the right one.
     pub id: u64,
 }
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Where a default comes from. The numbers are what the window reads.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Preferences = 0,
+    EditorConfig = 1,
+    /// Neither: the file's own way, or LF.
+    Default = 2,
+}
+
+pub struct IndentDefault {
+    pub tabs: bool,
+    pub tabs_from: Source,
+    pub width: usize,
+    pub width_from: Source,
+}
 
 pub fn file_name(path: &Path) -> String {
     path.file_name()
@@ -411,6 +437,7 @@ impl Doc {
             bom: false,
             encoding: Encoding::Utf8,
             lone_cr: false,
+            mixed_eol: false,
             partial: None,
             scroll: 0.0,
             preview_scroll: 0.0,
@@ -420,6 +447,9 @@ impl Doc {
             lint: false,
             problems: Vec::new(),
             linted: None,
+            rules: Style::default(),
+            own_indent: false,
+            own_eol: false,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         }
     }
@@ -439,6 +469,8 @@ impl Doc {
     /// by the name again.
     pub fn set_type(&mut self, like: &str) {
         self.editor.set_name(like);
+        self.own_indent = false;
+        self.own_eol = false;
         if let Some(path) = self.path.clone() {
             self.indent_as(&style_for(&path));
         }
@@ -458,8 +490,84 @@ impl Doc {
 
     /// What `.editorconfig` says about Tab. Call it after `set_name`, which goes back to the file kind's own way.
     fn indent_as(&mut self, style: &Style) {
-        self.editor.buf.tabs = style.tabs.or(self.editor.buf.tabs);
-        self.editor.set_indent(style.indent_size, style.tab_width);
+        self.rules = style.clone();
+        if !self.own_indent {
+            self.editor.buf.tabs = style.tabs.or(self.editor.buf.tabs);
+            self.editor.set_indent(style.indent_size, style.tab_width);
+        }
+    }
+
+    /// Reads the rules again, after `.editorconfig` was turned on or off. A text with no file keeps what it has.
+    pub fn restyle(&mut self) {
+        if let Some(path) = self.path.clone() {
+            if !self.own_indent {
+                self.editor.reset_indent();
+            }
+            self.indent_as(&style_for(&path));
+        }
+    }
+
+    /// What the indent is without a pick by hand, and where each half comes from.
+    pub fn indent_default(&self) -> IndentDefault {
+        let buf = &self.editor.buf;
+        // Without a rule: the file kind's way, else what the text already does, else the Preference.
+        let own_way = self.editor.kind_needs_tabs().then_some(true).or(buf.text_uses_tabs());
+        let (tabs, tabs_from) = match self.rules.tabs {
+            Some(tabs) => (tabs, Source::EditorConfig),
+            None => match own_way {
+                Some(tabs) if tabs != buf.default_tabs => (tabs, Source::Default),
+                _ => (buf.default_tabs, Source::Preferences),
+            },
+        };
+        let ruled = if tabs {
+            self.rules.tab_width.or(self.rules.indent_size)
+        } else {
+            self.rules.indent_size.or(self.rules.tab_width)
+        };
+        IndentDefault {
+            tabs,
+            tabs_from,
+            width: ruled.unwrap_or(buf.preferred_tab()),
+            width_from: ruled.map_or(Source::Preferences, |_| Source::EditorConfig),
+        }
+    }
+
+    pub fn indent_is_manual(&self) -> bool {
+        let default = self.indent_default();
+        self.own_indent && self.editor.buf.shown_indent() != (default.tabs, default.width)
+    }
+
+    /// The line ending without a pick by hand (CRLF or not), and where it comes from.
+    pub fn eol_default(&self) -> (bool, Source) {
+        // No Preference for it: LF, as Linux writes. A CRLF file still keeps its own until picked otherwise.
+        match self.rules.crlf {
+            Some(crlf) => (crlf, Source::EditorConfig),
+            None => (false, Source::Default),
+        }
+    }
+
+    /// The line ending the next save writes.
+    fn next_crlf(&self) -> bool {
+        match self.rules.crlf {
+            Some(crlf) if !self.own_eol => crlf,
+            _ => self.crlf,
+        }
+    }
+
+    /// A pick from the status bar, for this text only. Picking the default again goes back to following it.
+    /// shortcut: not remembered, and a file-type change or Save As goes back to the defaults.
+    pub fn set_indent_by_hand(&mut self, tabs: Option<bool>, width: Option<usize>) {
+        self.own_indent = true;
+        // The kind of indent stays what it is when only the width is picked.
+        self.editor.buf.tabs = Some(tabs.unwrap_or_else(|| self.editor.buf.uses_tabs()));
+        if width.is_some() {
+            self.editor.set_indent(width, width);
+        }
+        if !self.indent_is_manual() {
+            self.own_indent = false;
+            self.editor.reset_indent();
+            self.restyle();
+        }
     }
 
     /// A document that looks opened from `/demo/<name>` but never touched the disk, for the canned data of the
@@ -517,6 +625,7 @@ impl Doc {
             bom: file.bom,
             encoding: file.encoding,
             lone_cr: file.lone_cr,
+            mixed_eol: file.mixed_eol,
             partial: None,
             scroll: 0.0,
             preview_scroll: 0.0,
@@ -526,6 +635,9 @@ impl Doc {
             lint: false,
             problems: Vec::new(),
             linted: None,
+            rules: Style::default(),
+            own_indent: false,
+            own_eol: false,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         };
         // The line endings are not taken from it here: the file keeps its own until it is saved.
@@ -574,7 +686,9 @@ impl Doc {
         self.encoding = file.encoding;
         self.bom = file.bom;
         self.crlf = file.crlf;
+        self.own_eol = false;
         self.lone_cr = file.lone_cr;
+        self.mixed_eol = file.mixed_eol;
         self.editor.buf.read_only = self.partial.is_some() || file.read_only;
         let normalized = normalize(&file.text);
         if normalized != self.editor.buf.text() {
@@ -598,6 +712,16 @@ impl Doc {
         }
     }
 
+    /// What the status bar calls the way the file is written.
+    pub fn encoding_label(&self) -> &'static str {
+        self.legacy_encoding()
+            .unwrap_or(if self.bom { "UTF-8 BOM" } else { "UTF-8" })
+    }
+
+    pub fn line_ending_label(&self) -> &'static str {
+        if self.next_crlf() { "CRLF" } else { "LF" }
+    }
+
     /// Whether to offer it on opening: `can_offer_utf8`, until dismissed.
     pub fn suggest_utf8(&self) -> bool {
         self.can_offer_utf8() && !self.noted
@@ -618,6 +742,31 @@ impl Doc {
         if !self.editor.buf.read_only {
             self.encoding = Encoding::Utf8;
             self.bom = false;
+            self.editor.buf.mark_modified();
+        }
+    }
+
+    /// The line ending of the next save, as with `convert_to_utf8`. One that is not the default wins over it.
+    pub fn set_crlf(&mut self, crlf: bool) {
+        if self.editor.buf.read_only {
+            return;
+        }
+        let was = self.next_crlf();
+        // Picking what it already is says nothing: a CRLF file is not "set by hand".
+        if was == crlf && !self.own_eol {
+            return;
+        }
+        self.crlf = crlf;
+        self.own_eol = crlf != self.eol_default().0;
+        if was != crlf {
+            self.editor.buf.mark_modified();
+        }
+    }
+
+    /// Whether the next save starts with a byte order mark. Only a UTF-8 text has the choice.
+    pub fn set_bom(&mut self, bom: bool) {
+        if !self.editor.buf.read_only && self.encoding == Encoding::Utf8 && self.bom != bom {
+            self.bom = bom;
             self.editor.buf.mark_modified();
         }
     }
@@ -659,6 +808,8 @@ impl Doc {
         }
         self.path = Some(path.to_path_buf());
         self.editor.set_name(&file_name(path));
+        self.own_indent = false;
+        self.own_eol = false;
         self.indent_as(&style_for(path));
         // A text that is no longer Markdown has no view to be in.
         self.view &= self.is_markdown();
@@ -711,7 +862,9 @@ impl Doc {
             self.editor.format_markdown();
         }
         self.editor.tidy(style.trim, style.final_newline);
-        let crlf = style.crlf.unwrap_or(self.crlf);
+        // A hand pick belongs to this file: Save As to another follows that one's rules.
+        let own = self.own_eol && self.path.as_deref() == Some(path);
+        let crlf = style.crlf.filter(|_| !own).unwrap_or(self.crlf);
         let mut text = self.editor.buf.text().replace('\n', if crlf { "\r\n" } else { "\n" });
         if self.bom {
             text.insert(0, '\u{feff}');
@@ -807,7 +960,11 @@ impl Doc {
         self.disk_hash = Some(disk_hash(&bytes));
         self.warned = None;
         self.crlf = crlf;
+        // The files may have changed since they were last read.
+        self.indent_as(&style);
+        self.own_eol &= crlf != self.eol_default().0;
         self.lone_cr = false;
+        self.mixed_eol = false;
         self.editor.buf.mark_saved();
         Ok(())
     }
@@ -818,6 +975,8 @@ impl Doc {
 pub struct Tabs {
     docs: Vec<Doc>,
     active: usize,
+    /// The files of the tabs the person closed, the latest last. Untitled texts have none to come back from.
+    closed: Vec<PathBuf>,
     /// Preferences: the biggest file opened whole, in bytes; 0 until given, which is the default.
     pub max_bytes: u64,
 }
@@ -949,6 +1108,24 @@ impl Tabs {
         self.active = self.index_of(shown).unwrap_or(0);
     }
 
+    /// Drags the tab at `from` to the place of the one at `to`, kept on its own side of the pinned boundary. The tab on
+    /// screen stays on screen.
+    pub fn move_tab(&mut self, from: usize, to: usize) {
+        if from >= self.docs.len() {
+            return;
+        }
+        let shown = self.docs[self.active].id;
+        let pinned = self.docs.iter().filter(|d| d.pinned).count();
+        let to = if self.docs[from].pinned {
+            to.min(pinned - 1)
+        } else {
+            to.clamp(pinned, self.docs.len() - 1)
+        };
+        let doc = self.docs.remove(from);
+        self.docs.insert(to, doc);
+        self.active = self.index_of(shown).unwrap_or(0);
+    }
+
     /// After Save As wrote document `id` to `path`, another tab on that file holds an older text: it closes, handing on
     /// its pin, unless it has unsaved work. None when there is no such tab, else whether it closed.
     pub fn close_older(&mut self, path: &Path, id: u64) -> Option<bool> {
@@ -964,6 +1141,22 @@ impl Tabs {
         Some(true)
     }
 
+    /// "Close others" and, with `right_only`, "Close tabs to the right" of the tab `index`. Pinned and unsaved tabs stay.
+    /// When the tab on screen closes, the tab `index` takes its place.
+    pub fn close_beside(&mut self, index: usize, right_only: bool) {
+        let Some(kept) = self.docs.get(index).map(|d| d.id) else {
+            return;
+        };
+        let shown = self.docs[self.active].id;
+        for i in (0..self.docs.len()).rev() {
+            let doc = &self.docs[i];
+            if (i > index || (i < index && !right_only)) && !doc.pinned && !doc.is_dirty() {
+                self.dismiss(i);
+            }
+        }
+        self.active = self.index_of(shown).or_else(|| self.index_of(kept)).unwrap_or(0);
+    }
+
     /// Closes the tabs of `path` and of the files below it, after it went to the Trash. A tab with unsaved changes stays:
     /// its text is the only copy of those.
     pub fn close_clean_under(&mut self, path: &Path) {
@@ -973,6 +1166,32 @@ impl Tabs {
                 self.close(index);
             }
         }
+    }
+
+    /// A close the person asked for: `reopen_next` can bring the file back.
+    pub fn dismiss(&mut self, index: usize) {
+        if let Some(path) = self.close(index).and_then(|d| d.path) {
+            self.closed.retain(|p| *p != path);
+            self.closed.push(path);
+        }
+    }
+
+    pub fn can_reopen(&self) -> bool {
+        // shortcut: paths compared as written, no disk access on every key; a file reopened through a symlink leaves
+        // the menu item enabled, and picking it does nothing.
+        self.closed
+            .iter()
+            .any(|p| !self.docs.iter().any(|d| d.path.as_ref() == Some(p)))
+    }
+
+    /// Takes the file closed last that is not open again already and is still there.
+    pub fn reopen_next(&mut self) -> Option<PathBuf> {
+        while let Some(path) = self.closed.pop() {
+            if self.position_of(&path, None).is_none() && path.is_file() {
+                return Some(path);
+            }
+        }
+        None
     }
 
     /// Removes a tab. The one on its right (or, at the end, on its left) takes its place on screen.
@@ -1030,6 +1249,25 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_line_ending_and_bom_are_saved() {
+        let d = dir("format");
+        let f = d.join("a.txt");
+        fs::write(&f, "a\nb\n").unwrap();
+        let mut doc = Doc::open(&f, 80).unwrap();
+        doc.set_crlf(false);
+        assert!(!doc.is_dirty(), "picking what it already is changes nothing");
+        doc.set_crlf(true);
+        doc.set_bom(true);
+        assert!(doc.is_dirty());
+        doc.save().unwrap();
+        assert_eq!(fs::read(&f).unwrap(), "\u{feff}a\r\nb\r\n".as_bytes());
+        doc.set_bom(false);
+        doc.set_crlf(false);
+        doc.save().unwrap();
+        assert_eq!(fs::read(&f).unwrap(), b"a\nb\n");
+    }
+
+    #[test]
     fn editorconfig_rules_apply_to_tab_and_save() {
         let d = dir("editorconfig");
         fs::write(
@@ -1068,6 +1306,58 @@ mod tests {
             doc.editor.insert("\t");
             assert_eq!(doc.editor.caret(), (0, columns), "{name}");
         }
+    }
+
+    #[test]
+    fn a_pick_by_hand_wins_over_editorconfig_for_that_file() {
+        let d = dir("own-rules");
+        let rules = d.join(".editorconfig");
+        fs::write(&rules, "root = true\n[*.yml]\nindent_size = 2\nend_of_line = crlf\n").unwrap();
+        let f = d.join("a.yml");
+        fs::write(&f, "a\nb\n").unwrap();
+        let mut doc = Doc::open(&f, 80).unwrap();
+        let indent = |doc: &Doc| (doc.editor.buf.uses_tabs(), doc.editor.buf.indent_width());
+        let default = doc.indent_default();
+        assert_eq!(
+            (default.tabs, default.tabs_from, default.width, default.width_from),
+            (false, Source::Preferences, 2, Source::EditorConfig)
+        );
+        assert_eq!(doc.eol_default(), (true, Source::EditorConfig));
+        assert_eq!(
+            doc.line_ending_label(),
+            "CRLF",
+            "what the save will write, before any save"
+        );
+
+        doc.set_indent_by_hand(Some(true), Some(8));
+        doc.set_crlf(false);
+        assert!(doc.is_dirty() && doc.own_indent && doc.own_eol);
+        doc.save().unwrap();
+        doc.restyle();
+        assert_eq!(indent(&doc), (true, 8));
+        assert_eq!(fs::read(&f).unwrap(), b"a\nb\n");
+
+        doc.set_indent_by_hand(Some(false), None);
+        doc.set_indent_by_hand(None, Some(2));
+        doc.set_crlf(true);
+        assert!(!doc.own_indent && !doc.own_eol, "picking the default follows it again");
+        assert_eq!(indent(&doc), (false, 2));
+        assert!(doc.is_dirty(), "the next save writes CRLF");
+
+        doc.set_crlf(false);
+        doc.set_indent_by_hand(None, Some(8));
+        let other = d.join("b.yml");
+        doc.save_as(&other).unwrap();
+        assert_eq!(indent(&doc), (false, 2), "another file has its own rules");
+        assert_eq!(fs::read(&other).unwrap(), b"a\r\nb\r\n");
+
+        let mut free = Doc::new_file(&d.join("a.txt"), 80);
+        assert_eq!(free.eol_default(), (false, Source::Default));
+        assert!(!free.indent_is_manual());
+        free.set_indent_by_hand(Some(true), None);
+        free.set_indent_by_hand(None, Some(8));
+        assert_eq!((indent(&free), free.editor.buf.tab()), ((true, 8), 8));
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1195,6 +1485,7 @@ mod tests {
         assert_eq!(doc.editor.buf.text(), "new\n");
         assert_eq!(doc.legacy_encoding(), Some("UTF-16"));
         assert!(doc.crlf);
+        assert_eq!((doc.encoding_label(), doc.line_ending_label()), ("UTF-16", "CRLF"));
         assert!(!doc.is_dirty());
         doc.editor.buf.undo();
         assert_eq!(doc.editor.buf.text(), "new\n");
@@ -1402,6 +1693,19 @@ mod tests {
             assert_eq!(fs::read_to_string(&f).unwrap(), text, "opening changes nothing");
             doc.save().unwrap();
             assert!(!doc.lone_cr);
+        }
+    }
+
+    #[test]
+    fn mixed_line_endings_are_flagged_until_a_save_makes_them_one() {
+        let d = dir("mixedeol");
+        let f = d.join("a.txt");
+        for (text, flagged) in [("a\r\nb\n", true), ("a\r\nb\r\n", false), ("a\nb\n", false)] {
+            fs::write(&f, text).unwrap();
+            let mut doc = Doc::open(&f, 80).unwrap();
+            assert_eq!(doc.mixed_eol, flagged, "{text:?}");
+            doc.save().unwrap();
+            assert!(!doc.mixed_eol);
         }
     }
 
@@ -1681,6 +1985,69 @@ mod tests {
         tabs.set_pinned(0, false);
         assert_eq!(ids(&tabs), [d, c, a, b]);
         assert!(!tabs.docs()[1].pinned);
+    }
+
+    #[test]
+    fn a_moved_tab_stays_on_its_side_of_the_pins() {
+        let mut tabs = Tabs::default();
+        for _ in 0..4 {
+            tabs.add(Doc::untitled(80));
+        }
+        let ids = |t: &Tabs| t.docs().iter().map(|d| d.id).collect::<Vec<_>>();
+        let [a, b, c, d] = ids(&tabs)[..] else { panic!() };
+        tabs.set_pinned(0, true);
+        tabs.activate(1);
+        tabs.move_tab(1, 3);
+        assert_eq!(ids(&tabs), [a, c, d, b]);
+        assert_eq!(tabs.docs()[tabs.active_index()].id, b);
+        tabs.move_tab(3, 0);
+        assert_eq!(ids(&tabs), [a, b, c, d], "not in front of the pinned one");
+        tabs.move_tab(0, 3);
+        assert_eq!(ids(&tabs), [a, b, c, d], "a pinned tab stays among the pinned");
+        tabs.move_tab(9, 0);
+        assert_eq!(ids(&tabs), [a, b, c, d]);
+    }
+
+    #[test]
+    fn closing_beside_a_tab_keeps_pinned_and_unsaved_ones() {
+        let mut tabs = Tabs::default();
+        for _ in 0..5 {
+            tabs.add(Doc::untitled(80));
+        }
+        let ids = |t: &Tabs| t.docs().iter().map(|d| d.id).collect::<Vec<_>>();
+        let [a, b, c, d, e] = ids(&tabs)[..] else { panic!() };
+        tabs.set_pinned(0, true);
+        tabs.activate(3);
+        tabs.active().unwrap().editor.insert("x");
+        tabs.activate(4);
+        tabs.close_beside(2, true);
+        assert_eq!(ids(&tabs), [a, b, c, d]);
+        assert_eq!(tabs.docs()[tabs.active_index()].id, c);
+        tabs.close_beside(2, false);
+        assert_eq!(ids(&tabs), [a, c, d]);
+        assert!(![b, e].iter().any(|id| tabs.index_of(*id).is_some()));
+    }
+
+    #[test]
+    fn closed_tabs_come_back_latest_first_and_only_if_the_file_is_there() {
+        let dir = std::env::temp_dir().join(format!("fastedit-reopen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [a, b, gone] = ["a", "b", "gone"].map(|n| dir.join(n));
+        let mut tabs = Tabs::default();
+        for path in [&a, &b, &gone] {
+            std::fs::write(path, "x").unwrap();
+            tabs.open(path, 80).unwrap();
+        }
+        tabs.add(Doc::untitled(80));
+        assert!(!tabs.can_reopen());
+        while !tabs.is_empty() {
+            tabs.dismiss(0);
+        }
+        std::fs::remove_file(&gone).unwrap();
+        assert_eq!(tabs.reopen_next(), Some(b.clone()));
+        tabs.open(&a, 80).unwrap();
+        assert_eq!(tabs.reopen_next(), None, "a is open again, the other is gone");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

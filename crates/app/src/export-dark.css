@@ -3,5 +3,6 @@ h1,h2,hr,th,td{border-color:#3d444d}
 a{color:#79c0ff}
 blockquote{color:#8b949e;border-color:#3d444d}
 code,th{background:#2a2e33}
+tr:nth-child(even) td{background:#232427}
 pre{background:#242424}
 pre code{background:none}

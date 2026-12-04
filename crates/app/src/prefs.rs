@@ -1,0 +1,208 @@
+//! Saving what the person changes in Preferences and the View menu, as soon as it changes.
+
+use super::*;
+
+/// Wires the callbacks. Returns the settings and what was last read or written, for the save on exit.
+pub(super) fn wire(
+    ui: &Main,
+    app: &Rc<RefCell<App>>,
+    settings: Settings,
+    fixture_run: bool,
+) -> (Rc<RefCell<Settings>>, Rc<RefCell<Settings>>) {
+    let weak = ui.as_weak();
+    ui.set_color_scheme_index(theme_index(&settings.theme));
+    // What was last read or written, so a save carries only what this window changed.
+    let saved = Rc::new(RefCell::new(settings.clone()));
+    let settings = Rc::new(RefCell::new(settings));
+    // Saved as soon as it changes: a killed session would otherwise lose the choice.
+    ui.on_theme_changed({
+        let (settings, saved) = (settings.clone(), saved.clone());
+        move |index| {
+            let mut s = settings.borrow_mut();
+            // Also fires once at start-up; saving then would rewrite the file (and, with fixtures, the real one).
+            if Settings::change(&mut s.theme, theme_name(index)) {
+                s.save_changes(&mut saved.borrow_mut());
+            }
+        }
+    });
+    ui.on_language_changed({
+        let (settings, saved) = (settings.clone(), saved.clone());
+        move |index| {
+            let code = usize::try_from(index)
+                .ok()
+                .and_then(|i| LANGUAGES.get(i))
+                .copied()
+                .unwrap_or("");
+            let mut s = settings.borrow_mut();
+            // Same guard as the theme: the start-up notification must not rewrite the file.
+            if Settings::change(&mut s.language, code) {
+                s.save_changes(&mut saved.borrow_mut());
+                select_language(&language(&s));
+            }
+        }
+    });
+    // Word wrap, text size and the sidebar are saved as soon as they change, too.
+    // The sidebar width changes on every pixel of a drag, so the write waits until it has been still for a moment.
+    let save_timer = Rc::new(slint::Timer::default());
+    ui.on_editor_settings_changed({
+        let (weak, settings, saved, app) = (weak.clone(), settings.clone(), saved.clone(), app.clone());
+        move || {
+            let (ui, mut s) = (weak.unwrap(), settings.borrow_mut());
+            if s.menu_bar != ui.get_menu_bar() {
+                s.menu_bar = ui.get_menu_bar();
+                s.save_changes(&mut saved.borrow_mut());
+            }
+            if s.markdown_lint != ui.get_markdown_lint() {
+                s.markdown_lint = ui.get_markdown_lint();
+                s.save_changes(&mut saved.borrow_mut());
+                refresh_editor(&mut app.borrow_mut(), &ui);
+            }
+            if s.start_empty != ui.get_start_empty() {
+                s.start_empty = ui.get_start_empty();
+                s.save_changes(&mut saved.borrow_mut());
+            }
+            if s.limit_editor_width != ui.get_limit_editor_width() {
+                s.limit_editor_width = ui.get_limit_editor_width();
+                s.save_changes(&mut saved.borrow_mut());
+            }
+            let markdown_width = ui.get_markdown_width().max(1) as u32;
+            if (s.limit_width, s.markdown_width) != (ui.get_limit_width(), markdown_width) {
+                (s.limit_width, s.markdown_width) = (ui.get_limit_width(), markdown_width);
+                s.save_changes(&mut saved.borrow_mut());
+            }
+            if s.show_recent != ui.get_show_recent() {
+                s.show_recent = ui.get_show_recent();
+                s.save_changes(&mut saved.borrow_mut());
+                let mut a = app.borrow_mut();
+                a.keep_recent = s.show_recent && !fixture_run;
+                if !s.show_recent && !fixture_run {
+                    Recent::forget();
+                }
+                refresh_chrome(&mut a, &ui);
+            }
+            if s.editorconfig != ui.get_use_editorconfig() {
+                s.editorconfig = ui.get_use_editorconfig();
+                s.save_changes(&mut saved.borrow_mut());
+                editorconfig::set_enabled(s.editorconfig);
+                let mut a = app.borrow_mut();
+                for i in 0..a.tabs.len() {
+                    if let Some(doc) = a.tabs.doc_mut(i) {
+                        doc.restyle();
+                    }
+                }
+                refresh_editor(&mut a, &ui);
+                refresh_chrome(&mut a, &ui);
+            }
+            if s.auto_reload != ui.get_auto_reload() {
+                s.auto_reload = ui.get_auto_reload();
+                s.save_changes(&mut saved.borrow_mut());
+                if s.auto_reload {
+                    let app = app.borrow();
+                    for &id in app.disk_issues.keys() {
+                        probe_disk(&app, &ui, id, false);
+                    }
+                }
+            }
+            let drawn = (
+                ui.get_ligatures(),
+                ui.get_show_leading(),
+                ui.get_show_inner(),
+                ui.get_show_trailing(),
+                ui.get_show_newlines(),
+            );
+            if drawn
+                != (
+                    s.ligatures,
+                    s.show_leading,
+                    s.show_inner,
+                    s.show_trailing,
+                    s.show_newlines,
+                )
+            {
+                (
+                    s.ligatures,
+                    s.show_leading,
+                    s.show_inner,
+                    s.show_trailing,
+                    s.show_newlines,
+                ) = drawn;
+                s.save_changes(&mut saved.borrow_mut());
+                refresh_editor(&mut app.borrow_mut(), &ui);
+            }
+            // Before the list is built (it waits for Preferences to open) the index means nothing.
+            let names = ui.get_font_names();
+            if names.row_count() > 0 {
+                let index = ui.get_font_index().max(0) as usize;
+                let pick = if index == 0 {
+                    String::new()
+                } else {
+                    names.row_data(index).unwrap_or_default().to_string()
+                };
+                if s.font_family != pick {
+                    s.font_family = pick;
+                    s.save_changes(&mut saved.borrow_mut());
+                    ui.set_font_family(
+                        if s.font_family.is_empty() {
+                            monospace_family()
+                        } else {
+                            s.font_family.clone()
+                        }
+                        .into(),
+                    );
+                }
+            }
+            if s.indent_tabs != (ui.get_indent_index() == 1) {
+                s.indent_tabs = ui.get_indent_index() == 1;
+                s.save_changes(&mut saved.borrow_mut());
+                refresh_editor(&mut app.borrow_mut(), &ui);
+            }
+            let max_file_mb = ui.get_max_file_mb().max(1) as u32;
+            if s.max_file_mb != max_file_mb {
+                s.max_file_mb = max_file_mb;
+                s.save_changes(&mut saved.borrow_mut());
+                app.borrow_mut().tabs.max_bytes = u64::from(max_file_mb) << 20;
+            }
+            if s.restore_tabs != ui.get_restore_tabs() {
+                s.restore_tabs = ui.get_restore_tabs();
+                s.save_changes(&mut saved.borrow_mut());
+                let mut a = app.borrow_mut();
+                a.restore = s.restore_tabs && !fixture_run;
+                // Turned on: what is open now is what to remember, not what was there when it was turned off.
+                a.session = Session::default();
+                keep_session(&mut a);
+            }
+            let now = (
+                ui.get_wrap(),
+                ui.get_line_numbers(),
+                ui.get_text_size() as u32,
+                ui.get_sidebar_visible(),
+                ui.get_sidebar_width().max(0) as u32,
+                ui.get_tab_size().max(1) as u32,
+            );
+            // Also fires once at start-up (and with fixtures): saving then would rewrite the file for nothing.
+            let stored = (
+                s.wrap,
+                s.line_numbers,
+                s.font_size,
+                s.sidebar,
+                s.sidebar_width,
+                s.tab_width,
+            );
+            if stored != now {
+                (
+                    s.wrap,
+                    s.line_numbers,
+                    s.font_size,
+                    s.sidebar,
+                    s.sidebar_width,
+                    s.tab_width,
+                ) = now;
+                let (settings, saved) = (settings.clone(), saved.clone());
+                save_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(400), move || {
+                    settings.borrow().save_changes(&mut saved.borrow_mut());
+                });
+            }
+        }
+    });
+    (settings, saved)
+}

@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// How many files quick open lists.
-const QUICK_RESULTS: usize = 12;
+/// How many files quick open lists; it says so when more match.
+const QUICK_RESULTS: usize = 50;
 /// The search in all files stops here: the list is for picking, not for counting.
 const GREP_RESULTS: usize = 500;
 const GREP_MIN_CHARS: usize = 2;
@@ -34,8 +34,11 @@ pub(super) fn problems_list(app: &mut App, ui: &Main, query: &str) {
                 hit: false,
             };
             items.push(QuickItem {
+                count: 0,
                 runs: model(vec![run]),
                 dir: tr.invoke_lint_where(line as i32, code.into()),
+                header: false,
+                kind: 0,
             });
             if items.len() == GREP_RESULTS {
                 break;
@@ -52,6 +55,7 @@ pub(super) fn problems_open(app: &mut App, ui: &Main) {
     relint(doc);
     refresh_editor(app, ui);
     problems_list(app, ui, "");
+    ui.set_quick_more(false);
     ui.set_quick_searching(false);
     ui.set_quick_lines(false);
     ui.set_quick_problems(true);
@@ -63,6 +67,8 @@ pub(super) fn problems_open(app: &mut App, ui: &Main) {
 pub(super) fn types_list(app: &mut App, ui: &Main, query: &str) {
     let (names, files): (Vec<String>, Vec<String>) = highlight::file_types().into_iter().unzip();
     let picked = project::rank(query, &names, names.len());
+    let current = app.tabs.active().and_then(|d| d.editor.language().map(str::to_string));
+    let tr = ui.global::<Tr>();
     let items: Vec<QuickItem> = picked
         .iter()
         .map(|&i| {
@@ -72,10 +78,20 @@ pub(super) fn types_list(app: &mut App, ui: &Main, query: &str) {
                 .collect();
             QuickItem {
                 runs: model(runs),
-                dir: Default::default(),
+                dir: if current.as_ref() == Some(&names[i]) {
+                    tr.invoke_current_type()
+                } else {
+                    Default::default()
+                },
+                header: false,
+                kind: 0,
+                count: 0,
             }
         })
         .collect();
+    // The whole list opens on the type in use; a search picks its best match.
+    let start = picked.iter().position(|&i| current.as_ref() == Some(&names[i]));
+    ui.set_quick_start(start.filter(|_| query.is_empty()).unwrap_or(0) as i32);
     app.types = picked.iter().map(|&i| files[i].clone()).collect();
     app.types_query = query.to_string();
     ui.set_quick_results(model(items));
@@ -88,6 +104,7 @@ pub(super) fn types_open(app: &mut App, ui: &Main) {
         return;
     }
     types_list(app, ui, "");
+    ui.set_quick_more(false);
     ui.set_quick_searching(false);
     ui.set_quick_lines(false);
     ui.set_quick_problems(false);
@@ -98,6 +115,7 @@ pub(super) fn types_open(app: &mut App, ui: &Main) {
 /// Fills the quick-open list for `query`: the best matches among the project's files, or among the open files without a
 /// project. With no query it lists the open files first, then the rest.
 pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
+    app.quick_query = query.to_string();
     let open: Vec<String> = app
         .tabs
         .docs()
@@ -111,16 +129,24 @@ pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
     let files: &[String] = app.project.as_ref().map_or(open.as_slice(), |p| p.files.as_slice());
     let mut picked: Vec<String> = if query.trim().is_empty() {
         let mut v = open.clone();
-        v.extend(files.iter().filter(|f| !open.contains(f)).take(QUICK_RESULTS).cloned());
-        v.truncate(QUICK_RESULTS);
+        // One past the limit, to know whether anything was left out.
+        v.extend(
+            files
+                .iter()
+                .filter(|f| !open.contains(f))
+                .take(QUICK_RESULTS + 1)
+                .cloned(),
+        );
         v
     } else {
-        project::rank(query, files, QUICK_RESULTS)
+        project::rank(query, files, QUICK_RESULTS + 1)
             .into_iter()
             .map(|i| files[i].clone())
             .collect()
     };
     picked.dedup();
+    ui.set_quick_more(picked.len() > QUICK_RESULTS);
+    picked.truncate(QUICK_RESULTS);
     let items: Vec<QuickItem> = picked
         .iter()
         .map(|path| {
@@ -132,6 +158,9 @@ pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
             QuickItem {
                 runs: model(runs),
                 dir: dir.into(),
+                header: false,
+                kind: project::file_kind(name),
+                count: 0,
             }
         })
         .collect();
@@ -139,7 +168,21 @@ pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
     ui.set_quick_results(model(items));
 }
 
+/// Fills the open list of files or found lines again: the project's files changed under it.
+pub(super) fn requery(app: &mut App, ui: &Main) {
+    if !ui.get_quick_open() || ui.get_quick_types() || ui.get_quick_problems() {
+        return;
+    }
+    let query = app.quick_query.clone();
+    if ui.get_quick_lines() {
+        grep_start(app, ui, &query);
+    } else {
+        quick_search(app, ui, &query);
+    }
+}
+
 pub(super) fn quick_open(app: &mut App, ui: &Main) {
+    scan_again(app, &ui.as_weak());
     // A search in all files still running must not put its rows in this list.
     app.grep_generation.fetch_add(1, Ordering::Relaxed);
     quick_search(app, ui, "");
@@ -151,7 +194,9 @@ pub(super) fn quick_open(app: &mut App, ui: &Main) {
 }
 
 pub(super) fn grep_open(app: &mut App, ui: &Main) {
+    scan_again(app, &ui.as_weak());
     grep_start(app, ui, "");
+    ui.set_quick_more(false);
     ui.set_quick_problems(false);
     ui.set_quick_types(false);
     ui.set_quick_lines(true);
@@ -160,6 +205,7 @@ pub(super) fn grep_open(app: &mut App, ui: &Main) {
 
 /// Asks for a search once the typing pauses. The previous rows stay until the answer comes.
 pub(super) fn grep_start(app: &mut App, ui: &Main, query: &str) {
+    app.quick_query = query.to_string();
     let generation = app.grep_generation.fetch_add(1, Ordering::Relaxed) + 1;
     // One character matches nearly every line.
     let long_enough = query.chars().count() >= GREP_MIN_CHARS;
@@ -215,28 +261,55 @@ pub(super) fn grep_run(app: &mut App, weak: &slint::Weak<Main>) {
 }
 
 pub(super) fn show_hits(app: &mut App, ui: &Main, hits: Vec<Hit>) {
-    let items: Vec<QuickItem> = hits
+    let run = |text: &str, hit| NameRun { text: text.into(), hit };
+    let rows = grep_rows(&hits);
+    let items: Vec<QuickItem> = rows
         .iter()
-        .map(|h| {
-            let run = |text: &str, hit| NameRun { text: text.into(), hit };
-            QuickItem {
-                runs: model(vec![run(&h.before, false), run(&h.matched, true), run(&h.after, false)]),
-                // The name and line first: a long folder is what gets cut.
-                dir: match h.file.rsplit_once('/') {
-                    Some((dir, name)) => format!("{name}:{}  {dir}", h.line),
-                    None => format!("{}:{}", h.file, h.line),
+        .map(|&(i, header)| {
+            let h = &hits[i];
+            if header {
+                let (dir, name) = h.file.rsplit_once('/').unwrap_or(("", &h.file));
+                QuickItem {
+                    runs: model(vec![run(name, false)]),
+                    dir: dir.into(),
+                    header,
+                    kind: project::file_kind(name),
+                    count: hits[i..].iter().take_while(|other| other.file == h.file).count() as i32,
                 }
-                .into(),
+            } else {
+                QuickItem {
+                    runs: model(vec![run(&h.before, false), run(&h.matched, true), run(&h.after, false)]),
+                    dir: h.line.to_string().into(),
+                    header,
+                    kind: 0,
+                    count: 0,
+                }
             }
         })
         .collect();
+    app.grep_rows = rows.into_iter().map(|(i, _)| i).collect();
     app.grep = hits;
     ui.set_quick_results(model(items));
 }
 
-/// Opens the file of the hit `index` with the match selected.
+/// The rows of the list as (hit, is a header): one header before the first hit of each file. `grep` gives a file's
+/// hits together.
+fn grep_rows(hits: &[Hit]) -> Vec<(usize, bool)> {
+    let mut rows = Vec::new();
+    for (i, hit) in hits.iter().enumerate() {
+        if i == 0 || hits[i - 1].file != hit.file {
+            rows.push((i, true));
+        }
+        rows.push((i, false));
+    }
+    rows
+}
+
+/// Opens the file of the row `index` with the match selected (for a header, the file's first match).
 pub(super) fn open_hit(app: &mut App, ui: &Main, index: usize) {
-    let Some(hit) = app.grep.get(index) else { return };
+    let Some(hit) = app.grep_rows.get(index).and_then(|&i| app.grep.get(i)) else {
+        return;
+    };
     let (line, col, length, matched) = (hit.line, hit.col, hit.len, hit.matched.clone());
     let path = match &app.project {
         Some(p) => p.root.join(&hit.file),
@@ -277,5 +350,23 @@ pub(super) fn open_hit(app: &mut App, ui: &Main, index: usize) {
                 ui.invoke_reveal();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn found_lines_are_grouped_under_one_header_per_file() {
+        let files = [
+            ("a.md".to_string(), Some("x\nx".to_string())),
+            ("b.md".to_string(), Some("x".to_string())),
+        ];
+        let hits = project::grep(&files, |_| None, "x", || false, 10);
+        assert_eq!(
+            grep_rows(&hits),
+            [(0, true), (0, false), (1, false), (2, true), (2, false)]
+        );
     }
 }

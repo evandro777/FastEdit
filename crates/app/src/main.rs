@@ -1,13 +1,15 @@
 use fastedit_core::{
+    buffer::{Stats, selection_stats, stats, words},
     complete,
     doc::{DiskVersion, Doc, OpenError, SaveError, Tabs, file_name, read_text},
-    editor::{Editor, Key, Mods, Shortcut, Step, split_emoji},
+    editor::{Editor, Key, Mods, RowSpan, Shortcut, Step, Whitespace, split_emoji},
+    editorconfig,
     highlight::{self, Role},
     html,
     lint::Problem,
     markdown,
-    project::{self, Hit, Project},
-    settings::{FONT_SIZES, Session, Settings},
+    project::{self, Hit, Project, TreeStep},
+    settings::{FONT_SIZES, Recent, Session, Settings},
 };
 use slint::winit_030::{
     EventResult, WinitWindowAccessor,
@@ -35,13 +37,14 @@ mod disk;
 #[cfg(debug_assertions)]
 mod fixtures;
 mod instance;
+mod prefs;
 mod quick;
 mod watch;
 
 use disk::{DiskIssue, apply_disk_probe, probe_disk, update_disk_notice};
 use quick::{
-    grep_open, grep_run, grep_start, open_hit, problems_list, problems_open, quick_open, quick_search, show_hits,
-    types_list, types_open,
+    grep_open, grep_run, grep_start, open_hit, problems_list, problems_open, quick_open, quick_search, requery,
+    show_hits, types_list, types_open,
 };
 
 /// Rows kept above and below the ones in view, so a fast scroll never shows an undrawn row.
@@ -70,7 +73,13 @@ enum Event {
     Scanned {
         root: PathBuf,
         files: Vec<String>,
+        /// `Project::edits` when the scan started.
+        edits: u64,
+        /// The scan that opens the project, not a later look for what other programs did.
+        first: bool,
     },
+    /// The window got the focus: files may have come or gone meanwhile.
+    Rescan,
     /// What a later start sent: `show`, or `open <path>`.
     Command(String),
     /// The answer to the search in all files numbered `generation`.
@@ -116,10 +125,18 @@ struct App {
     closing: bool,
     /// What quick open lists now, to open the one picked: paths below the project, or full paths without one.
     quick: Vec<String>,
+    /// What is typed in quick open or the search in all files, to run it again after a rescan.
+    quick_query: String,
+    /// A folder scan is running: no second one is started.
+    scanning: bool,
     /// What the file type list shows now: the file name each row reads the text as.
     types: Vec<String>,
     /// What the search in all files lists now.
     grep: Vec<Hit>,
+    /// The hit each row of that list opens (a file's header row opens its first one).
+    grep_rows: Vec<usize>,
+    /// The preference: record what is opened in the recent lists (off in fixture runs).
+    keep_recent: bool,
     /// The number of the newest such search: an older one stops, and its answer is dropped.
     grep_generation: Arc<AtomicU64>,
     /// The search waiting for a pause in the typing: its query and number.
@@ -153,8 +170,10 @@ struct App {
     lint_timer: slint::Timer,
     /// Where each row of the problems list is in the text.
     problem_at: Vec<usize>,
-    /// The tree row the rename dialog is about.
+    /// The tree row the name dialog is about: what is renamed, or the row something new was asked on.
     renaming: String,
+    /// What that dialog makes: 0 nothing (a rename), 1 a file, 2 a folder.
+    creating: i32,
 }
 
 fn record(app: &mut App, step: Step) {
@@ -220,19 +239,19 @@ fn rel_path(root: &Path, path: &Path) -> Option<String> {
         .map(|r| r.to_string_lossy().replace('\\', "/"))
 }
 
-/// The longest file name a tab shows whole (the tabs are one width).
-const TAB_CHARS: usize = 15;
+/// The longest file name a tab shows whole (its tab grows up to this).
+const TAB_CHARS: usize = 35;
 
-/// A long file name cut in the middle (the end, with the extension, stays), so it fits its tab.
+/// A long file name cut in the middle (the end, with the extension, stays), with `...` added to the `TAB_CHARS` kept.
 fn shorten(name: &str) -> String {
     let chars: Vec<char> = name.chars().collect();
     if chars.len() <= TAB_CHARS {
         return name.to_string();
     }
     // More of the end than of the start: the extension says more than the first letters.
-    let (head, tail) = (5, TAB_CHARS - 5 - 1);
+    let (head, tail) = (22, TAB_CHARS - 22);
     format!(
-        "{}…{}",
+        "{}...{}",
         chars[..head].iter().collect::<String>(),
         chars[chars.len() - tail..].iter().collect::<String>()
     )
@@ -267,6 +286,48 @@ fn tab_names(paths: &[Option<&Path>], root: Option<&Path>) -> Vec<String> {
         .collect()
 }
 
+/// A path as people write it, with `~` for the home folder.
+fn tilde(path: &Path, home: Option<&Path>) -> String {
+    match home.and_then(|home| path.strip_prefix(home).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".into(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// The recent files and folders the empty screen offers: the ones still there.
+fn refresh_recent(ui: &Main) {
+    let recent = recent_lists();
+    let home = home();
+    let items = |paths: Vec<PathBuf>| {
+        let items: Vec<RecentItem> = paths
+            .iter()
+            .filter(|p| !missing(p))
+            .map(|p| RecentItem {
+                name: file_name(p).into(),
+                dir: p.parent().map(|d| tilde(d, home.as_deref())).unwrap_or_default().into(),
+                path: p.to_string_lossy().as_ref().into(),
+                kind: project::file_kind(&file_name(p)),
+            })
+            .collect();
+        model(items)
+    };
+    ui.set_recent_files(items(recent.files));
+    ui.set_recent_folders(items(recent.folders));
+}
+
+fn recent_lists() -> Recent {
+    #[cfg(debug_assertions)]
+    if let Some(mode) = fixtures::mode() {
+        return fixtures::recent(mode);
+    }
+    Recent::load()
+}
+
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
@@ -280,7 +341,7 @@ fn missing(path: &Path) -> bool {
     {
         return fixtures::demo(2)
             .project
-            .is_some_and(|files| !files.iter().any(|f| Path::new(f) == rel));
+            .is_some_and(|files| !files.iter().any(|f| Path::new(f).starts_with(rel)));
     }
     !path.exists()
 }
@@ -297,18 +358,36 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem
     let first = ui.get_first_row().max(0) as usize;
     let count = ui.get_visible_rows().max(0) as usize;
     let (from, to) = (first.saturating_sub(MARGIN_ROWS), first + count + MARGIN_ROWS);
-    let spans: Vec<Span> = editor
-        .spans(from, to, ui.get_ligatures())
+    let span = |s: RowSpan| Span {
+        row: s.row as i32,
+        col: s.col as i32,
+        text: s.text.into(),
+        role: s.role as i32,
+        emoji: s.emoji,
+    };
+    let spans = editor.spans(from, to, ui.get_ligatures());
+    ui.set_spans(model(spans.into_iter().map(span).collect()));
+    let show = Whitespace {
+        leading: ui.get_show_leading(),
+        inner: ui.get_show_inner(),
+        trailing: ui.get_show_trailing(),
+        newlines: ui.get_show_newlines(),
+    };
+    // A tab's mark comes as `→` padded to its width: the window draws that one as a line as long.
+    let (tabs, marks): (Vec<_>, Vec<_>) = editor
+        .marks(from, to, show)
         .into_iter()
-        .map(|s| Span {
-            row: s.row as i32,
-            col: s.col as i32,
-            text: s.text.into(),
-            role: s.role as i32,
-            emoji: s.emoji,
-        })
-        .collect();
-    ui.set_spans(model(spans));
+        .partition(|m| m.text.starts_with('→'));
+    ui.set_marks(model(marks.into_iter().map(span).collect()));
+    ui.set_tab_marks(model(
+        tabs.into_iter()
+            .map(|m| SelRect {
+                row: m.row as i32,
+                col: m.col as i32,
+                len: m.text.chars().count() as i32,
+            })
+            .collect(),
+    ));
     let found = if ui.get_find_open() {
         editor.matches(from, to)
     } else {
@@ -405,6 +484,7 @@ fn keep_session(app: &mut App) {
 fn refresh_chrome(app: &mut App, ui: &Main) {
     // Every change to the tabs passes through here.
     keep_session(app);
+    ui.set_can_reopen(app.tabs.can_reopen());
     let tr = ui.global::<Tr>();
     let docs = app.tabs.docs();
     if let Some(watcher) = &mut app.watcher {
@@ -412,13 +492,25 @@ fn refresh_chrome(app: &mut App, ui: &Main) {
     }
     app.disk_issues.retain(|id, _| docs.iter().any(|doc| doc.id == *id));
     let paths: Vec<Option<&Path>> = docs.iter().map(|d| d.path.as_deref()).collect();
+    let home = home();
     let tabs: Vec<TabInfo> = tab_names(&paths, app.project.as_ref().map(|p| p.root.as_path()))
         .into_iter()
         .zip(docs)
         .map(|(title, d)| TabInfo {
             title: title.into(),
+            path: d
+                .path
+                .as_deref()
+                .map(|p| tilde(p, home.as_deref()))
+                .unwrap_or_default()
+                .into(),
             dirty: d.is_dirty(),
             pinned: d.pinned,
+            kind: d
+                .path
+                .as_deref()
+                .and_then(Path::file_name)
+                .map_or(0, |n| project::file_kind(&n.to_string_lossy())),
         })
         .collect();
     ui.set_tabs(model(tabs));
@@ -438,7 +530,23 @@ fn refresh_chrome(app: &mut App, ui: &Main) {
         let (line, column) = doc.editor.line_col();
         ui.set_status_line(line as i32);
         ui.set_status_column(column as i32);
+        // shortcut: no count for a selection over 1 MB (this runs on every caret move); count it off-thread if wanted.
+        let buf = &doc.editor.buf;
+        let selected = buf.selection().filter(|r| r.len() <= 1 << 20);
+        ui.set_status_selected_words(selected.map_or(0, |r| words(&buf.text()[r]) as i32));
         ui.set_status_language(doc.editor.language().unwrap_or("").into());
+        ui.set_status_encoding(doc.encoding_label().into());
+        ui.set_status_line_ending(doc.line_ending_label().into());
+        show_indent(doc, ui);
+        let (crlf, from) = doc.eol_default();
+        ui.set_status_default_ending(if crlf { "CRLF" } else { "LF" }.into());
+        ui.set_status_ending_from(from as i32);
+        ui.set_status_ending_manual(doc.own_eol);
+        ui.set_status_editable(!doc.editor.buf.read_only);
+        ui.set_status_legacy(doc.legacy_encoding().is_some());
+        ui.set_status_can_convert(doc.can_offer_utf8());
+    } else if ui.get_show_recent() {
+        refresh_recent(ui);
     }
     if let Some(p) = &app.project {
         parts.push(p.name());
@@ -465,6 +573,7 @@ fn refresh_tree(app: &mut App, ui: &Main) {
         .into_iter()
         .map(|r| TreeItem {
             active: !r.is_dir && active_rel.as_deref() == Some(r.rel.as_str()),
+            kind: project::file_kind(&r.name),
             name: r.name.into(),
             rel: r.rel.into(),
             depth: r.depth as i32,
@@ -473,8 +582,32 @@ fn refresh_tree(app: &mut App, ui: &Main) {
         })
         .collect();
     ui.set_project_name(p.name().into());
+    ui.set_project_path(tilde(&p.root, home().as_deref()).into());
     ui.set_has_project(true);
     ui.set_tree(model(rows));
+}
+
+/// Hands the text the indent Preferences, and shows in the status bar what Tab does with them. Called from both
+/// refreshes: Save As changes the rules without an edit, and a Preference changes them without a new title.
+fn show_indent(doc: &mut Doc, ui: &Main) {
+    doc.editor.set_default_tab(ui.get_tab_size().max(1) as usize);
+    doc.editor.buf.default_tabs = ui.get_indent_index() == 1;
+    let (tabs, width) = doc.editor.buf.shown_indent();
+    ui.set_status_tabs(tabs);
+    ui.set_status_indent(width as i32);
+    ui.set_status_indent_manual(doc.indent_is_manual());
+    let default = doc.indent_default();
+    ui.set_status_default_tabs(default.tabs);
+    ui.set_status_tabs_from(default.tabs_from as i32);
+    ui.set_status_default_width(default.width as i32);
+    ui.set_status_width_from(default.width_from as i32);
+    // The default is always on offer, or a pick could not be taken back.
+    let mut widths = vec![2, 4, 8, default.width as i32];
+    widths.sort_unstable();
+    widths.dedup();
+    if ui.get_status_widths().iter().ne(widths.iter().copied()) {
+        ui.set_status_widths(model(widths));
+    }
 }
 
 /// The rows, selection and caret of the open text (or nothing when none is open).
@@ -482,8 +615,7 @@ fn refresh_editor(app: &mut App, ui: &Main) {
     let cols = app.cols.max(1);
     match app.tabs.active() {
         Some(doc) => {
-            doc.editor.set_default_tab(ui.get_tab_size().max(1) as usize);
-            doc.editor.buf.default_tabs = ui.get_indent_index() == 1;
+            show_indent(doc, ui);
             doc.editor.set_cols(cols);
             let on = ui.get_markdown_lint() && doc.is_markdown();
             if !on {
@@ -579,7 +711,7 @@ fn image_path(dir: Option<&Path>, url: &str) -> Option<PathBuf> {
 /// Rust needs them too (a test keeps the two in step). "" is the block's own color.
 const SYNTAX: [(&str, &str); 12] = [
     ("", ""),
-    ("#656d76", "#8b949e"),
+    ("#57606a", "#a1a9b3"),
     ("#0550ae", "#79c0ff"),
     ("#0a3069", "#a5d6ff"),
     ("#0a3069", "#a5d6ff"),
@@ -618,7 +750,7 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
         Kind::Table => (7, 0),
     };
     let (text, dark) = match b.kind {
-        Kind::Text | Kind::List => (styled(&b.text), styled("")),
+        Kind::Text => (styled(&markdown::join_soft_breaks(&b.text)), styled("")),
         Kind::Code => code_text(&b.lang, &b.text),
         _ => (styled(""), styled("")),
     };
@@ -645,7 +777,7 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
         })
         .collect();
     let sum: f32 = longest.iter().sum();
-    let rows: Vec<TableRow> = b
+    let mut rows: Vec<TableRow> = b
         .rows
         .iter()
         .enumerate()
@@ -667,8 +799,22 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
                     })
                     .collect(),
             ),
+            ..Default::default()
         })
         .collect();
+    if b.kind == Kind::List {
+        rows = markdown::list_items(&b.text)
+            .into_iter()
+            .map(|item| TableRow {
+                cells: model(vec![TableCell {
+                    text: styled(&item.text),
+                    ..Default::default()
+                }]),
+                marker: item.marker.into(),
+                level: item.level as i32,
+            })
+            .collect();
+    }
     ViewBlock {
         kind,
         level: i32::from(level),
@@ -741,8 +887,8 @@ fn link_path(base: Option<&Path>, url: &str) -> Option<PathBuf> {
 }
 
 /// A link in the view or a Ctrl+clicked one: a web address goes to the desktop's browser, a path opens as a tab (in the
-/// view when this one is being viewed and the target is Markdown).
-fn open_link(app: &mut App, ui: &Main, url: &str) {
+/// view when this one is being viewed and the target is Markdown). A folder opens as a project.
+fn open_link(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, url: &str) {
     if ["http://", "https://", "mailto:"].iter().any(|p| url.starts_with(p)) {
         spawn_reaped(std::process::Command::new("xdg-open").arg(url));
         return;
@@ -752,6 +898,9 @@ fn open_link(app: &mut App, ui: &Main, url: &str) {
     let Some(path) = link_path(base.as_deref(), url) else {
         return;
     };
+    if path.is_dir() {
+        return open_folder(app, ui, weak, &path);
+    }
     if !path.is_file() {
         let name: SharedString = file_name(&path).into();
         notice(ui, ui.global::<Tr>().invoke_not_found(name));
@@ -821,7 +970,8 @@ fn list_dir(dir: &Path) -> Vec<(String, bool)> {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path().is_dir()))
+        // As in the project scan: a name that is not UTF-8 would be written wrong.
+        .filter_map(|e| Some((e.file_name().into_string().ok()?, e.path().is_dir())))
         .collect()
 }
 
@@ -850,6 +1000,18 @@ fn show_completion(app: &mut App, ui: &Main, completion: (usize, Vec<complete::I
     let labels: Vec<SharedString> = completion.1.iter().map(|i| i.label.as_str().into()).collect();
     // `../` is listed first, but Enter should not go up unless asked.
     let first = usize::from(labels.len() > 1 && labels[0] == "../");
+    // 0 a heading, 1 a folder, 2 and up a file (2 + its icon). A `#` in a file's name is encoded, so only a heading's
+    // insert starts with one.
+    let kinds = completion.1.iter().map(|i| {
+        if i.label == "../" || i.insert.ends_with('/') {
+            1
+        } else if i.insert.is_empty() || i.insert.starts_with('#') {
+            0
+        } else {
+            2 + project::file_kind(&i.label)
+        }
+    });
+    ui.set_completion_kinds(model(kinds.collect::<Vec<i32>>()));
     app.completion = completion;
     ui.set_completion_index(first as i32);
     ui.set_completions(model(labels));
@@ -926,6 +1088,8 @@ fn arrive(app: &mut App, ui: &Main) {
             && let Some(encoding) = doc.legacy_encoding()
         {
             offer_utf8(ui, doc.id, tr.invoke_opened_legacy(name, encoding.into()));
+        } else if doc.mixed_eol {
+            notice(ui, tr.invoke_mixed_eol(name));
         }
     }
     // The keyboard follows what is on screen (the text or the Markdown view), or it would stay with the hidden one.
@@ -962,6 +1126,32 @@ fn convert_utf8(app: &mut App, ui: &Main, id: u64) {
     refresh_chrome(app, ui);
 }
 
+/// A pick from the status bar's encoding or line ending menu.
+fn set_format(app: &mut App, ui: &Main, format: &str) {
+    let Some(doc) = app.tabs.active() else { return };
+    match format {
+        "lf" | "crlf" => doc.set_crlf(format == "crlf"),
+        "bom" | "nobom" => doc.set_bom(format == "bom"),
+        "utf8" if doc.can_offer_utf8() => {
+            let id = doc.id;
+            return convert_utf8(app, ui, id);
+        }
+        "spaces" | "tabs" => {
+            doc.set_indent_by_hand(Some(format == "tabs"), None);
+            refresh_editor(app, ui);
+        }
+        // A new tab width moves the text, so it is drawn again.
+        _ => match format.parse() {
+            Ok(width) => {
+                doc.set_indent_by_hand(None, Some(width));
+                refresh_editor(app, ui);
+            }
+            Err(_) => return,
+        },
+    }
+    refresh_chrome(app, ui);
+}
+
 fn report_open_error(app: &mut App, ui: &Main, path: &Path, error: OpenError) {
     let tr = ui.global::<Tr>();
     let name: SharedString = file_name(path).into();
@@ -985,6 +1175,8 @@ fn close_overlays(ui: &Main) {
     ui.set_about_open(false);
     ui.set_rename_open(false);
     ui.set_repeat_open(false);
+    ui.set_goto_open(false);
+    ui.set_stats_open(false);
     ui.set_quick_open(false);
 }
 
@@ -993,7 +1185,7 @@ fn offer_tail(app: &mut App, ui: &Main, path: &Path, name: SharedString, mb: i32
     close_overlays(ui);
     let tr = ui.global::<Tr>();
     app.pending = Pending::OpenTail(path.to_path_buf());
-    ui.set_confirm_title(tr.invoke_too_big(name, mb));
+    ui.set_confirm_title(tr.invoke_too_big_title(name, mb));
     ui.set_confirm_body(tr.invoke_open_end_question(mb));
     ui.set_confirm_discard("".into());
     ui.set_confirm_save(tr.invoke_open_end(mb));
@@ -1015,6 +1207,9 @@ fn show_opened(app: &mut App, ui: &Main, path: &Path, open: fn(&mut Tabs, &Path,
     match open(&mut app.tabs, path, cols) {
         Ok(_) => {
             ui.set_notice("".into());
+            if app.keep_recent {
+                Recent::add(&canonical(path), false);
+            }
             if let Some(p) = &mut app.project
                 && let Some(rel) = rel_path(&p.root, path)
             {
@@ -1028,7 +1223,7 @@ fn show_opened(app: &mut App, ui: &Main, path: &Path, open: fn(&mut Tabs, &Path,
 
 fn close_tab_now(app: &mut App, ui: &Main, index: usize) {
     remember_scroll(app, ui);
-    app.tabs.close(index);
+    app.tabs.dismiss(index);
     arrive(app, ui);
 }
 
@@ -1091,7 +1286,8 @@ fn pick_export_path(weak: slint::Weak<Main>, dir: Option<PathBuf>, doc: u64, ste
 
 /// The stylesheet of an exported page: the code colors of `SYNTAX` for light and dark, so the page follows the
 /// reader's system as the window does.
-fn export_css() -> String {
+/// `width`: the preference in characters, when the width is limited; the same measure as the Markdown view's.
+fn export_css(width: Option<i32>) -> String {
     let colors = |pick: fn((&'static str, &'static str)) -> &'static str| {
         SYNTAX
             .iter()
@@ -1101,8 +1297,12 @@ fn export_css() -> String {
             .collect::<String>()
     };
     format!(
-        "{}{}@media (prefers-color-scheme: dark){{\n{}{}}}\n",
+        "{}{}{}@media (prefers-color-scheme: dark){{\n{}{}}}\n",
         include_str!("export.css"),
+        width.map_or_else(String::new, |chars| format!(
+            "body{{max-width:{}em;margin:0 auto}}\n",
+            f64::from(chars) / 2.0
+        )),
         colors(|c| c.0),
         include_str!("export-dark.css"),
         colors(|c| c.1),
@@ -1130,6 +1330,11 @@ fn embedded_image(path: &Path) -> Option<String> {
         "data:{mime};base64,{}",
         base64::engine::general_purpose::STANDARD.encode(bytes)
     ))
+}
+
+/// Writes an exported page. Not `files::write_atomic`, which is for the app's private files and makes the folder 0700.
+fn write_page(path: &Path, page: &str) -> std::io::Result<()> {
+    std::fs::write(path, page)
 }
 
 enum Saved {
@@ -1418,6 +1623,7 @@ fn find_replace(app: &mut App, ui: &Main, with: &str, every: bool) {
     let query = std::mem::take(&mut app.find);
     if let Some(d) = app.tabs.active() {
         d.editor.match_case = ui.get_find_case();
+        d.editor.whole_word = ui.get_find_word();
         let (index, total) = if every {
             d.editor.replace_every(&query, with);
             // Not always none: `with` may hold the text, or differ only in case.
@@ -1441,6 +1647,7 @@ fn find_step(app: &mut App, ui: &Main, forward: bool, stay: bool) {
     // shortcut: the count is not updated by typing in the text with the bar open, only by the next step.
     let (index, total) = app.tabs.active().map_or((0, 0), |d| {
         d.editor.match_case = ui.get_find_case();
+        d.editor.whole_word = ui.get_find_word();
         d.editor.find(&query, forward, stay)
     });
     let found = total > 0;
@@ -1506,21 +1713,179 @@ fn show_in_files(path: PathBuf) {
     });
 }
 
+/// The tree's walking keys; anything else is not the tree's.
+fn tree_step(key: &str) -> Option<TreeStep> {
+    let c = key.chars().next()?;
+    [
+        (SlintKey::UpArrow, TreeStep::Up),
+        (SlintKey::DownArrow, TreeStep::Down),
+        (SlintKey::Home, TreeStep::First),
+        (SlintKey::End, TreeStep::Last),
+        (SlintKey::LeftArrow, TreeStep::Left),
+        (SlintKey::RightArrow, TreeStep::Right),
+    ]
+    .into_iter()
+    .find_map(|(k, step)| (char::from(k) == c).then_some(step))
+}
+
+fn ask_goto(app: &mut App, ui: &Main) {
+    if let Some(doc) = app.tabs.active() {
+        ui.set_goto_current(doc.editor.line_col().0.to_string().into());
+        ui.set_goto_last(doc.editor.line_count() as i32);
+        ui.set_goto_open(true);
+    }
+}
+
+fn doc_stats(s: Stats) -> DocStats {
+    let int = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+    DocStats {
+        lines: int(s.lines),
+        words: int(s.words),
+        chars: int(s.chars),
+        chars_no_spaces: int(s.chars_no_spaces),
+        paragraphs: int(s.paragraphs),
+        bytes: int(s.bytes),
+        // About 200 words a minute, rounded: 0 reads as "Under 1 min".
+        minutes: int((s.words + 100) / 200),
+    }
+}
+
+fn ask_stats(app: &mut App, ui: &Main) {
+    if let Some(doc) = app.tabs.active() {
+        let buf = &doc.editor.buf;
+        let selection = buf.selection();
+        ui.set_stats(doc_stats(stats(buf.text())));
+        ui.set_stats_selected(selection.is_some());
+        ui.set_selection_stats(
+            selection
+                .map(|r| doc_stats(selection_stats(&buf.text()[r])))
+                .unwrap_or_default(),
+        );
+        ui.set_stats_open(true);
+    }
+}
+
+/// What was typed in the "Go to line" box; anything but a number does nothing.
+fn goto_line(app: &mut App, ui: &Main, typed: &str) {
+    let Ok(line) = typed.trim().parse::<usize>() else {
+        return;
+    };
+    // The caret is not seen in the Markdown view.
+    if app.tabs.active().is_some_and(|d| d.view) {
+        toggle_view(app, ui);
+    }
+    if let Some(doc) = app.tabs.active() {
+        let action = format!("goto:{line}");
+        doc.editor.action(&action);
+        record(app, Step::Action(action));
+        edited(app, ui);
+    }
+}
+
 fn ask_rename(app: &mut App, ui: &Main, rel: &str) {
     let name = rel.rsplit('/').next().unwrap_or(rel);
     // A name that is all extension (`.gitignore`) starts selected whole.
     let stem = name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len());
     app.renaming = rel.to_string();
+    app.creating = 0;
+    ui.set_naming_new(0);
     ui.set_rename_name(name.into());
     ui.set_rename_stem(i32::try_from(stem).unwrap_or(0));
     ui.set_rename_open(true);
 }
 
-/// Renames `old` to `name` in the same folder, never over something else. Returns the new path below the root.
-fn rename_on_disk(root: &Path, old: &str, name: &str) -> std::io::Result<String> {
+/// Asks the name of a new file (or folder) for the tree row `rel`; `""` is the project folder itself.
+fn ask_new(app: &mut App, ui: &Main, rel: &str, folder: bool) {
+    app.renaming = rel.to_string();
+    app.creating = if folder { 2 } else { 1 };
+    ui.set_naming_new(app.creating);
+    if let Some(p) = &app.project {
+        let mut dir = new_path(&p.root, rel, "");
+        // At the top, the project folder's own name.
+        if dir.is_empty() {
+            dir = format!("{}/", p.root.file_name().unwrap_or_default().to_string_lossy());
+        }
+        ui.set_naming_in(dir.into());
+    }
+    ui.set_rename_name("".into());
+    ui.set_rename_stem(0);
+    ui.set_rename_open(true);
+}
+
+/// A name for one entry of a folder: nothing that would reach out of it.
+fn check_name(name: &str) -> std::io::Result<()> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
+    Ok(())
+}
+
+/// Where something new asked on the row `rel` goes: in that folder, or beside that file. Returns it below the root.
+fn new_path(root: &Path, rel: &str, name: &str) -> String {
+    let dir = if root.join(rel).is_dir() {
+        rel
+    } else {
+        rel.rsplit_once('/').map_or("", |(dir, _)| dir)
+    };
+    if dir.is_empty() {
+        name.to_string()
+    } else {
+        format!("{dir}/{name}")
+    }
+}
+
+/// Makes an empty file or folder, never over something else.
+fn create_on_disk(root: &Path, new: &str, folder: bool) -> std::io::Result<()> {
+    if folder {
+        std::fs::create_dir(root.join(new))
+    } else {
+        std::fs::File::create_new(root.join(new)).map(drop)
+    }
+}
+
+fn create_row(app: &mut App, ui: &Main, name: &str) {
+    let row = std::mem::take(&mut app.renaming);
+    let folder = std::mem::take(&mut app.creating) == 2;
+    let Some(p) = &app.project else { return };
+    let root = p.root.clone();
+    let new = new_path(&root, &row, name);
+    let path = root.join(&new);
+    // A tab for a file not written yet holds that name too.
+    let result = check_name(name).and_then(|()| {
+        if tabs_under(&app.tabs, &path).is_empty() {
+            create_on_disk(&root, &new, folder)
+        } else {
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        }
+    });
+    if let Err(e) = result {
+        let tr = ui.global::<Tr>();
+        return notice(
+            ui,
+            match e.kind() {
+                std::io::ErrorKind::AlreadyExists => tr.invoke_create_taken(name.into()),
+                std::io::ErrorKind::InvalidInput => tr.invoke_create_bad_name(name.into()),
+                _ => tr.invoke_create_failed(name.into(), e.to_string().into()),
+            },
+        );
+    }
+    if let Some(p) = &mut app.project {
+        p.reveal(&new);
+        if folder {
+            p.add_folder(&new);
+        } else {
+            p.add_file(&new);
+        }
+    }
+    if !folder {
+        open_path(app, ui, &path);
+    }
+    refresh_tree(app, ui);
+}
+
+/// Renames `old` to `name` in the same folder, never over something else. Returns the new path below the root.
+fn rename_on_disk(root: &Path, old: &str, name: &str) -> std::io::Result<String> {
+    check_name(name)?;
     let new = match old.rsplit_once('/') {
         Some((dir, _)) => format!("{dir}/{name}"),
         None => name.to_string(),
@@ -1661,17 +2026,46 @@ fn start_scan(weak: &slint::Weak<Main>, root: PathBuf, app: &mut App, ui: &Main)
     // The folder shows at once (its name and an empty tree) so the window answers while a big one is read.
     remember_scroll(app, ui);
     app.project = Some(Project::new(root.clone(), Vec::new()));
+    if app.keep_recent {
+        Recent::add(&root, true);
+    }
     if app.restore {
         // Read before the first refresh, which would write what is open now over it.
         app.session = Session::load(&project_key(&root));
         app.skipped = app.session.restore(&mut app.tabs, app.cols.max(1));
     }
+    // A folder always opens with its tree, even if it was hidden last time.
+    ui.set_sidebar_visible(true);
     arrive(app, ui);
+    scan(weak, root, 0, true, app);
+}
+
+fn scan(weak: &slint::Weak<Main>, root: PathBuf, edits: u64, first: bool, app: &mut App) {
+    app.scanning = true;
     let weak = weak.clone();
     std::thread::spawn(move || {
         let files = project::scan_files(&root);
-        post(&weak, Event::Scanned { root, files });
+        post(
+            &weak,
+            Event::Scanned {
+                root,
+                files,
+                edits,
+                first,
+            },
+        );
     });
+}
+
+/// Reads the project folder again, to pick up what other programs did.
+fn scan_again(app: &mut App, weak: &slint::Weak<Main>) {
+    // A folder that is gone (or the made-up one of the fixtures) keeps its list.
+    if !app.scanning
+        && let Some(p) = &app.project
+        && p.root.is_dir()
+    {
+        scan(weak, p.root.clone(), p.edits, false, app);
+    }
 }
 
 fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event) {
@@ -1706,12 +2100,10 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                     .filter(|_| embed)
                     .and_then(|p| embedded_image(&p))
             };
-            let page = html::to_html(d.editor.buf.text(), &title, &export_css(), image);
+            let width = ui.get_limit_width().then(|| ui.get_markdown_width());
+            let page = html::to_html(d.editor.buf.text(), &title, &export_css(width), image);
             let tr = ui.global::<Tr>();
-            let text = match fastedit_core::files::write_atomic(&path, page)
-                // write_atomic makes the file private; a page is meant to be shared.
-                .and_then(|()| std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o644)))
-            {
+            let text = match write_page(&path, &page) {
                 Ok(()) => tr.invoke_exported(file_name(&path).into()),
                 Err(e) => tr.invoke_export_failed(file_name(&path).into(), e.to_string().into()),
             };
@@ -1725,6 +2117,9 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 Some(Ok(())) => {
                     app.disk_issues.remove(&doc);
                     list_in_project(app, ui, &path);
+                    if app.keep_recent {
+                        Recent::add(&canonical(&path), false);
+                    }
                     remember_scroll(app, ui);
                     let older = app.tabs.close_older(&path, doc);
                     let (closed, also_open) = (older == Some(true), older == Some(false));
@@ -1752,9 +2147,32 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 None => {}
             }
         }
-        Event::Scanned { root, files } => {
+        Event::Rescan => scan_again(app, weak),
+        Event::Scanned {
+            root,
+            files,
+            edits,
+            first,
+        } => {
+            app.scanning = false;
+            if !first {
+                let Some(p) = app.project.as_mut().filter(|p| p.root == root) else {
+                    return;
+                };
+                // Something was made, renamed or trashed here while the folder was read: read it once more.
+                if p.edits != edits {
+                    scan_again(app, weak);
+                } else if p.refresh(files) {
+                    refresh_tree(app, ui);
+                    requery(app, ui);
+                }
+            }
             // The folder that was scanned may no longer be the project (it cannot change, but be sure).
-            if app.project.as_ref().is_some_and(|p| p.root == root) {
+            else if app.project.as_ref().is_some_and(|p| p.root == root) {
+                // Only on the first scan: a rescan runs on every focus and would repeat it for ever.
+                if files.len() >= project::MAX_FILES {
+                    notice(ui, ui.global::<Tr>().invoke_too_many_files(project::MAX_FILES as i32));
+                }
                 let mut p = Project::new(root, files);
                 // Keep the folders the person opened while it was being read, and show the open file.
                 for doc in app.tabs.docs() {
@@ -2076,6 +2494,9 @@ fn main() {
             if let WinitWindowEvent::DroppedFile(path) = event {
                 post(&weak, Event::DroppedPath(path.clone()));
             }
+            if let WinitWindowEvent::Focused(true) = event {
+                post(&weak, Event::Rescan);
+            }
             // A window-manager grab (Alt+F10) moves the focus away and back, and winit answers with a made-up Alt
             // release and press: the press would arm the menu again. Slint hides the flag, so drop them here.
             if let WinitWindowEvent::KeyboardInput {
@@ -2105,6 +2526,10 @@ fn main() {
     );
     ui.set_emoji_family(emoji_family().into());
     ui.set_ligatures(settings.ligatures);
+    ui.set_show_leading(settings.show_leading);
+    ui.set_show_inner(settings.show_inner);
+    ui.set_show_trailing(settings.show_trailing);
+    ui.set_show_newlines(settings.show_newlines);
     ui.on_settings_opened({
         // The list is built once, on the first open, so the font stored at start-up is the one to select.
         let (weak, chosen) = (weak.clone(), settings.font_family.clone());
@@ -2144,7 +2569,14 @@ fn main() {
     ui.set_menu_bar(settings.menu_bar);
     ui.set_markdown_lint(settings.markdown_lint);
     ui.set_auto_reload(settings.auto_reload);
+    ui.set_use_editorconfig(settings.editorconfig);
+    // Before any file is opened.
+    editorconfig::set_enabled(settings.editorconfig);
     ui.set_start_empty(settings.start_empty);
+    ui.set_show_recent(settings.show_recent);
+    ui.set_limit_width(settings.limit_width);
+    ui.set_markdown_width(settings.markdown_width as i32);
+    ui.set_limit_editor_width(settings.limit_editor_width);
     ui.set_max_file_mb(settings.max_file_mb as i32);
     select_language(&language(&settings));
     ui.set_language_index(LANGUAGES.iter().position(|l| *l == settings.language).unwrap_or(0) as i32);
@@ -2152,6 +2584,7 @@ fn main() {
     let app = Rc::new(RefCell::new(App {
         cols: 80,
         restore: settings.restore_tabs && !fixture_run,
+        keep_recent: settings.show_recent && !fixture_run,
         watcher: (!fixture_run)
             .then(|| watch::Watcher::start(weak.clone()))
             .and_then(Result::ok),
@@ -2356,6 +2789,7 @@ fn main() {
             let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
             match name.as_str() {
                 "file-type" => types_open(&mut a, &ui),
+                "stats" => ask_stats(&mut a, &ui),
                 "export-html" | "export-html-embed" => {
                     let dir = a
                         .tabs
@@ -2431,7 +2865,7 @@ fn main() {
                 let link = a.tabs.active().filter(|_| ctrl).and_then(|d| d.editor.link_at(r, c));
                 a.following = link.is_some();
                 if let Some((_, url)) = link {
-                    return open_link(&mut a, &weak.unwrap(), &url);
+                    return open_link(&mut a, &weak.unwrap(), &weak, &url);
                 }
             }
             if a.following {
@@ -2507,10 +2941,16 @@ fn main() {
     ui.on_app_key({
         let (weak, app) = (weak.clone(), app.clone());
         move |text, ctrl, shift, alt| {
+            let ui = weak.unwrap();
+            // Alt+1: the file tree, as in the JetBrains editors.
+            if alt && !ctrl && !shift && text == "1" && ui.get_has_project() {
+                ui.set_sidebar_visible(true);
+                ui.set_tree_focus(true);
+                return true;
+            }
             if !ctrl || alt {
                 return false;
             }
-            let ui = weak.unwrap();
             if text == "," {
                 ui.set_settings_open(true);
                 return true;
@@ -2538,6 +2978,7 @@ fn main() {
                 return true;
             }
             match ctrl_letter(&text) {
+                Some('e') if shift => problems_open(&mut a, &ui),
                 Some('e') => quick_open(&mut a, &ui),
                 Some('f') if shift => grep_open(&mut a, &ui),
                 Some('f') => open_find(&mut a, &ui, false),
@@ -2574,6 +3015,12 @@ fn main() {
                 // Here, before the editor, so neither is ever part of a macro.
                 Some('r') if shift => toggle_recording(&mut a, &ui),
                 Some('p') if shift => ui.set_repeat_open(can_play(&mut a)),
+                Some('g') if !shift => ask_goto(&mut a, &ui),
+                Some('t') if shift => {
+                    if let Some(path) = a.tabs.reopen_next() {
+                        open_path(&mut a, &ui, &path);
+                    }
+                }
                 _ => return false,
             }
             true
@@ -2590,7 +3037,7 @@ fn main() {
         let (weak, app) = (weak.clone(), app.clone());
         move |url| {
             let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
-            open_link(&mut a, &ui, &url);
+            open_link(&mut a, &ui, &weak, &url);
         }
     });
     ui.on_open_file({
@@ -2605,6 +3052,17 @@ fn main() {
         move || {
             let dir = start_dir(&mut app.borrow_mut());
             pick_folder(weak.clone(), dir);
+        }
+    });
+    ui.on_open_recent({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |path, folder| {
+            let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            if folder {
+                open_folder(&mut a, &ui, &weak, Path::new(path.as_str()));
+            } else {
+                open_path(&mut a, &ui, Path::new(path.as_str()));
+            }
         }
     });
     ui.on_switch_tab({
@@ -2625,6 +3083,48 @@ fn main() {
             };
             a.tabs.set_pinned(i, !pinned);
             refresh_chrome(&mut a, &ui);
+        }
+    });
+    ui.on_move_tab({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |from, to| {
+            let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            a.tabs.move_tab(from.max(0) as usize, to.max(0) as usize);
+            refresh_chrome(&mut a, &ui);
+        }
+    });
+    ui.on_close_beside({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |i, right_only| {
+            let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            remember_scroll(&mut a, &ui);
+            a.tabs.close_beside(i.max(0) as usize, right_only);
+            arrive(&mut a, &ui);
+        }
+    });
+    ui.on_copy_tab_path({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |i| {
+            let path = app
+                .borrow()
+                .tabs
+                .docs()
+                .get(i.max(0) as usize)
+                .and_then(|d| d.path.clone());
+            if let Some(path) = path {
+                weak.unwrap().invoke_copy_text(path.to_string_lossy().as_ref().into());
+            }
+        }
+    });
+    ui.on_set_format({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |format| set_format(&mut app.borrow_mut(), &weak.unwrap(), &format)
+    });
+    ui.on_remove_recent({
+        let weak = weak.clone();
+        move |path, folder| {
+            Recent::remove(Path::new(path.as_str()), folder);
+            refresh_recent(&weak.unwrap());
         }
     });
     ui.on_convert_utf8({
@@ -2662,6 +3162,36 @@ fn main() {
             }
         }
     });
+    ui.on_ask_goto({
+        let (weak, app) = (weak.clone(), app.clone());
+        move || ask_goto(&mut app.borrow_mut(), &weak.unwrap())
+    });
+    ui.on_goto_line({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |line| goto_line(&mut app.borrow_mut(), &weak.unwrap(), &line)
+    });
+    ui.on_tree_walk({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |at, key| {
+            let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            let (Some(step), Some(p)) = (tree_step(&key), &mut a.project) else {
+                return -1;
+            };
+            let next = p.walk(at.max(0) as usize, step) as i32;
+            // Only these open or close a folder: a big tree is not rebuilt on every Up and Down.
+            if matches!(step, TreeStep::Left | TreeStep::Right) {
+                refresh_tree(&mut a, &ui);
+            }
+            next
+        }
+    });
+    ui.on_tree_active({
+        let weak = weak.clone();
+        move || {
+            let rows = weak.unwrap().get_tree();
+            rows.iter().position(|r| r.active).unwrap_or(0) as i32
+        }
+    });
     ui.on_ask_rename({
         let (weak, app) = (weak.clone(), app.clone());
         move |rel| ask_rename(&mut app.borrow_mut(), &weak.unwrap(), &rel)
@@ -2672,7 +3202,18 @@ fn main() {
     });
     ui.on_rename_accepted({
         let (weak, app) = (weak.clone(), app.clone());
-        move |name| rename_row(&mut app.borrow_mut(), &weak.unwrap(), &name)
+        move |name| {
+            let (mut a, ui) = (app.borrow_mut(), weak.unwrap());
+            if a.creating == 0 {
+                rename_row(&mut a, &ui, &name);
+            } else {
+                create_row(&mut a, &ui, &name);
+            }
+        }
+    });
+    ui.on_ask_new({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |rel, folder| ask_new(&mut app.borrow_mut(), &weak.unwrap(), &rel, folder)
     });
     ui.on_find_changed({
         let (weak, app) = (weak.clone(), app.clone());
@@ -2770,146 +3311,7 @@ fn main() {
         move || request_window_close(&mut app.borrow_mut(), &weak.unwrap())
     });
 
-    ui.set_color_scheme_index(theme_index(&settings.theme));
-    // What was last read or written, so a save carries only what this window changed.
-    let saved = Rc::new(RefCell::new(settings.clone()));
-    let settings = Rc::new(RefCell::new(settings));
-    // Saved as soon as it changes: a killed session would otherwise lose the choice.
-    ui.on_theme_changed({
-        let (settings, saved) = (settings.clone(), saved.clone());
-        move |index| {
-            let mut s = settings.borrow_mut();
-            // Also fires once at start-up; saving then would rewrite the file (and, with fixtures, the real one).
-            if Settings::change(&mut s.theme, theme_name(index)) {
-                s.save_changes(&mut saved.borrow_mut());
-            }
-        }
-    });
-    ui.on_language_changed({
-        let (settings, saved) = (settings.clone(), saved.clone());
-        move |index| {
-            let code = usize::try_from(index)
-                .ok()
-                .and_then(|i| LANGUAGES.get(i))
-                .copied()
-                .unwrap_or("");
-            let mut s = settings.borrow_mut();
-            // Same guard as the theme: the start-up notification must not rewrite the file.
-            if Settings::change(&mut s.language, code) {
-                s.save_changes(&mut saved.borrow_mut());
-                select_language(&language(&s));
-            }
-        }
-    });
-    // Word wrap, text size and the sidebar are saved as soon as they change, too.
-    // The sidebar width changes on every pixel of a drag, so the write waits until it has been still for a moment.
-    let save_timer = Rc::new(slint::Timer::default());
-    ui.on_editor_settings_changed({
-        let (weak, settings, saved, app) = (weak.clone(), settings.clone(), saved.clone(), app.clone());
-        move || {
-            let (ui, mut s) = (weak.unwrap(), settings.borrow_mut());
-            if s.menu_bar != ui.get_menu_bar() {
-                s.menu_bar = ui.get_menu_bar();
-                s.save_changes(&mut saved.borrow_mut());
-            }
-            if s.markdown_lint != ui.get_markdown_lint() {
-                s.markdown_lint = ui.get_markdown_lint();
-                s.save_changes(&mut saved.borrow_mut());
-                refresh_editor(&mut app.borrow_mut(), &ui);
-            }
-            if s.start_empty != ui.get_start_empty() {
-                s.start_empty = ui.get_start_empty();
-                s.save_changes(&mut saved.borrow_mut());
-            }
-            if s.auto_reload != ui.get_auto_reload() {
-                s.auto_reload = ui.get_auto_reload();
-                s.save_changes(&mut saved.borrow_mut());
-                if s.auto_reload {
-                    let app = app.borrow();
-                    for &id in app.disk_issues.keys() {
-                        probe_disk(&app, &ui, id, false);
-                    }
-                }
-            }
-            if s.ligatures != ui.get_ligatures() {
-                s.ligatures = ui.get_ligatures();
-                s.save_changes(&mut saved.borrow_mut());
-                refresh_editor(&mut app.borrow_mut(), &ui);
-            }
-            // Before the list is built (it waits for Preferences to open) the index means nothing.
-            let names = ui.get_font_names();
-            if names.row_count() > 0 {
-                let index = ui.get_font_index().max(0) as usize;
-                let pick = if index == 0 {
-                    String::new()
-                } else {
-                    names.row_data(index).unwrap_or_default().to_string()
-                };
-                if s.font_family != pick {
-                    s.font_family = pick;
-                    s.save_changes(&mut saved.borrow_mut());
-                    ui.set_font_family(
-                        if s.font_family.is_empty() {
-                            monospace_family()
-                        } else {
-                            s.font_family.clone()
-                        }
-                        .into(),
-                    );
-                }
-            }
-            if s.indent_tabs != (ui.get_indent_index() == 1) {
-                s.indent_tabs = ui.get_indent_index() == 1;
-                s.save_changes(&mut saved.borrow_mut());
-            }
-            let max_file_mb = ui.get_max_file_mb().max(1) as u32;
-            if s.max_file_mb != max_file_mb {
-                s.max_file_mb = max_file_mb;
-                s.save_changes(&mut saved.borrow_mut());
-                app.borrow_mut().tabs.max_bytes = u64::from(max_file_mb) << 20;
-            }
-            if s.restore_tabs != ui.get_restore_tabs() {
-                s.restore_tabs = ui.get_restore_tabs();
-                s.save_changes(&mut saved.borrow_mut());
-                let mut a = app.borrow_mut();
-                a.restore = s.restore_tabs && !fixture_run;
-                // Turned on: what is open now is what to remember, not what was there when it was turned off.
-                a.session = Session::default();
-                keep_session(&mut a);
-            }
-            let now = (
-                ui.get_wrap(),
-                ui.get_line_numbers(),
-                ui.get_text_size() as u32,
-                ui.get_sidebar_visible(),
-                ui.get_sidebar_width().max(0) as u32,
-                ui.get_tab_size().max(1) as u32,
-            );
-            // Also fires once at start-up (and with fixtures): saving then would rewrite the file for nothing.
-            let stored = (
-                s.wrap,
-                s.line_numbers,
-                s.font_size,
-                s.sidebar,
-                s.sidebar_width,
-                s.tab_width,
-            );
-            if stored != now {
-                (
-                    s.wrap,
-                    s.line_numbers,
-                    s.font_size,
-                    s.sidebar,
-                    s.sidebar_width,
-                    s.tab_width,
-                ) = now;
-                let (settings, saved) = (settings.clone(), saved.clone());
-                save_timer.start(slint::TimerMode::SingleShot, Duration::from_millis(400), move || {
-                    settings.borrow().save_changes(&mut saved.borrow_mut());
-                });
-            }
-        }
-    });
+    let (settings, saved) = prefs::wire(&ui, &app, settings, fixture_run);
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.on_open_website(|| spawn_reaped(std::process::Command::new("xdg-open").arg(env!("CARGO_PKG_REPOSITORY"))));
     // Typing benchmark: FASTEDIT_BENCH=<keys> types that many characters in the middle of the open text and reports the
@@ -2951,69 +3353,8 @@ fn main() {
             let _ = slint::quit_event_loop();
         });
     }
-    // Opens a dialog directly, for the same script.
     #[cfg(debug_assertions)]
-    match std::env::var("FASTEDIT_PAGE").as_deref() {
-        Ok("settings") => ui.set_settings_open(true),
-        Ok("about") => ui.set_about_open(true),
-        Ok("bigfile") => {
-            let error = OpenError::TooBig;
-            report_open_error(&mut app.borrow_mut(), &ui, Path::new("/demo/garden/server.log"), error);
-        }
-        Ok("recording") => toggle_recording(&mut app.borrow_mut(), &ui),
-        Ok("repeat") => ui.set_repeat_open(true),
-        Ok("notice") => {
-            if let Some(doc) = app.borrow_mut().tabs.active() {
-                let text = ui
-                    .global::<Tr>()
-                    .invoke_opened_legacy(doc.title().into(), "Windows-1252".into());
-                offer_utf8(&ui, doc.id, text);
-            }
-        }
-        Ok(page @ ("find" | "replace")) => {
-            ui.set_find_replacing(page == "replace");
-            ui.set_find_open(true);
-            let mut a = app.borrow_mut();
-            a.find = std::env::var("FASTEDIT_QUERY").unwrap_or_else(|_| "the".into());
-            find_step(&mut a, &ui, true, true);
-        }
-        Ok("quick") => {
-            let mut a = app.borrow_mut();
-            quick_open(&mut a, &ui);
-            if let Ok(q) = std::env::var("FASTEDIT_QUERY") {
-                quick_search(&mut a, &ui, &q);
-            }
-        }
-        Ok("types") => types_open(&mut app.borrow_mut(), &ui),
-        Ok("problems") => problems_open(&mut app.borrow_mut(), &ui),
-        Ok("grep") => {
-            let mut a = app.borrow_mut();
-            grep_open(&mut a, &ui);
-            let query = std::env::var("FASTEDIT_QUERY").unwrap_or_else(|_| "the".into());
-            grep_start(&mut a, &ui, &query);
-        }
-        Ok("complete") => {
-            let mut a = app.borrow_mut();
-            if let Some(doc) = a.tabs.active() {
-                doc.editor.buf.set_cursor(0, false);
-                doc.editor.insert("![soil](\n");
-                doc.editor.buf.set_cursor("![soil](".len(), false);
-                edited(&mut a, &ui);
-            }
-        }
-        Ok("view") => {
-            let mut a = app.borrow_mut();
-            toggle_view(&mut a, &ui);
-        }
-        Ok("confirm") => {
-            let mut a = app.borrow_mut();
-            let i = a.tabs.dirty().first().copied().unwrap_or(0);
-            request_close(&mut a, &ui, i);
-        }
-        Ok("rename") => ask_rename(&mut app.borrow_mut(), &ui, "docs/soil.md"),
-        Ok("trash") => ask_delete(&mut app.borrow_mut(), &ui, "docs/soil.md"),
-        _ => {}
-    }
+    fixtures::open_page(&ui, &app);
     {
         let s = settings.borrow();
         instance::place(ui.window(), (s.width, s.height), s.x.zip(s.y), s.maximized);
@@ -3097,6 +3438,17 @@ mod tests {
     }
 
     #[test]
+    fn an_export_leaves_the_folder_as_it_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("fastedit-export-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_page(&dir.join("a.html"), "x").unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn the_view_code_colors_are_the_editors() {
         let slint = include_str!("../ui/editor.slint");
         for (role, (light, dark)) in SYNTAX.iter().enumerate().filter(|(_, c)| !c.0.is_empty()) {
@@ -3167,6 +3519,27 @@ mod tests {
         assert_eq!(std::fs::read_to_string(d.join("docs/b.md")).unwrap(), "b");
         assert_eq!(rename_on_disk(&d, "docs/a.md", "c.md").unwrap(), "docs/c.md");
         assert!(d.join("docs/c.md").is_file());
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn something_new_never_overwrites_or_leaves_the_folder() {
+        let d = std::env::temp_dir().join(format!("fastedit-new-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("docs")).unwrap();
+        std::fs::write(d.join("docs/a.md"), "a").unwrap();
+        assert_eq!(new_path(&d, "docs", "b.md"), "docs/b.md");
+        assert_eq!(new_path(&d, "docs/a.md", "b.md"), "docs/b.md");
+        assert_eq!(new_path(&d, "", "b.md"), "b.md");
+        for bad in ["", ".", "..", "../c.md"] {
+            assert!(check_name(bad).is_err(), "{bad}");
+        }
+        assert!(create_on_disk(&d, "docs/a.md", false).is_err());
+        assert!(create_on_disk(&d, "docs", true).is_err());
+        assert_eq!(std::fs::read_to_string(d.join("docs/a.md")).unwrap(), "a");
+        create_on_disk(&d, "docs/b.md", false).unwrap();
+        create_on_disk(&d, "docs/sub", true).unwrap();
+        assert!(d.join("docs/b.md").is_file() && d.join("docs/sub").is_dir());
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -3272,12 +3645,29 @@ mod tests {
     #[test]
     fn long_names_are_cut_in_the_middle_and_short_ones_are_left_alone() {
         assert_eq!(shorten("notes.md"), "notes.md");
-        assert_eq!(shorten("exactly-15-char"), "exactly-15-char");
+        let whole = "x".repeat(TAB_CHARS);
+        assert_eq!(shorten(&whole), whole);
         let s = shorten("a-very-long-file-name-that-keeps-going.markdown");
-        assert_eq!(s, "a-ver….markdown");
-        assert_eq!(s.chars().count(), TAB_CHARS);
+        assert_eq!(s, "a-very-long-file-name-...oing.markdown");
+        assert_eq!(s.chars().count(), TAB_CHARS + 3);
         // Counted in characters, not bytes: accents never split.
-        assert_eq!(shorten("ação-ação-ação-ação-ação.md").chars().count(), TAB_CHARS);
+        assert_eq!(shorten(&"ação-".repeat(10)).chars().count(), TAB_CHARS + 3);
+    }
+
+    #[test]
+    fn the_home_folder_is_written_as_a_tilde() {
+        let home = Some(Path::new("/home/ana"));
+        assert_eq!(tilde(Path::new("/home/ana/notes/a.md"), home), "~/notes/a.md");
+        assert_eq!(tilde(Path::new("/home/ana"), home), "~");
+        assert_eq!(tilde(Path::new("/home/anabel/a.md"), home), "/home/anabel/a.md");
+        assert_eq!(tilde(Path::new("/etc/hosts"), None), "/etc/hosts");
+    }
+
+    #[test]
+    fn the_exported_page_is_narrow_only_when_asked() {
+        assert!(!export_css(None).contains("body{max-width"));
+        assert!(export_css(Some(80)).contains("body{max-width:40em;margin:0 auto}"));
+        assert!(export_css(Some(95)).contains("body{max-width:47.5em;margin:0 auto}"));
     }
 
     #[test]

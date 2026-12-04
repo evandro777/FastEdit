@@ -31,6 +31,8 @@ const FRONT: u8 = 4;
 const TABLE: u8 = 8;
 const LIST: u8 = 16;
 const QUOTE: u8 = 32;
+/// The parser reads a forced line break at its end.
+const BREAK: u8 = 64;
 /// Lines whose text the line rules must not touch.
 const VERBATIM: u8 = CODE | HTML | FRONT;
 
@@ -314,6 +316,10 @@ fn scan(d: &mut Doc) -> Found {
                 d.shut(range.end - 2..range.end);
                 found.emphasis.push((range, 2));
             }
+            Event::HardBreak => {
+                let n = d.line_of(range.start);
+                d.flags[n] |= BREAK;
+            }
             Event::Code(_) => {
                 d.shut(range.clone());
                 code_span(d, range);
@@ -483,7 +489,10 @@ fn heading_rules(d: &mut Doc, found: &Found) {
             // Only said: "Yahoo!" and "e.g." keep theirs.
             d.warn(start + at + bare.len()..start + at + name.len(), 26);
         }
-        d.surround(h.line, h.end_line, 22);
+        // In a list, a blank line would make it loose (as for MD031).
+        if d.flags[h.line] & LIST == 0 {
+            d.surround(h.line, h.end_line, 22);
+        }
     }
     if let Some((at, false)) = found.first
         && !found.front_title
@@ -708,7 +717,9 @@ fn block_rules(d: &mut Doc, found: &Found) {
                 d.warn(whole, 56);
             }
         }
-        d.surround(first, last, 58);
+        if d.flags[first] & LIST == 0 {
+            d.surround(first, last, 58);
+        }
     }
 }
 
@@ -739,11 +750,15 @@ fn line_rules(d: &mut Doc) {
         let end = from + line.len();
         let kept = line.trim_end_matches([' ', '\t']);
         let tail = &line[kept.len()..];
-        // Two or more spaces before more text are a line break: it stays, written as two.
-        let breaks = tail.len() >= 2 && tail.bytes().all(|b| b == b' ') && !kept.is_empty() && !d.blank(n + 1);
+        // Blanks the parser reads as a line break (tabs among them too) stay, written as two spaces.
+        let breaks = flags & BREAK != 0;
         // Inside a code span that goes on to the next line the spaces are code.
         let in_code = end < d.text.len() && d.shut[end];
-        if !tail.is_empty() && !(breaks && tail == "  ") && !in_code {
+        // Without its blanks an odd `\` would end the line and become a break: only said.
+        let bare_slash = !breaks && (kept.len() - kept.trim_end_matches('\\').len()) % 2 == 1;
+        if !tail.is_empty() && bare_slash {
+            d.warn(from + kept.len()..end, 9);
+        } else if !tail.is_empty() && !(breaks && tail == "  ") && !in_code {
             d.fix(from + kept.len()..end, 9, if breaks { "  " } else { "" });
         }
         if flags & TABLE == 0 && line.starts_with('#') {
@@ -866,7 +881,8 @@ fn bare_urls(d: &mut Doc, from: usize, line: &str) {
             .unwrap_or(rest.len());
         let mut url = &rest[..len];
         loop {
-            let cut = url.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*', '_', '~']);
+            // A trailing `\` is a line break or an escape of what follows, not part of the address.
+            let cut = url.trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', '*', '_', '~', '\\']);
             // A `)` with no `(` inside the address closes the sentence's.
             let cut = if cut.ends_with(')') && cut.matches(')').count() > cut.matches('(').count() {
                 &cut[..cut.len() - 1]
@@ -1051,6 +1067,34 @@ pub fn fix_at(text: &str, indent: usize, mut caret: usize) -> (String, usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blanks_after_a_lone_backslash_stay_or_it_would_become_a_break() {
+        assert_eq!(fix("a\\ \nb\n", 4), "a\\ \nb\n");
+        assert_eq!(fix("a\\\\ \nb\n", 4), "a\\\\\nb\n");
+    }
+
+    #[test]
+    fn no_blank_lines_are_added_inside_a_list() {
+        for text in [
+            "1. Install\n   | a | b |\n   |---|---|\n   | 1 | 2 |\n2. Run\n",
+            "- Item\n  ## Sub\n- Next\n",
+        ] {
+            assert_eq!(fix(text, 4), text);
+        }
+    }
+
+    #[test]
+    fn wrapping_a_bare_address_leaves_the_backslash_break_after_it() {
+        assert_eq!(fix("see http://x.y\\\nb\n", 4), "see <http://x.y>\\\nb\n");
+    }
+
+    #[test]
+    fn a_line_break_with_a_tab_among_its_blanks_is_kept() {
+        for text in ["a\t  \nb\n", "a \t\nb\n", "a\t\t\nb\n", "a  \t\nb\n"] {
+            assert_eq!(fix(text, 4), "a  \nb\n", "{text:?}");
+        }
+    }
 
     fn rules(text: &str) -> Vec<u16> {
         check(text, 4).iter().map(|p| p.rule).collect()

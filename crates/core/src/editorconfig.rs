@@ -1,7 +1,18 @@
 //! `.editorconfig` (editorconfig.org): what the files of a folder say about indent, line endings and saving.
 //! The files come with any folder someone opens, so nothing in them may crash or freeze the editor.
 
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Preferences: off, every file reads as one with no rules. Global, so no caller of `style_for` can forget to ask.
+pub fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
 
 const NAME: &str = ".editorconfig";
 const MAX_FILE: u64 = 64 * 1024;
@@ -10,7 +21,7 @@ const MAX_PATTERN: usize = 1024;
 const MAX_ALTERNATIVES: usize = 256;
 
 /// `None` or `false` means the files say nothing, so the editor keeps its own way.
-#[derive(Default, Debug, PartialEq)]
+#[derive(Default, Debug, PartialEq, Clone)]
 pub struct Style {
     /// None also for `indent_size = tab`, which follows the tab width.
     pub indent_size: Option<usize>,
@@ -24,6 +35,9 @@ pub struct Style {
 /// The rules for the file `path`: every `.editorconfig` from its folder up to the first that says `root = true`.
 /// Nearer files and later sections win.
 pub fn style_for(path: &Path) -> Style {
+    if !ENABLED.load(Ordering::Relaxed) {
+        return Style::default();
+    }
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
     let mut found = Vec::new();
     for dir in path.ancestors().skip(1) {

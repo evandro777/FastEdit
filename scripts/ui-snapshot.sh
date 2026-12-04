@@ -6,10 +6,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Add one entry per sidebar page, with the number the app's `page` property uses.
-declare -A PAGES=([main]=main [view]=view [quick]=quick [find]=find [replace]=replace [types]=types [confirm]=confirm [settings]=settings [about]=about [notice]=notice [grep]=grep [complete]=complete [recording]=recording [repeat]=repeat [problems]=problems [bigfile]=bigfile [rename]=rename [trash]=trash)
+declare -A PAGES=([main]=main [welcome]=welcome [view]=view [quick]=quick [find]=find [replace]=replace [find-none]=find-none [types]=types [confirm]=confirm [settings]=settings [settings-editor]=settings-editor [settings-files]=settings-files [settings-whitespace]=settings-whitespace [about]=about [notice]=notice [grep]=grep [complete]=complete [recording]=recording [repeat]=repeat [problems]=problems [bigfile]=bigfile [rename]=rename [newfile]=newfile [trash]=trash [goto]=goto [stats]=stats [tree]=tree [whitespace]=whitespace [manual]=manual [mixed-eol]=mixed-eol [too-many-files]=too-many-files)
 MODES=${MODES:-"empty single many"}
 # Own settings dir: the real theme, language and window size must not change what the PNGs show (set it to override).
-export XDG_DATA_HOME=${XDG_DATA_HOME:-$(mktemp -d)}
+DATA=${XDG_DATA_HOME:-}  # empty: a fresh one per launch, so what one page saves never shows on the next
 OUT=target/ui-snapshots
 mkdir -p "$OUT"
 
@@ -31,17 +31,23 @@ DISPLAY_NUM=:$(head -n1 "$DISPLAY_FILE")
 for name in "${names[@]}"; do
   page=${PAGES[$name]:-$name}
   for mode in $MODES; do
-    DISPLAY=$DISPLAY_NUM FASTEDIT_FIXTURES=$mode FASTEDIT_PAGE=$page target/debug/fastedit >/dev/null 2>&1 &
+    XDG_DATA_HOME=${DATA:-$(mktemp -d)} DISPLAY=$DISPLAY_NUM FASTEDIT_FIXTURES=$mode FASTEDIT_PAGE=$page target/debug/fastedit >/dev/null 2>&1 &
     APP=$!
     for _ in $(seq 50); do
       DISPLAY=$DISPLAY_NUM xdotool search --name FastEdit >/dev/null 2>&1 && break
       sleep 0.2
     done
     # The window exists before it is painted: wait until the top-left corner is no longer the black root window.
-    for _ in $(seq 100); do
-      DISPLAY=$DISPLAY_NUM import -window root -crop 1x1+5+5 txt:- 2>/dev/null | grep -q '#000000' || break
+    painted=
+    for _ in $(seq 300); do
+      if ! DISPLAY=$DISPLAY_NUM import -window root -crop 1x1+5+5 txt:- 2>/dev/null | grep -q '#000000'; then
+        painted=1
+        break
+      fi
       sleep 0.1
     done
+    # A black PNG must not pass for a checked page.
+    [ -n "$painted" ] || { echo "$name-$mode: the window never painted" >&2; exit 1; }
     sleep 0.5
     DISPLAY=$DISPLAY_NUM import -window root "$OUT/$name-$mode.png"
     kill "$APP" 2>/dev/null || true

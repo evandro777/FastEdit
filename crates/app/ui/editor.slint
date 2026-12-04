@@ -5,6 +5,7 @@
 // Needs a monospace font: a column is `char-width` wide everywhere, which is how a click becomes a row and a column.
 import { Palette } from "std-widgets.slint";
 import { Family } from "family.slint";
+import { FileIcon } from "fileicon.slint";
 
 // One run of one visual row: `row` counts from the top of the file, `col` from the left edge of the text.
 export struct Span { row: int, col: int, text: string, role: int, emoji: bool }
@@ -18,9 +19,17 @@ export struct GutterRow { row: int, line: int }
 export global Syntax {
     // The fill behind selected and found text. A faint blue, not the accent: a green accent over green code reads as
     // "success". Faint enough that links and dimmed markup stay readable on it.
-    out property <color> selection: Family.dark ? #7aa6f038 : #2f6fdb24;
+    out property <color> selection: Family.dark ? #7aa6f038 : #2f6fdb2c;
+    // The match the find bar is on: the same blue, stronger, so it stands out from the other matches.
+    out property <color> found: Family.dark ? #7aa6f060 : #2f6fdb4a;
+    // Around the other matches: an outline shows them without taking contrast from their text, as a stronger fill would.
+    out property <color> match-edge: Family.dark ? #7aa6f099 : #2f6fdb80;
+    // The frame of the current match: the same blue at full strength, not the accent.
+    out property <color> found-edge: Family.dark ? #7aa6f0 : #2f6fdb;
+    // The whitespace marks: decoration behind the text, so faint on purpose.
+    out property <color> whitespace: Family.dark ? #ffffff45 : #00000045;
     public pure function color(role: int) -> color {
-        if role == 1 { return Family.dark ? #8b949e : #656d76; }
+        if role == 1 { return Family.dark ? #a1a9b3 : #57606a; }
         if role == 2 { return Family.dark ? #79c0ff : #0550ae; }
         if role == 3 { return Family.dark ? #a5d6ff : #0a3069; }
         if role == 4 { return Family.dark ? #a5d6ff : #0a3069; }
@@ -41,17 +50,38 @@ export component Editor inherits Rectangle {
     min-width: 0px;
     min-height: 0px;
     in property <[Span]> spans;
+    // The whitespace marks, placed like spans; `role` is not used.
+    in property <[Span]> marks;
+    // The tabs among them, `len` columns wide: an arrow from the tab to its stop.
+    in property <[SelRect]> tab-marks;
     in property <[SelRect]> selection;
     // The carets besides the main one; `len` is not used.
     in property <[SelRect]> carets;
     // The find bar is open.
     in property <bool> finding;
+    // How far down something floating over the text (the find box) reaches. That much room is added above the first
+    // line and the view is scrolled by it, so the text stays put and every row can still be brought out from under it.
+    // At the very top the text moves down instead, or line 1 would be hidden under the box.
+    in property <length> cover;
+    private property <length> origin: root.pad + root.cover;
+    private property <length> applied-cover;
+    // `reveal` calls it too: a `changed` handler runs later, and would move the text after the caret was placed.
+    function settle() {
+        if root.cover == root.applied-cover { return; }
+        let d = root.cover - root.applied-cover;
+        root.applied-cover = root.cover;
+        if flick.content-y >= 0px { return; }
+        flick.content-y = clamp(flick.content-y - d, min(0px, flick.height - flick.content-height), 0px);
+    }
+    changed cover => { root.settle(); }
     // Rust's count of visual rows and the longest row (in columns, used when the text does not wrap).
     in property <int> total-rows: 1;
     in property <int> max-cols: 0;
     in property <int> caret-row: 0;
     in property <int> caret-col: 0;
     in property <bool> wrap: true;
+    // With word wrap, the most columns of a row, and the text is centered; 0 for the whole width.
+    in property <int> max-chars: 0;
     // Line numbers in a strip left of the text. The strip is outside the scrolling area, so the text's columns, the
     // clicks and the caret do not know about it: the area is just narrower.
     in property <bool> line-numbers: false;
@@ -69,13 +99,14 @@ export component Editor inherits Rectangle {
     out property <length> char-width: probe.preferred-width / 100;
     // The row pitch: a quarter more than the font's own line, for air between lines, in whole pixels so row 7000 does not
     // drift. Slint reports a height rounded up to whole pixels, so one line is measured at 1000x the font size.
-    out property <length> line-height: Math.round(tall-probe.preferred-height / 1000 * 1.25 / 1px) * 1px;
+    out property <length> line-height: Math.round(tall-probe.preferred-height / 1000 * 1.4 / 1px) * 1px;
     // Until the font is measured a column has no width: wrap at 80 rather than dividing by zero.
     out property <int> cols: !root.wrap ? 1000000 : root.char-width <= 0px ? 80
-        : max(1, Math.floor((flick.width - 2 * root.pad) / root.char-width));
+        : max(1, min(root.max-chars > 0 ? root.max-chars : 1000000, Math.floor((flick.width - 2 * root.pad) / root.char-width)));
     // Where column 0 is, in the scrolled content.
-    private property <length> left: root.pad;
-    out property <int> first-row: max(0, Math.floor(-flick.content-y / root.line-height));
+    private property <length> left: root.wrap && root.max-chars > 0
+        ? max(root.pad, Math.round((root.width - root.gutter - root.max-chars * root.char-width) / 2 / 1px) * 1px) : root.pad;
+    out property <int> first-row: max(0, Math.floor((-flick.content-y - root.cover) / root.line-height));
     out property <int> visible-rows: Math.ceil(flick.height / root.line-height) + 1;
     out property <bool> has-focus: sink.has-focus;
     // The scroll position, kept per tab by Rust (a tab comes back as it was left).
@@ -102,6 +133,10 @@ export component Editor inherits Rectangle {
     callback typed(string);
     // kind 0 press, 1 move with the button down, 2 release, 3 move with no button; then row, column, Shift, Ctrl.
     callback mouse(int, int, int, bool, bool);
+    // Ctrl+wheel: "+" or "-", as the keys.
+    callback zoom(string);
+    // A touchpad sends many small deltas: one step per notch's worth.
+    private property <length> zoom-wheel;
     // The link under the pointer, and whether Ctrl was down at its last move.
     in property <[SelRect]> hovered;
     private property <bool> ctrl-held;
@@ -123,6 +158,8 @@ export component Editor inherits Rectangle {
     callback layout-changed();
     // The link targets offered at the caret; empty means no list.
     in property <[string]> completions;
+    // One per completion: 0 a heading, 1 a folder, 2 and up a file (2 + its `FileIcon` kind).
+    in property <[int]> completion-kinds;
     in-out property <int> completion-index;
     callback complete-pick(int);
     callback complete-dismiss();
@@ -131,8 +168,8 @@ export component Editor inherits Rectangle {
     private property <length> popup-w: min(40 * root.char-width, flick.width);
     private property <length> popup-h: min(8, root.completions.length) * root.line-height + 2px;
     // Below the caret's row; above it when there is no room below.
-    private property <bool> popup-above: root.pad + root.caret-y + root.line-height + root.popup-h > flick.height - flick.content-y
-        && root.pad + root.caret-y - root.popup-h >= -flick.content-y;
+    private property <bool> popup-above: root.origin + root.caret-y + root.line-height + root.popup-h > flick.height - flick.content-y
+        && root.origin + root.caret-y - root.popup-h >= -flick.content-y;
     // The right-click menu's text actions: "sort", "compact", "align", "convert".
     callback action(string);
     in property <bool> markdown;
@@ -154,10 +191,11 @@ export component Editor inherits Rectangle {
     }
     // Scrolls so the caret is in view. Called after what the person does, not after every layout: it would fight the wheel.
     public function reveal() {
+        root.settle();
         if root.caret-y < -flick.content-y {
             flick.content-y = -root.caret-y;
-        } else if root.caret-y + root.line-height + 2 * root.pad > -flick.content-y + flick.height {
-            flick.content-y = flick.height - root.caret-y - root.line-height - 2 * root.pad;
+        } else if root.cover + root.caret-y + root.line-height + 2 * root.pad > -flick.content-y + flick.height {
+            flick.content-y = flick.height - root.cover - root.caret-y - root.line-height - 2 * root.pad;
         }
         if !root.wrap {
             if root.caret-x < -flick.content-x {
@@ -190,7 +228,7 @@ export component Editor inherits Rectangle {
     changed caret-row => { root.blink = true; }
     changed caret-col => { root.blink = true; }
 
-    pure function row-at(y: length) -> int { return max(0, Math.floor((y - root.pad) / root.line-height)); }
+    pure function row-at(y: length) -> int { return max(0, Math.floor((y - root.origin) / root.line-height)); }
     pure function col-at(x: length) -> int { return max(0, Math.round((x - root.left) / root.char-width)); }
     // The right-click menu goes through `key`, so it takes the same clipboard path as the shortcuts.
     public function shortcut(letter: string, shift: bool) {
@@ -256,14 +294,16 @@ export component Editor inherits Rectangle {
         height: root.height;
         // The wheel scrolls; a drag selects text, so it must not move the view.
         interactive: false;
-        content-height: max(self.height, 2 * root.pad + root.total-rows * root.line-height);
+        // `cover` on top of it all, so even a short text can scroll that far.
+        content-height: max(self.height, 2 * root.pad + root.total-rows * root.line-height) + root.cover;
         content-width: root.wrap ? self.width : max(self.width, 2 * root.pad + (root.max-cols + 1) * root.char-width);
 
         // The row the caret is on, to find it again at a glance. Not while text is selected: two highlights would fight.
         if sink.has-focus && root.selection.length == 0: Rectangle {
-            x: 0px;
-            y: root.pad + root.caret-y;
-            width: flick.content-width;
+            // From under the line number, also when the text is centered.
+            x: max(0px, root.left - root.pad - root.gutter);
+            y: root.origin +root.caret-y;
+            width: flick.content-width - self.x;
             height: root.line-height;
             background: Palette.foreground.with-alpha(0.05);
         }
@@ -271,24 +311,58 @@ export component Editor inherits Rectangle {
         for m in root.matches: Rectangle {
             visible: root.finding;
             x: root.left + m.col * root.char-width;
-            y: root.pad + m.row * root.line-height;
+            y: root.origin +m.row * root.line-height;
             width: m.len * root.char-width;
             height: root.line-height;
             background: Syntax.selection;
+            border-width: 1px;
+            border-color: Syntax.match-edge;
         }
         for s in root.selection: Rectangle {
             x: root.left + s.col * root.char-width;
-            y: root.pad + s.row * root.line-height;
+            y: root.origin +s.row * root.line-height;
             width: s.len * root.char-width;
             height: root.line-height;
-            background: Syntax.selection;
-            // While finding, the match is framed: the faint fill alone is easy to miss.
-            border-width: root.finding ? 1px : 0px;
-            border-color: Palette.accent-background;
+            background: root.finding ? Syntax.found : Syntax.selection;
+            // While finding, the match is framed: the fill alone is easy to miss.
+            border-width: root.finding ? 2px : 0px;
+            border-color: Syntax.found-edge;
+        }
+        for m in root.marks: Text {
+            x: root.left + m.col * root.char-width;
+            y: root.origin +m.row * root.line-height;
+            height: root.line-height;
+            vertical-alignment: center;
+            text: m.text;
+            color: Syntax.whitespace;
+            font-family: root.font-family;
+            font-size: root.font-size;
+            wrap: no-wrap;
+        }
+        for t in root.tab-marks: Rectangle {
+            x: root.left + t.col * root.char-width + 1px;
+            y: root.origin +t.row * root.line-height + (root.line-height - self.height) / 2;
+            width: max(6px, t.len * root.char-width - 3px);
+            height: 7px;
+            Rectangle {
+                y: 3px;
+                height: 1px;
+                background: Syntax.whitespace;
+            }
+            Path {
+                x: parent.width - self.width;
+                width: 4px;
+                height: parent.height;
+                viewbox-width: 4;
+                viewbox-height: 7;
+                commands: "M 0 0 L 4 3.5 L 0 7";
+                stroke: Syntax.whitespace;
+                stroke-width: 1px;
+            }
         }
         for s in root.spans: Text {
             x: root.left + s.col * root.char-width;
-            y: root.pad + s.row * root.line-height;
+            y: root.origin +s.row * root.line-height;
             height: root.line-height;
             vertical-alignment: center;
             text: s.text;
@@ -302,14 +376,14 @@ export component Editor inherits Rectangle {
         // Under the broken links, which say more. At least a column wide: a blank line can be the problem.
         for l in root.lints: Rectangle {
             x: root.left + l.col * root.char-width;
-            y: root.pad + (l.row + 1) * root.line-height - 2px;
+            y: root.origin +(l.row + 1) * root.line-height - 2px;
             width: max(1, l.len) * root.char-width;
             height: 2px;
             background: Family.warning.with-alpha(0.7);
         }
         for b in root.broken: Rectangle {
             x: root.left + b.col * root.char-width;
-            y: root.pad + (b.row + 1) * root.line-height - 2px;
+            y: root.origin +(b.row + 1) * root.line-height - 2px;
             width: b.len * root.char-width;
             height: 1px;
             background: Family.danger;
@@ -317,7 +391,7 @@ export component Editor inherits Rectangle {
         for h in root.hovered: Rectangle {
             visible: pointer.has-hover;
             x: root.left + h.col * root.char-width;
-            y: root.pad + (h.row + 1) * root.line-height - 2px;
+            y: root.origin +(h.row + 1) * root.line-height - 2px;
             width: h.len * root.char-width;
             height: 1px;
             background: Syntax.color(3);
@@ -325,7 +399,7 @@ export component Editor inherits Rectangle {
         Rectangle {
             visible: sink.has-focus && root.blink;
             x: root.left + root.caret-x;
-            y: root.pad + root.caret-y;
+            y: root.origin +root.caret-y;
             width: 2px;
             height: root.line-height;
             background: Palette.foreground;
@@ -333,7 +407,7 @@ export component Editor inherits Rectangle {
         for c in root.carets: Rectangle {
             visible: sink.has-focus && root.blink;
             x: root.left + c.col * root.char-width;
-            y: root.pad + c.row * root.line-height;
+            y: root.origin +c.row * root.line-height;
             width: 2px;
             height: root.line-height;
             background: Palette.foreground;
@@ -342,6 +416,15 @@ export component Editor inherits Rectangle {
             width: flick.content-width;
             height: flick.content-height;
             mouse-cursor: root.ctrl-held && root.hovered.length > 0 ? MouseCursor.pointer : MouseCursor.text;
+            scroll-event(e) => {
+                if !e.modifiers.control || e.delta-y == 0 { return reject; }
+                root.zoom-wheel += e.delta-y;
+                if abs(root.zoom-wheel / 1px) >= 40 {
+                    root.zoom(root.zoom-wheel > 0px ? "+" : "-");
+                    root.zoom-wheel = 0px;
+                }
+                accept
+            }
             pointer-event(e) => {
                 if e.kind == PointerEventKind.move && !self.pressed {
                     root.ctrl-held = e.modifiers.control;
@@ -372,7 +455,7 @@ export component Editor inherits Rectangle {
         sink := TextInput {
             x: root.left + root.caret-x;
             // While a scroll from the Markdown view settles it stays in view: Flickable scrolls to a focused input.
-            y: root.pending >= 0 ? -flick.content-y + root.pad : root.pad + root.caret-y;
+            y: root.pending >= 0 ? -flick.content-y + root.origin : root.origin + root.caret-y;
             width: 1px;
             height: root.line-height;
             opacity: 0;
@@ -430,12 +513,13 @@ export component Editor inherits Rectangle {
         // Last, so it is over the text and takes its own clicks.
         if root.completions.length > 0: Rectangle {
             x: max(0px, min(root.left + root.caret-x, flick.width - flick.content-x - root.popup-w));
-            y: root.popup-above ? root.pad + root.caret-y - root.popup-h : root.pad + root.caret-y + root.line-height;
+            y: root.popup-above ? root.origin + root.caret-y - root.popup-h : root.origin + root.caret-y + root.line-height;
             width: root.popup-w;
             height: root.popup-h;
-            background: Palette.background;
+            // Set apart from the text it covers: the software renderer draws no shadow.
+            background: Palette.alternate-background;
             border-width: 1px;
-            border-color: Palette.border;
+            border-color: Palette.foreground.with-alpha(0.3);
             border-radius: Family.control-radius;
             clip: true;
             TouchArea { }
@@ -453,9 +537,29 @@ export component Editor inherits Rectangle {
                     height: parent.height;
                     background: Palette.accent-background;
                 }
-                Text {
+                // The file tree's marks: a chevron for a folder, the type's icon for a file, none for a heading.
+                property <int> kind: i < root.completion-kinds.length ? root.completion-kinds[i] : 0;
+                if self.kind == 1: Path {
                     x: root.char-width;
-                    width: parent.width - 2 * root.char-width;
+                    y: (parent.height - self.height) / 2;
+                    width: 14px;
+                    height: 14px;
+                    viewbox-width: 14;
+                    viewbox-height: 14;
+                    commands: "M 5 3 L 9 7 L 5 11";
+                    stroke: Palette.foreground.with-alpha(0.7);
+                    stroke-width: 1.5px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                }
+                if self.kind >= 2: FileIcon {
+                    x: root.char-width - 3px;
+                    y: (parent.height - self.height) / 2;
+                    kind: parent.kind - 2;
+                }
+                Text {
+                    x: root.char-width + (parent.kind == 0 ? 0px : 20px);
+                    width: parent.width - self.x - root.char-width;
                     height: parent.height;
                     vertical-alignment: center;
                     text: label;
@@ -472,7 +576,8 @@ export component Editor inherits Rectangle {
 
     // The numbers follow the vertical scroll only, so a long line scrolled sideways leaves them in place.
     if root.line-numbers: Rectangle {
-        x: 0px;
+        // Beside the text, also when it is centered.
+        x: root.left - root.pad;
         width: root.gutter;
         height: root.height;
         clip: true;
@@ -480,7 +585,7 @@ export component Editor inherits Rectangle {
             x: 0px;
             // One column of air between the number and the text.
             width: root.gutter - root.char-width;
-            y: root.pad + g.row * root.line-height + flick.content-y;
+            y: root.origin +g.row * root.line-height + flick.content-y;
             height: root.line-height;
             vertical-alignment: center;
             horizontal-alignment: right;

@@ -68,6 +68,15 @@ pub struct RowSpan {
     pub emoji: bool,
 }
 
+/// Which whitespace gets a mark (see `Editor::marks`).
+#[derive(Clone, Copy, Default)]
+pub struct Whitespace {
+    pub leading: bool,
+    pub inner: bool,
+    pub trailing: bool,
+    pub newlines: bool,
+}
+
 /// shortcut: the astral planes from U+1F000 (pictographs, symbols, emoji), the common BMP ones that show as emoji by
 /// default (✅ ❌ ✨ ⭐ ❓ ⚡...), and a variation selector or joiner that follows one; other BMP symbols (⚠ ✔) stay in
 /// the text font. Upgrade with the full Emoji_Presentation table if one is missed.
@@ -188,12 +197,14 @@ pub struct Editor {
     /// The file name the grammar comes from, kept so the highlighter can be made when the grammars finish loading.
     name: String,
     highlighter: Option<Highlighter>,
-    /// The buffer revision, width and tab width the wrap was made for.
-    synced: (u64, usize, usize),
+    /// The buffer revision, width, tab width and Markdown-ness the wrap was made for.
+    synced: (u64, usize, usize, bool),
     /// What `find` last looked for (lowercase unless `match_case`), to mark the other matches in view.
     needle: String,
     /// Whether `find` and the replaces tell "A" from "a".
     pub match_case: bool,
+    /// Find and replace skip a match with a letter, digit or `_` right before or after it.
+    pub whole_word: bool,
     /// A macro is playing: nothing is wrapped until it ends, as wrapping after every edit made a long play take time
     /// with the square of the file.
     playing: bool,
@@ -214,9 +225,10 @@ impl Editor {
             name: String::new(),
             highlighter: None,
             // No width is 0, so the first sync always runs.
-            synced: (0, 0, 0),
+            synced: (0, 0, 0, false),
             needle: String::new(),
             match_case: false,
+            whole_word: false,
         };
         e.sync();
         e
@@ -225,11 +237,19 @@ impl Editor {
     /// Colors the text as the file `name` says (its extension). Call it again when the grammars have loaded.
     pub fn set_name(&mut self, name: &str) {
         self.name = name.to_string();
-        let needs_tabs =
-            matches!(name, "Makefile" | "makefile" | "GNUmakefile") || name.ends_with(".mk") || name.ends_with(".go");
-        self.buf.tabs = needs_tabs.then_some(true);
-        self.set_indent(None, None);
+        self.reset_indent();
         self.highlighter = Highlighter::new(name);
+    }
+
+    /// Tab goes back to the file kind's own way, forgetting `.editorconfig` and what was picked by hand.
+    pub fn reset_indent(&mut self) {
+        self.buf.tabs = self.kind_needs_tabs().then_some(true);
+        self.set_indent(None, None);
+    }
+
+    pub fn kind_needs_tabs(&self) -> bool {
+        let name = self.name.as_str();
+        matches!(name, "Makefile" | "makefile" | "GNUmakefile") || name.ends_with(".mk") || name.ends_with(".go")
     }
 
     pub fn name(&self) -> &str {
@@ -318,7 +338,7 @@ impl Editor {
                     {
                         out.push(RowSpan {
                             row: row.row,
-                            col: from,
+                            col: row.indent + from,
                             text: std::mem::take(&mut shown),
                             role,
                             emoji,
@@ -337,7 +357,7 @@ impl Editor {
                 }
                 out.push(RowSpan {
                     row: row.row,
-                    col: from,
+                    col: row.indent + from,
                     text: shown,
                     role,
                     emoji,
@@ -359,6 +379,72 @@ impl Editor {
                     }
                     emit(at..row.bytes.end, Role::Plain);
                 }
+            }
+        }
+        out
+    }
+
+    /// The whitespace marks of the rows `from..to`, drawn over the same columns as `spans`: `·` for a space, `→` for
+    /// a tab, `¶` for a line break. A kind is judged on the whole line, not the wrapped row.
+    pub fn marks(&self, from: usize, to: usize, show: Whitespace) -> Vec<RowSpan> {
+        let mut out = Vec::new();
+        if !(show.leading || show.inner || show.trailing || show.newlines) {
+            return out;
+        }
+        let text = self.wrapped.text();
+        let blank = [' ', '\t'];
+        let mark = |row, col, text| RowSpan {
+            row,
+            col,
+            text,
+            role: Role::Plain,
+            emoji: false,
+        };
+        // The line last looked at, with where its leading blanks end and its trailing ones start.
+        let mut ends = (usize::MAX, 0, 0);
+        for row in self.wrapped.rows(from, to) {
+            let line = self.wrapped.line_range(row.line);
+            if ends.0 != row.line {
+                let s = &text[line.clone()];
+                ends = (
+                    row.line,
+                    line.end - s.trim_start_matches(blank).len(),
+                    line.start + s.trim_end_matches(blank).len(),
+                );
+            }
+            let mut col = 0;
+            let mut run = String::new();
+            let mut from_col = 0;
+            for (i, c) in text[row.bytes.clone()].char_indices() {
+                let at = row.bytes.start + i;
+                let (leading, trailing) = (at < ends.1, at >= ends.2);
+                let shown = blank.contains(&c)
+                    && ((leading && show.leading)
+                        || (trailing && show.trailing)
+                        || (!leading && !trailing && show.inner));
+                // A tab is a run of its own, `→` padded to its width: the window draws an arrow that long.
+                if (!shown || c == '\t') && !run.is_empty() {
+                    out.push(mark(row.row, row.indent + from_col, std::mem::take(&mut run)));
+                }
+                if shown {
+                    if run.is_empty() {
+                        from_col = col;
+                    }
+                    if c == '\t' {
+                        let w = width(c, col, self.wrapped.tab());
+                        out.push(mark(row.row, row.indent + col, format!("{:<w$}", '→')));
+                    } else {
+                        run.push('·');
+                    }
+                }
+                col += width(c, col, self.wrapped.tab());
+            }
+            if !run.is_empty() {
+                out.push(mark(row.row, row.indent + from_col, run));
+            }
+            // A soft wrap is not a line break, and the last line has none.
+            if show.newlines && row.last && line.end < text.len() {
+                out.push(mark(row.row, row.indent + col, "¶".into()));
             }
         }
         out
@@ -459,12 +545,13 @@ impl Editor {
 
     fn sync(&mut self) {
         // Moving the caret changes nothing here, and wrapping a big file again is slow.
-        let state = (self.buf.revision(), self.cols, self.buf.tab());
+        let state = (self.buf.revision(), self.cols, self.buf.tab(), self.is_markdown());
         if self.playing || state == self.synced {
             return;
         }
         self.synced = state;
         self.wrapped.set_tab(self.buf.tab());
+        self.wrapped.set_hanging(state.3);
         self.wrapped.update(self.buf.text(), self.cols);
         if let Some(h) = &mut self.highlighter {
             h.invalidate_from(self.wrapped.changed_from());
@@ -484,6 +571,23 @@ impl Editor {
     /// Line and column of the caret as the status bar shows them (from 1, the column in chars).
     pub fn line_col(&self) -> (usize, usize) {
         self.buf.line_col(self.buf.cursor())
+    }
+
+    /// Puts the one caret at the start of line `line` (from 1), or of the last line when there are fewer.
+    pub fn goto_line(&mut self, line: usize) {
+        self.single_caret();
+        let text = self.buf.text();
+        let at = text
+            .match_indices('\n')
+            .map(|(i, _)| i + 1)
+            .take(line.saturating_sub(1))
+            .last()
+            .unwrap_or(0);
+        self.buf.set_cursor(at, false);
+    }
+
+    pub fn line_count(&self) -> usize {
+        self.buf.text().matches('\n').count() + 1
     }
 
     /// Visual row and column of the caret.
@@ -985,7 +1089,8 @@ impl Editor {
         let lead = all.len() - all.trim_start_matches('*').len();
         let trail = all.len() - all.trim_end_matches('*').len();
         // Stars on one side of the caret only close or open something else: leave them alone.
-        if lead == all.len() && caret - lo != hi - caret && selection.is_none() {
+        // `selection` first: with one, the caret may be outside the run and the subtractions below zero.
+        if selection.is_none() && lead == all.len() && caret - lo != hi - caret {
             return Shortcut::Handled;
         }
         // Nothing but stars is an empty pair: half of it is on each side.
@@ -1016,26 +1121,28 @@ impl Editor {
     /// by "é".
     pub fn find(&mut self, needle: &str, forward: bool, stay: bool) -> (usize, usize) {
         self.single_caret();
-        let needle = self.fold(needle);
+        let needle = self.fold(needle, needle);
         self.needle.clone_from(&needle);
         if needle.is_empty() {
             return (0, 0);
         }
-        let text = self.fold(self.buf.text());
+        let text = self.fold(self.buf.text(), &needle);
         let sel = self.buf.selection().unwrap_or(self.buf.cursor()..self.buf.cursor());
         let at = if forward {
             let from = if stay { sel.start } else { sel.end };
-            text[from..]
-                .find(&needle)
-                .map(|i| i + from)
-                .or_else(|| text.find(&needle))
+            self.next_match(&text, &needle, from)
+                .or_else(|| self.next_match(&text, &needle, 0))
         } else {
-            text[..sel.start].rfind(&needle).or_else(|| text.rfind(&needle))
+            self.last_match(&text, &needle, sel.start)
+                .or_else(|| self.last_match(&text, &needle, text.len()))
         };
         let Some(at) = at else { return (0, 0) };
         self.buf.select(at..at + needle.len());
         let (mut index, mut total) = (0, 0);
-        for (start, _) in text.match_indices(&needle) {
+        for (start, _) in text
+            .match_indices(&needle)
+            .filter(|(i, m)| self.bounded(&text, *i, m.len()))
+        {
             total += 1;
             if start <= at {
                 index = total;
@@ -1045,19 +1152,67 @@ impl Editor {
         (index.max(total.min(1)), total)
     }
 
-    /// `s` as the search compares it. Byte offsets stay the same.
-    fn fold(&self, s: &str) -> String {
+    /// `s` as the search for `needle` compares it. Byte offsets stay the same: a letter whose lowercase has another size
+    /// stays.
+    fn fold(&self, s: &str, needle: &str) -> String {
         if self.match_case {
-            s.to_owned()
-        } else {
-            s.to_ascii_lowercase()
+            return s.to_owned();
+        }
+        // Much faster, and an ASCII needle only matches ASCII bytes, so it finds the same.
+        if needle.is_ascii() || s.is_ascii() {
+            return s.to_ascii_lowercase();
+        }
+        s.chars()
+            .map(|c| {
+                if c.is_ascii() {
+                    return c.to_ascii_lowercase();
+                }
+                let mut lower = c.to_lowercase();
+                match (lower.next(), lower.next()) {
+                    (Some(l), None) if l.len_utf8() == c.len_utf8() => l,
+                    _ => c,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the match at `at` counts: always, unless `whole_word` and it is part of a longer word.
+    fn bounded(&self, text: &str, at: usize, len: usize) -> bool {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        !self.whole_word || !(text[..at].ends_with(word) || text[at + len..].starts_with(word))
+    }
+
+    /// The first match at or after `from`.
+    fn next_match(&self, text: &str, needle: &str, mut from: usize) -> Option<usize> {
+        loop {
+            let at = from + text[from..].find(needle)?;
+            if self.bounded(text, at, needle.len()) {
+                return Some(at);
+            }
+            from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+
+    /// The last match that ends at or before `to`.
+    fn last_match(&self, text: &str, needle: &str, mut to: usize) -> Option<usize> {
+        loop {
+            let at = text[..to].rfind(needle)?;
+            if self.bounded(text, at, needle.len()) {
+                return Some(at);
+            }
+            // Drops the rejected match's last character, so the next search ends before it.
+            let end = at + needle.len();
+            to = end - text[..end].chars().next_back().map_or(1, char::len_utf8);
         }
     }
 
     /// Writes `with` over the selected match of `needle`, if one is selected, then steps to the next like `find`.
     pub fn replace(&mut self, needle: &str, with: &str) -> (usize, usize) {
         let selected = self.buf.selection();
-        if let Some(range) = selected.filter(|r| self.fold(&self.buf.text()[r.clone()]) == self.fold(needle)) {
+        if let Some(range) = selected.filter(|r| {
+            let text = self.buf.text();
+            self.fold(&text[r.clone()], needle) == self.fold(needle, needle) && self.bounded(text, r.start, r.len())
+        }) {
             self.replace_range(range, with);
         }
         self.find(needle, true, false)
@@ -1072,7 +1227,10 @@ impl Editor {
         let text = self.buf.text();
         let mut new = String::with_capacity(text.len());
         let mut end = 0;
-        for (at, found) in self.fold(text).match_indices(&self.fold(needle)) {
+        for (at, found) in self.fold(text, needle).match_indices(&self.fold(needle, needle)) {
+            if !self.bounded(text, at, found.len()) {
+                continue;
+            }
             new.push_str(&text[end..at]);
             new.push_str(with);
             end = at + found.len();
@@ -1097,9 +1255,10 @@ impl Editor {
         let start = self.wrapped.line_range(first.line).start;
         let end = self.wrapped.line_range(last_line).end;
         let selected = self.buf.selection();
-        self.fold(&self.buf.text()[start..end])
+        self.fold(&self.buf.text()[start..end], &self.needle)
             .match_indices(&self.needle)
             .map(|(i, m)| start + i..start + i + m.len())
+            .filter(|r| self.bounded(self.buf.text(), r.start, r.len()))
             .filter(|r| r.end > first.bytes.start && r.start < below && selected.as_ref() != Some(r))
             .collect()
     }
@@ -1133,7 +1292,12 @@ impl Editor {
                 self.single_caret();
             }
             "code" | "note" | "important" | "warning" | "tip" | "numbered" | "bullets" => self.markdown_lines(name),
-            _ => {}
+            // Go to line, `goto:<number>`: an action, so that a macro records it.
+            _ => {
+                if let Some(line) = name.strip_prefix("goto:").and_then(|n| n.parse().ok()) {
+                    self.goto_line(line);
+                }
+            }
         }
     }
 
@@ -1202,6 +1366,18 @@ mod tests {
             Step::Text("- ".into()),
             Step::Key(Key::Down, none),
         ]
+    }
+
+    #[test]
+    fn goto_line_stops_at_the_ends() {
+        let mut e = Editor::new("a\nbb\nccc", 80);
+        assert_eq!(e.line_count(), 3);
+        for (line, want) in [(0, 1), (1, 1), (2, 2), (3, 3), (99, 3)] {
+            e.goto_line(line);
+            assert_eq!(e.line_col(), (want, 1), "line {line}");
+        }
+        e.play(&[Step::Action("goto:2".into())], Some(1), 10);
+        assert_eq!(e.line_col(), (2, 1), "a macro replays it");
     }
 
     #[test]
@@ -1371,6 +1547,36 @@ mod tests {
         e.buf.select(2..3);
         e.replace("a", "x");
         assert_eq!(e.buf.text(), "b A b", "the selection has another case");
+    }
+
+    #[test]
+    fn whole_word_skips_parts_of_longer_words() {
+        let mut e = Editor::new("cat concat cat_x écat cat", 80);
+        e.whole_word = true;
+        assert_eq!(e.find("cat", true, true), (1, 2));
+        assert_eq!(e.find("cat", true, false), (2, 2));
+        assert_eq!(e.buf.selection(), Some(23..26));
+        assert_eq!(e.find("cat", false, false), (1, 2));
+        assert_eq!(e.matches(0, 1), vec![23..26]);
+        e.replace_every("cat", "dog");
+        assert_eq!(e.buf.text(), "dog concat cat_x écat dog");
+    }
+
+    #[test]
+    fn find_ignores_the_case_of_accented_letters_too() {
+        let mut e = Editor::new("İ AÇÃO ação", 80);
+        assert_eq!(e.find("Ação", true, true), (1, 2));
+        assert_eq!(e.buf.selection(), Some(3..9));
+        e.replace_every("AÇÃO", "x");
+        assert_eq!(e.buf.text(), "İ x x");
+    }
+
+    #[test]
+    fn bold_over_a_selection_of_only_stars_does_not_underflow() {
+        let mut e = Editor::new("** a", 80);
+        e.set_name("a.md");
+        e.buf.select(0..3);
+        e.shortcut('b', false);
     }
 
     #[test]
@@ -1688,6 +1894,43 @@ mod tests {
 
     fn runs(spans: &[RowSpan]) -> Vec<(usize, usize, &str, Role)> {
         spans.iter().map(|s| (s.row, s.col, s.text.as_str(), s.role)).collect()
+    }
+
+    #[test]
+    fn whitespace_marks_follow_the_kind_asked_for() {
+        let marks = |text: &str, cols, show| -> Vec<(usize, usize, String)> {
+            let e = editor(text, cols, 0);
+            e.marks(0, 99, show)
+                .into_iter()
+                .map(|m| (m.row, m.col, m.text))
+                .collect()
+        };
+        let none = Whitespace::default();
+        let leading = Whitespace { leading: true, ..none };
+        let inner = Whitespace { inner: true, ..none };
+        let trailing = Whitespace { trailing: true, ..none };
+        let newlines = Whitespace { newlines: true, ..none };
+        let m = |row, col, text: &str| (row, col, text.to_string());
+        let text = "\t a b  \n\n  ";
+        assert!(marks(text, 80, none).is_empty());
+        assert_eq!(marks(text, 80, leading), [m(0, 0, "→   "), m(0, 4, "·"), m(2, 0, "··")]);
+        assert_eq!(marks(text, 80, inner), [m(0, 6, "·")]);
+        // A line of blanks only is leading and trailing at once.
+        assert_eq!(marks(text, 80, trailing), [m(0, 8, "··"), m(2, 0, "··")]);
+        // No `¶` after the last line, with or without a final line break.
+        assert_eq!(marks("a\n\nb", 80, newlines), [m(0, 1, "¶"), m(1, 0, "¶")]);
+        assert_eq!(marks("a\n", 80, newlines), [m(0, 1, "¶")]);
+        // A wrapped line: the space at a wrap is inside the text, and only its last row has the `¶`.
+        let all = Whitespace {
+            inner: true,
+            trailing: true,
+            newlines: true,
+            ..none
+        };
+        assert_eq!(
+            marks("aaaa bbbb \nc", 5, all),
+            [m(0, 4, "·"), m(1, 4, "·"), m(1, 5, "¶")]
+        );
     }
 
     #[test]

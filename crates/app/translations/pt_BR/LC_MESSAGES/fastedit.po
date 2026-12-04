@@ -28,6 +28,14 @@ msgid "{}: saving will change its old-style line breaks (lone carriage returns).
 msgstr "{}: salvar vai alterar as quebras de linha no formato antigo (retornos de carro isolados)."
 
 msgctxt "Tr"
+msgid "{}: it mixes line endings; saving will make them all the same."
+msgstr "{}: há fins de linha misturados; salvar vai deixar todos iguais."
+
+msgctxt "Tr"
+msgid "This folder is too big: only the first {} files are listed."
+msgstr "Esta pasta é grande demais: só os primeiros {} arquivos são listados."
+
+msgctxt "Tr"
 msgid "No heading"
 msgstr "Sem título"
 
@@ -84,8 +92,112 @@ msgid "No problems found."
 msgstr "Nenhum problema encontrado."
 
 msgctxt "Tr"
-msgid "Ln {} · {}"
-msgstr "Lin {} · {}"
+msgid "Ln {}, {}"
+msgstr "Lin {}, {}"
+
+msgctxt "Main"
+msgid "Problems…"
+msgstr "Problemas…"
+
+msgctxt "Main"
+msgid "Document statistics…"
+msgstr "Estatísticas do documento…"
+
+msgctxt "StatsDialog"
+msgid "Document statistics"
+msgstr "Estatísticas do documento"
+
+msgctxt "StatsDialog"
+msgid "Document"
+msgstr "Documento"
+
+msgctxt "StatsDialog"
+msgid "Selection"
+msgstr "Seleção"
+
+msgctxt "StatsDialog"
+msgid "Lines"
+msgstr "Linhas"
+
+msgctxt "StatsDialog"
+msgid "Words"
+msgstr "Palavras"
+
+msgctxt "StatsDialog"
+msgid "Characters (with spaces)"
+msgstr "Caracteres (com espaços)"
+
+msgctxt "StatsDialog"
+msgid "Characters (no spaces)"
+msgstr "Caracteres (sem espaços)"
+
+msgctxt "StatsDialog"
+msgid "Paragraphs"
+msgstr "Parágrafos"
+
+msgctxt "StatsDialog"
+msgid "Bytes (UTF-8)"
+msgstr "Bytes (UTF-8)"
+
+msgctxt "StatsDialog"
+msgid "Reading time"
+msgstr "Tempo de leitura"
+
+msgctxt "StatsDialog"
+msgid "{} min"
+msgstr "{} min"
+
+msgctxt "StatsDialog"
+msgid "Close"
+msgstr "Fechar"
+
+msgctxt "Main"
+msgid "Preview"
+msgstr "Visualizar"
+
+msgctxt "Main"
+msgid "Recent files"
+msgstr "Arquivos recentes"
+
+msgctxt "Main"
+msgid "Recent folders"
+msgstr "Pastas recentes"
+
+msgctxt "SettingsDialog"
+msgid "General"
+msgstr "Geral"
+
+msgctxt "SettingsDialog"
+msgid "Editor"
+msgstr "Editor"
+
+msgctxt "SettingsDialog"
+msgid "Files"
+msgstr "Arquivos"
+
+msgctxt "SettingsDialog"
+msgid "Show recent files and folders"
+msgstr "Mostrar arquivos e pastas recentes"
+
+msgctxt "SettingsDialog"
+msgid "Limit Markdown width"
+msgstr "Limitar a largura do Markdown"
+
+msgctxt "SettingsDialog"
+msgid "Applies to the preview and HTML export."
+msgstr "Vale para a visualização e a exportação HTML."
+
+msgctxt "SettingsDialog"
+msgid "Limit Markdown width while editing"
+msgstr "Limitar a largura do Markdown ao editar"
+
+msgctxt "SettingsDialog"
+msgid "Needs word wrap."
+msgstr "Requer quebra de linha automática."
+
+msgctxt "SettingsDialog"
+msgid "Width (characters)"
+msgstr "Largura (caracteres)"
 
 msgctxt "Tr"
 msgid "Link to a missing file"
@@ -256,8 +368,84 @@ msgid "{} is larger than {} MB, so it was not opened."
 msgstr "{} tem mais de {} MB e não foi aberto."
 
 msgctxt "Tr"
-msgid "Only its last {} MB can be opened, read-only."
-msgstr "Só é possível abrir os últimos {} MB, somente para leitura."
+msgid "{} is over {} MB"
+msgstr "{} tem mais de {} MB"
+
+msgctxt "Tr"
+msgid "It was not opened. Only its last {} MB can be opened, read-only."
+msgstr "Ele não foi aberto. Só é possível abrir os últimos {} MB, somente para leitura."
+
+msgctxt "Main"
+msgid "Bold"
+msgstr "Negrito"
+
+msgctxt "Main"
+msgid "Italic"
+msgstr "Itálico"
+
+msgctxt "Main"
+msgid "Link"
+msgstr "Link"
+
+msgctxt "Main"
+msgid "Code block"
+msgstr "Bloco de código"
+
+msgctxt "Main"
+msgid "Numbered list"
+msgstr "Lista numerada"
+
+msgctxt "Main"
+msgid "Bulleted list"
+msgstr "Lista com marcadores"
+
+msgctxt "Main"
+msgid "Align table"
+msgstr "Alinhar tabela"
+
+msgctxt "Main"
+msgid "Compact table"
+msgstr "Compactar tabela"
+
+msgctxt "Main"
+msgid "CSV/TSV to table"
+msgstr "CSV/TSV para tabela"
+
+msgctxt "Main"
+msgid "Reopen closed tab"
+msgstr "Reabrir aba fechada"
+
+msgctxt "Main"
+msgid "Go to line…"
+msgstr "Ir para linha…"
+
+msgctxt "Main"
+msgid "Go to file tree"
+msgstr "Ir para a árvore de arquivos"
+
+msgctxt "Main"
+msgid "Go to line, now at {}"
+msgstr "Ir para linha, agora em {}"
+
+msgctxt "GotoDialog"
+msgid "Go to line"
+msgstr "Ir para linha"
+
+msgctxt "GotoDialog"
+msgid "Line number"
+msgstr "Número da linha"
+
+msgctxt "GotoDialog"
+msgid "From 1 to {}"
+msgstr "De 1 a {}"
+
+msgctxt "GotoDialog"
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgctxt "GotoDialog"
+msgid "Go"
+msgstr "Ir"
 
 msgctxt "Tr"
 msgid "Open the last {} MB"
@@ -332,12 +520,12 @@ msgid "{} is also open in another tab with unsaved changes."
 msgstr "{} também está aberto em outra aba com alterações não salvas."
 
 msgctxt "Tr"
-msgid "{} has unsaved changes."
-msgstr "{} tem alterações não salvas."
+msgid "{} has unsaved changes"
+msgstr "{} tem alterações não salvas"
 
 msgctxt "Tr"
-msgid "{} files have unsaved changes."
-msgstr "{} arquivos têm alterações não salvas."
+msgid "{} files have unsaved changes"
+msgstr "{} arquivos têm alterações não salvas"
 
 msgctxt "Tr"
 msgid "{} was not found."
@@ -488,8 +676,12 @@ msgid "File tree"
 msgstr "Árvore de arquivos"
 
 msgctxt "Main"
-msgid "Markdown view"
-msgstr "Visualização do Markdown"
+msgid "Word wrap"
+msgstr "Quebra de linha"
+
+msgctxt "Main"
+msgid "Line numbers"
+msgstr "Números de linha"
 
 msgctxt "Main"
 msgid "File type…"
@@ -560,6 +752,18 @@ msgid "Copy path"
 msgstr "Copiar caminho"
 
 msgctxt "Main"
+msgid "Close other tabs"
+msgstr "Fechar as outras abas"
+
+msgctxt "Main"
+msgid "Close tabs to the right"
+msgstr "Fechar as abas à direita"
+
+msgctxt "Tr"
+msgid "Current"
+msgstr "Atual"
+
+msgctxt "Main"
 msgid "Copy relative path"
 msgstr "Copiar caminho relativo"
 
@@ -582,6 +786,58 @@ msgstr "Novo nome"
 msgctxt "RenameDialog"
 msgid "Cancel"
 msgstr "Cancelar"
+
+msgctxt "RenameDialog"
+msgid "New file"
+msgstr "Novo arquivo"
+
+msgctxt "RenameDialog"
+msgid "New folder"
+msgstr "Nova pasta"
+
+msgctxt "RenameDialog"
+msgid "Name"
+msgstr "Nome"
+
+msgctxt "RenameDialog"
+msgid "notes.md"
+msgstr "notas.md"
+
+msgctxt "RenameDialog"
+msgid "Create"
+msgstr "Criar"
+
+msgctxt "RenameDialog"
+msgid "In {}"
+msgstr "Em {}"
+
+msgctxt "Main"
+msgid "All open files"
+msgstr "Todos os arquivos abertos"
+
+msgctxt "Main"
+msgid "New file…"
+msgstr "Novo arquivo…"
+
+msgctxt "Main"
+msgid "New folder…"
+msgstr "Nova pasta…"
+
+msgctxt "Main"
+msgid "1 word selected"
+msgstr "1 palavra selecionada"
+
+msgctxt "Main"
+msgid "{} words selected"
+msgstr "{} palavras selecionadas"
+
+msgctxt "Tr"
+msgid "{} already exists, so nothing was created."
+msgstr "{} já existe, então nada foi criado."
+
+msgctxt "Tr"
+msgid "Could not create {}: {}"
+msgstr "Não foi possível criar {}: {}"
 
 msgctxt "Tr"
 msgid "{} already exists, so nothing was renamed."
@@ -628,24 +884,56 @@ msgid "Dismiss"
 msgstr "Dispensar"
 
 msgctxt "Main"
-msgid "Open a file or a folder"
-msgstr "Abra um arquivo ou uma pasta"
+msgid "Open a file or start writing"
+msgstr "Abra um arquivo ou comece a escrever"
 
 msgctxt "Main"
 msgid "Find a file in this folder"
 msgstr "Procurar um arquivo nesta pasta"
 
 msgctxt "Main"
-msgid "Open a file"
-msgstr "Abrir um arquivo"
+msgid "New file"
+msgstr "Novo arquivo"
+
+msgctxt "RecentRow"
+msgid "Remove from the list"
+msgstr "Remover da lista"
 
 msgctxt "Main"
-msgid "Open a folder"
-msgstr "Abrir uma pasta"
+msgid "Encoding: {}"
+msgstr "Codificação: {}"
 
 msgctxt "Main"
-msgid "New text"
-msgstr "Novo texto"
+msgid "Line ending: {}"
+msgstr "Fim de linha: {}"
+
+msgctxt "Main"
+msgid "UTF-8 with BOM"
+msgstr "UTF-8 com BOM"
+
+msgctxt "Main"
+msgid "LF (Linux, macOS)"
+msgstr "LF (Linux, macOS)"
+
+msgctxt "Main"
+msgid "CRLF (Windows)"
+msgstr "CRLF (Windows)"
+
+msgctxt "StatsDialog"
+msgid "<1 min"
+msgstr "<1 min"
+
+msgctxt "QuickOpen"
+msgid "More files match. Type more letters to narrow the list."
+msgstr "Há mais arquivos. Digite mais letras para filtrar a lista."
+
+msgctxt "FindBar"
+msgid "Show replace"
+msgstr "Mostrar substituição"
+
+msgctxt "FindBar"
+msgid "Hide replace"
+msgstr "Ocultar substituição"
 
 msgctxt "Editor"
 msgid "Cut"
@@ -740,16 +1028,8 @@ msgid "Plain text"
 msgstr "Texto simples"
 
 msgctxt "Main"
-msgid "View"
-msgstr "Visualizar"
-
-msgctxt "Main"
 msgid "Edit"
 msgstr "Editar"
-
-msgctxt "Main"
-msgid "Toggle the Markdown view (Ctrl+M)"
-msgstr "Alternar a visualização do Markdown (Ctrl+M)"
 
 msgctxt "Main"
 msgid "Resize the file tree"
@@ -814,6 +1094,30 @@ msgstr "Localizar neste arquivo"
 msgctxt "FindBar"
 msgid "Match case (Alt+C)"
 msgstr "Diferenciar maiúsculas (Alt+C)"
+
+msgctxt "FindBar"
+msgid "Word"
+msgstr "Palavra"
+
+msgctxt "FindBar"
+msgid "Whole word (Alt+W)"
+msgstr "Palavra inteira (Alt+W)"
+
+msgctxt "QuickOpen"
+msgid "1 line"
+msgstr "1 linha"
+
+msgctxt "QuickOpen"
+msgid "{} lines"
+msgstr "{} linhas"
+
+msgctxt "Sidebar"
+msgid "New file or folder"
+msgstr "Novo arquivo ou pasta"
+
+msgctxt "Sidebar"
+msgid "Go to file (Ctrl+E)"
+msgstr "Ir para arquivo (Ctrl+E)"
 
 msgctxt "FindBar"
 msgid "Replace with"
@@ -888,8 +1192,8 @@ msgid "Automatically reload changed files"
 msgstr "Recarregar arquivos alterados automaticamente"
 
 msgctxt "SettingsDialog"
-msgid "Start with an empty text"
-msgstr "Começar com um texto vazio"
+msgid "Start with an empty file"
+msgstr "Começar com um arquivo vazio"
 
 msgctxt "SettingsDialog"
 msgid "Text size"
@@ -902,6 +1206,66 @@ msgstr "Fonte"
 msgctxt "SettingsDialog"
 msgid "Ligatures"
 msgstr "Ligaduras"
+
+msgctxt "Main"
+msgid "Spaces: {}"
+msgstr "Espaços: {}"
+
+msgctxt "Main"
+msgid "Tab size: {}"
+msgstr "Tabulação: {}"
+
+msgctxt "Main"
+msgid "Indentation: {}"
+msgstr "Indentação: {}"
+
+msgctxt "Main"
+msgid "Indent using spaces"
+msgstr "Indentar com espaços"
+
+msgctxt "Main"
+msgid "Indent using tabs"
+msgstr "Indentar com tabulações"
+
+msgctxt "Main"
+msgid "manual"
+msgstr "manual"
+
+msgctxt "Main"
+msgid "{} (default)"
+msgstr "{} (padrão)"
+
+msgctxt "Main"
+msgid "{} (preference)"
+msgstr "{} (preferência)"
+
+msgctxt "SettingsDialog"
+msgid "Use .editorconfig"
+msgstr "Usar .editorconfig"
+
+msgctxt "SettingsDialog"
+msgid "Indent, line endings and trimming on save."
+msgstr "Indentação, fim de linha e limpeza ao salvar."
+
+msgctxt "SettingsDialog"
+msgid "Whitespace"
+msgstr "Espaços"
+
+msgctxt "SettingsDialog"
+msgid "Show leading whitespace"
+msgstr "Mostrar espaços no início"
+
+msgctxt "SettingsDialog"
+msgid "Show whitespace inside text"
+msgstr "Mostrar espaços no meio do texto"
+
+msgctxt "SettingsDialog"
+msgid "Show trailing whitespace"
+msgstr "Mostrar espaços no fim"
+
+msgctxt "SettingsDialog"
+msgid "Show line breaks"
+msgstr "Mostrar quebras de linha"
 
 msgctxt "Tr"
 msgid "System"

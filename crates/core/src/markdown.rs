@@ -211,6 +211,94 @@ fn prepare(src: &str) -> String {
     out
 }
 
+/// `StyledText` breaks the line at every newline; Markdown reads a lone one as a space (as the HTML export does). For a
+/// paragraph or list about to be drawn: the newline goes with the next line's indent. Hard breaks stay.
+pub fn join_soft_breaks(src: &str) -> String {
+    let (mut out, mut at) = (String::with_capacity(src.len()), 0);
+    for (event, range) in Parser::new_ext(src, options()).into_offset_iter() {
+        if matches!(event, Event::SoftBreak) && range.start >= at {
+            out.push_str(src[at..range.start].trim_end_matches([' ', '\t']));
+            out.push(' ');
+            at = src.len() - src[range.end..].trim_start_matches([' ', '\t']).len();
+        }
+    }
+    out.push_str(&src[at..]);
+    out
+}
+
+/// One row of a list as the view draws it: `StyledText` has no line height, so the view spaces the items itself.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ListItem {
+    /// 0 for the outer list.
+    pub level: usize,
+    /// The bullet or number; empty for a further paragraph of an item.
+    pub marker: String,
+    /// The item's own inline Markdown.
+    pub text: String,
+}
+
+/// Cuts a `Kind::List` block into its items, nested ones included, in reading order.
+pub fn list_items(list: &str) -> Vec<ListItem> {
+    let mut out: Vec<ListItem> = Vec::new();
+    // The next number of each open list; None for bullets.
+    let mut lists: Vec<Option<u64>> = Vec::new();
+    // The source of the text being collected for the last row.
+    let mut span: Option<std::ops::Range<usize>> = None;
+    // The next text starts a paragraph of its own.
+    let mut broke = false;
+    for (event, range) in Parser::new_ext(list, options()).into_offset_iter() {
+        let boundary = matches!(
+            event,
+            Event::Start(Tag::List(_) | Tag::Item | Tag::Paragraph)
+                | Event::End(TagEnd::List(_) | TagEnd::Item | TagEnd::Paragraph)
+        );
+        if boundary
+            && let Some(s) = span.take()
+            && let Some(level) = out.last().map(|i| i.level)
+        {
+            if broke {
+                out.push(ListItem {
+                    level,
+                    marker: String::new(),
+                    text: String::new(),
+                });
+            }
+            if let Some(item) = out.last_mut() {
+                item.text = join_soft_breaks(list[s].trim_end());
+            }
+            broke = true;
+        }
+        match event {
+            Event::Start(Tag::List(start)) => lists.push(start),
+            Event::End(TagEnd::List(_)) => {
+                lists.pop();
+            }
+            Event::Start(Tag::Item) => {
+                let level = lists.len().saturating_sub(1);
+                let marker = match lists.last_mut() {
+                    Some(Some(n)) => {
+                        *n += 1;
+                        format!("{}.", *n - 1)
+                    }
+                    _ => ["•", "◦", "▪"][level % 3].to_string(),
+                };
+                out.push(ListItem {
+                    level,
+                    marker,
+                    text: String::new(),
+                });
+                broke = false;
+            }
+            _ if boundary => {}
+            _ => {
+                let s = span.get_or_insert_with(|| range.clone());
+                s.end = s.end.max(range.end);
+            }
+        }
+    }
+    out
+}
+
 /// A blank line between items makes a list "loose", and StyledText then puts each item's text on a line below its
 /// bullet: the list is made tight.
 fn tighten(list: &str) -> String {
@@ -444,7 +532,8 @@ pub(crate) fn cells(row: &str) -> Vec<&str> {
             out.push(row[from..i].trim());
             from = i + 1;
         }
-        escaped = c == '\\' && !escaped;
+        // As the parser reads it: also the second `\` of `\\|` keeps the pipe in the cell.
+        escaped = c == '\\';
     }
     // What follows the closing pipe is nothing, not a cell.
     if from < row.len() {
@@ -693,6 +782,11 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pipe_after_two_backslashes_does_not_split_the_cell() {
+        assert_eq!(cells(r"| a \\| b | c |"), [r"a \\| b", "c"]);
+    }
+
+    #[test]
     fn deeply_nested_quotes_in_lists_do_not_overflow_the_stack() {
         // A test thread has a smaller stack than the window's.
         let found = blocks(&format!("{}x\n", "- > ".repeat(10_000)));
@@ -812,6 +906,41 @@ mod tests {
         let b = blocks("## Hello *you*\n");
         assert_eq!(b, vec![block(Kind::Heading(2), "Hello *you*", 0)]);
         assert_eq!(blocks("Title\n=====\n")[0].text, "Title");
+    }
+
+    #[test]
+    fn soft_breaks_join_and_hard_breaks_stay() {
+        assert_eq!(join_soft_breaks("a\nb"), "a b");
+        assert_eq!(join_soft_breaks("a \r\n   b"), "a b");
+        assert_eq!(join_soft_breaks("- a\n  b\n- c"), "- a b\n- c");
+        for hard in ["a  \nb", "a\\\nb", "- a\n- b", "a\n\nb"] {
+            assert_eq!(join_soft_breaks(hard), hard);
+        }
+    }
+
+    #[test]
+    fn a_list_is_cut_into_its_items() {
+        let items = |src| {
+            list_items(src)
+                .into_iter()
+                .map(|i| (i.level, i.marker, i.text))
+                .collect::<Vec<_>>()
+        };
+        let row = |level, marker: &str, text: &str| (level, marker.to_string(), text.to_string());
+        assert_eq!(
+            items("- **a**\n  more\n  - [b](c.md) `d`\n    - e\n- f"),
+            [
+                row(0, "•", "**a** more"),
+                row(1, "◦", "[b](c.md) `d`"),
+                row(2, "▪", "e"),
+                row(0, "•", "f")
+            ]
+        );
+        assert_eq!(items("3. a\n3. b"), [row(0, "3.", "a"), row(0, "4.", "b")]);
+        assert_eq!(
+            items("- a\n\n  b\n-"),
+            [row(0, "•", "a"), row(0, "", "b"), row(0, "•", "")]
+        );
     }
 
     #[test]

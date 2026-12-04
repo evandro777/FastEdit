@@ -1,9 +1,10 @@
 import { ListView, Palette } from "std-widgets.slint";
 import { Family } from "family.slint";
-import { Icon, MenuButton } from "controls.slint";
+import { IconButton, MenuButton } from "controls.slint";
+import { FileIcon } from "fileicon.slint";
 
 // One line of the project tree. `rel` is the path below the project folder, with `/`.
-export struct TreeItem { name: string, rel: string, depth: int, is-dir: bool, expanded: bool, active: bool }
+export struct TreeItem { name: string, rel: string, depth: int, is-dir: bool, expanded: bool, active: bool, kind: int }
 
 // Shows or hides the file tree. It stays in the same place (the left end of the tab row), so the same click undoes it.
 export component SidebarToggle inherits Rectangle {
@@ -41,42 +42,172 @@ export component SidebarToggle inherits Rectangle {
     Tooltip { text: @markdown("\{root.label}"); }
 }
 
-// The project's files: the folder's name and the burger on top, then the tree.
+// The project's files: the folder's name (and the gear) on top, then the tree.
 export component Sidebar inherits Rectangle {
     in property <string> project-name;
+    // The folder's full path, shown on hover over its name.
+    in property <string> project-path;
     in property <[TreeItem]> rows;
     in property <string> menu-label;
+    // The gear in the header; off while the menu bar shows.
+    in property <bool> show-menu;
     callback clicked(string, bool);
     callback menu();
-    // A right click on a row: its `rel` and where in the window.
+    // Quick open (Ctrl+E).
+    callback go-to-file();
+    // A right click on a row (or the Menu key): its `rel` and where in the window.
     callback context(string, length, length);
+    // Set to give the tree the keyboard; it takes it and sets this back.
+    in-out property <bool> take-focus;
+    // A walking key on a row: the row picked next, or -1 for a key that is not one.
+    callback walk(int, string) -> int;
+    // The row of the open file.
+    callback active-row() -> int;
+    // Enter on a row: as a click, but a folder keeps the keyboard in the tree.
+    callback entered(string, bool);
+    // Esc: the keyboard goes back to the text.
+    callback leave();
+    // The row the keyboard is on.
+    private property <int> cursor;
+    function grab() {
+        if !root.take-focus { return; }
+        root.take-focus = false;
+        root.cursor = root.active-row();
+        keys.focus();
+        list.ensure-row-visible(root.cursor, ScrollBehavior.instant);
+    }
+    changed take-focus => { root.grab(); }
+    init => { root.grab(); }
+    function menu-at-cursor() {
+        root.context(root.rows[root.cursor].rel, list.absolute-position.x + 40px,
+            list.absolute-position.y + list.content-y + (root.cursor + 1) * 26px);
+    }
     background: Palette.alternate-background;
     VerticalLayout {
         // 32 px with a hairline under it: the same strip as the tab row beside it.
         Rectangle {
             height: 32px;
-            Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
-            HorizontalLayout {
-                padding: 2px;
-                padding-left: 12px;
-                spacing: 8px;
-                Text {
-                    text: root.project-name;
-                    font-weight: Family.section-weight;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    horizontal-stretch: 1;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Family.hairline; }
+            // A right click on the folder's name: new things at its top (also the way in when the tree is empty).
+            // shortcut: mouse only (the keyboard reaches New through a row's menu); add a key when someone asks.
+            // The layout is inside it, so the header counts as hovered while the pointer is on its buttons too.
+            header := TouchArea {
+                pointer-event(e) => {
+                    if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                        root.context("", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
                 }
-                VerticalLayout {
-                    alignment: center;
-                    MenuButton { label: root.menu-label; clicked => { root.menu(); } }
+                HorizontalLayout {
+                    padding: 2px;
+                    padding-left: 12px;
+                    spacing: 4px;
+                    // Its own area for the tooltip: on `header` it would show over the buttons as well.
+                    TouchArea {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        pointer-event(e) => {
+                            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                                root.context("", self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                            }
+                        }
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: root.project-name;
+                            font-weight: Family.section-weight;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Tooltip { text: @markdown("\{root.project-path}"); }
+                    }
+                    // Only under the pointer, so the folder's name has the room the rest of the time. Clipped to no
+                    // width rather than removed, so they stay in the accessibility tree. The keyboard has Ctrl+E and
+                    // the rows' menu.
+                    Rectangle {
+                        width: header.has-hover ? actions.preferred-width : 0px;
+                        horizontal-stretch: 0;
+                        clip: true;
+                        actions := HorizontalLayout {
+                            x: 0px;
+                            width: self.preferred-width;
+                            spacing: 4px;
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    width: 28px;
+                                    height: 28px;
+                                    glyph: @image-url("icons/search.svg");
+                                    label: @tr("Go to file (Ctrl+E)");
+                                    clicked => { root.go-to-file(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    width: 28px;
+                                    height: 28px;
+                                    glyph: @image-url("icons/plus.svg");
+                                    label: @tr("New file or folder");
+                                    // The menu of a right click on the header, under the button.
+                                    clicked => {
+                                        // First: a menu closed without a pick gives the keyboard back to whoever had
+                                        // it when it opened, and that would be this button.
+                                        root.leave();
+                                        root.context("", self.absolute-position.x, self.absolute-position.y + self.height);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if root.show-menu: VerticalLayout {
+                        alignment: center;
+                        MenuButton { label: root.menu-label; clicked => { root.menu(); } }
+                    }
                 }
             }
         }
-        ListView {
-            for row in root.rows: Rectangle {
+        keys := FocusScope {
+          // Only the keyboard gets here by `focus()`: a click on a row goes to the text, as before.
+          focus-on-click: false;
+          focus-on-tab-navigation: false;
+          key-pressed(e) => {
+              if e.modifiers.control || e.modifiers.alt || root.rows.length == 0 { return reject; }
+              root.cursor = min(root.cursor, root.rows.length - 1);
+              if e.text == Key.Escape {
+                  root.leave();
+              } else if e.text == Key.Return {
+                  root.entered(root.rows[root.cursor].rel, root.rows[root.cursor].is-dir);
+              } else if e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift) {
+                  root.menu-at-cursor();
+              } else {
+                  let next = root.walk(root.cursor, e.text);
+                  if next < 0 { return reject; }
+                  root.cursor = next;
+                  list.ensure-row-visible(next, ScrollBehavior.instant);
+              }
+              return accept;
+          }
+          list := ListView {
+            for row[i] in root.rows: Rectangle {
                 height: 26px;
-                background: row.active ? Family.selected : touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
+                accessible-role: list-item;
+                accessible-label: row.name;
+                property <bool> at-keys: keys.has-focus && i == root.cursor;
+                // The open file drops its fill under the keyboard's frame: bar, fill and frame were one cue too many.
+                background: row.active && !self.at-keys ? Family.selected : touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
+                // One guide per level, under the chevron of that ancestor.
+                for level in row.depth: Rectangle {
+                    x: 20px + level * 14px;
+                    y: 0px;
+                    width: 1px;
+                    height: parent.height;
+                    background: Family.hairline;
+                }
+                // Where the keyboard is: a frame, apart from the open file's fill.
+                if self.at-keys: Rectangle {
+                    border-width: 1px;
+                    border-color: Palette.accent-background;
+                }
                 if row.active: Rectangle {
                     x: 0px;
                     y: 0px;
@@ -88,11 +219,13 @@ export component Sidebar inherits Rectangle {
                     padding-left: 10px + row.depth * 14px;
                     padding-right: 8px;
                     spacing: 6px;
-                    // Folders get a chevron (down when open), files a page icon, in slots of one width so names line up.
+                    // Folders get a chevron (down when open), files an icon of their type, in slots of one width so names line up.
                     // The chevron is drawn: the software renderer ignores a rotation on an image.
                     VerticalLayout {
+                        width: 20px;
                         alignment: center;
                         if row.is-dir: Path {
+                            x: 3px;
                             width: 14px;
                             height: 14px;
                             viewbox-width: 14;
@@ -103,12 +236,7 @@ export component Sidebar inherits Rectangle {
                             stroke-line-cap: round;
                             stroke-line-join: round;
                         }
-                        if !row.is-dir: Icon {
-                            source: @image-url("icons/file.svg");
-                            width: 14px;
-                            height: 14px;
-                            tone: Palette.foreground.with-alpha(0.5);
-                        }
+                        if !row.is-dir: FileIcon { kind: row.kind; }
                     }
                     Text {
                         text: row.name;
@@ -124,13 +252,13 @@ export component Sidebar inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => { root.clicked(row.rel, row.is-dir); }
                     pointer-event(e) => {
-                        // shortcut: the tree has no keyboard walk, so this menu is by mouse only until it does.
                         if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                             root.context(row.rel, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         }
                     }
                 }
             }
+          }
         }
     }
 }

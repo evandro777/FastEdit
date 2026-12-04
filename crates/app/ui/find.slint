@@ -2,11 +2,11 @@ import { Button, LineEdit, Palette } from "std-widgets.slint";
 import { Family } from "family.slint";
 import { CloseButton, SearchBox, StepButton } from "controls.slint";
 
-// Ctrl+F: a strip above the text. Typing selects the next match, Enter goes to the next, Shift+Enter to the previous,
+// Ctrl+F: a box over the top right of the text, only as wide as its controls. Typing selects the next match, Enter goes to the next, Shift+Enter to the previous,
 // Esc closes; the buttons do the same. Ctrl+H adds the replace row, where Enter replaces; Tab goes between the boxes.
 // Not `Dialog`: the text stays in view and editable below it.
 export component FindBar inherits Rectangle {
-    in property <bool> replacing;
+    in-out property <bool> replacing;
     in property <bool> missing;
     in property <int> index;
     in property <int> total;
@@ -19,18 +19,34 @@ export component FindBar inherits Rectangle {
     }
     // The "Aa" button, or Alt+C in either box.
     in-out property <bool> match-case;
+    // The "Word" button, or Alt+W.
+    in-out property <bool> whole-word;
+    // Either of the two changed.
     callback case-changed();
-    function toggle-case() {
-        root.match-case = !root.match-case;
+    // Alt+C or Alt+W; false for any other letter.
+    function toggle(key: string) -> bool {
+        if key == "c" || key == "C" {
+            root.match-case = !root.match-case;
+        } else if key == "w" || key == "W" {
+            root.whole-word = !root.whole-word;
+        } else {
+            return false;
+        }
         root.case-changed();
+        return true;
     }
     callback query-changed(string);
     callback step(bool);
     callback replace(string);
     callback replace-all(string);
     callback dismiss();
+    // What its controls ask for; the caller caps it to the room there is.
+    out property <length> natural-width: max(finder.preferred-width, root.replacing ? replacer.preferred-width : 0px);
     height: root.replacing ? 88px : 44px;
     background: Palette.background;
+    border-radius: Family.radius;
+    border-width: 1px;
+    border-color: Family.hairline;
     init => {
         search.focus();
         search.select-all();
@@ -42,17 +58,33 @@ export component FindBar inherits Rectangle {
     }
 
     TouchArea { }
-    Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
-    HorizontalLayout {
+    finder := HorizontalLayout {
         y: 0px;
         height: 44px;
         padding: 6px;
-        padding-left: 12px;
+        padding-left: 4px;
         spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            StepButton {
+                up: root.replacing;
+                label: root.replacing ? @tr("Hide replace") : @tr("Show replace");
+                clicked => {
+                    root.replacing = !root.replacing;
+                    if root.replacing {
+                        with.focus();
+                    } else {
+                        search.focus();
+                    }
+                }
+            }
+        }
         search := SearchBox {
-            max-width: 420px;
-            // Takes the free width first; the spacer before the × only gets what is left past 420 px.
-            horizontal-stretch: 100;
+            // Gives way first in a narrow window.
+            preferred-width: 240px;
+            max-width: 240px;
+            min-width: 60px;
+            horizontal-stretch: 1;
             placeholder: @tr("Find in this file");
             edited(text) => { root.query-changed(text); }
             accepted => { root.step(true); }
@@ -61,8 +93,7 @@ export component FindBar inherits Rectangle {
                     root.dismiss();
                     return accept;
                 }
-                if event.modifiers.alt && !event.modifiers.control && (event.text == "c" || event.text == "C") {
-                    root.toggle-case();
+                if event.modifiers.alt && !event.modifiers.control && root.toggle(event.text) {
                     return accept;
                 }
                 if event.text == Key.Return && event.modifiers.shift {
@@ -78,14 +109,41 @@ export component FindBar inherits Rectangle {
                 return reject;
             }
         }
-        Button {
-            text: "Aa";
-            accessible-label: @tr("Match case (Alt+C)");
-            checkable: true;
-            checked <=> root.match-case;
-            clicked => {
-                root.case-changed();
-                search.focus();
+        // Framed: in light mode Fluent's button is hardly told from the box around it.
+        Rectangle {
+            border-width: 1px;
+            border-color: Family.hairline;
+            border-radius: Family.control-radius;
+            HorizontalLayout {
+                Button {
+                    text: "Aa";
+                    accessible-label: @tr("Match case (Alt+C)");
+                    checkable: true;
+                    checked <=> root.match-case;
+                    clicked => {
+                        root.case-changed();
+                        search.focus();
+                    }
+                    Tooltip { text: @markdown("\{@tr("Match case (Alt+C)")}"); }
+                }
+            }
+        }
+        Rectangle {
+            border-width: 1px;
+            border-color: Family.hairline;
+            border-radius: Family.control-radius;
+            HorizontalLayout {
+                Button {
+                    text: @tr("Word");
+                    accessible-label: @tr("Whole word (Alt+W)");
+                    checkable: true;
+                    checked <=> root.whole-word;
+                    clicked => {
+                        root.case-changed();
+                        search.focus();
+                    }
+                    Tooltip { text: @markdown("\{@tr("Whole word (Alt+W)")}"); }
+                }
             }
         }
         Text {
@@ -93,6 +151,8 @@ export component FindBar inherits Rectangle {
             color: Family.muted;
             font-size: Family.caption;
             vertical-alignment: center;
+            // So the box does not change width as the count does.
+            min-width: 64px;
         }
         VerticalLayout {
             alignment: center;
@@ -102,30 +162,32 @@ export component FindBar inherits Rectangle {
             alignment: center;
             StepButton { label: @tr("Next match"); clicked => { root.step-and-return(true); } }
         }
-        Rectangle { horizontal-stretch: 1; }
         VerticalLayout {
             alignment: center;
             CloseButton { label: @tr("Close"); clicked => { root.dismiss(); } }
         }
     }
-    HorizontalLayout {
+    replacer := HorizontalLayout {
         visible: root.replacing;
         y: 44px;
         height: 44px;
         padding: 6px;
-        padding-left: 12px;
+        // Under the search box: past the chevron (4 px + 28 px + 8 px).
+        padding-left: 40px;
         spacing: 8px;
         FocusScope {
-            max-width: 420px;
-            horizontal-stretch: 100;
+            // Sized as the search box above, so the two edges line up.
+            preferred-width: 240px;
+            max-width: 240px;
+            min-width: 60px;
+            horizontal-stretch: 1;
             // Captured, because the TextInput would otherwise handle the key first.
             capture-key-pressed(event) => {
                 if event.text == Key.Escape {
                     root.dismiss();
                     return accept;
                 }
-                if event.modifiers.alt && !event.modifiers.control && (event.text == "c" || event.text == "C") {
-                    root.toggle-case();
+                if event.modifiers.alt && !event.modifiers.control && root.toggle(event.text) {
                     return accept;
                 }
                 if event.text == Key.Tab || event.text == Key.Backtab {
@@ -159,6 +221,7 @@ export component FindBar inherits Rectangle {
                 with.focus();
             }
         }
+        // Takes what the row above is wider by, so the buttons do not stretch.
         Rectangle { horizontal-stretch: 1; }
     }
 }

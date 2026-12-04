@@ -1,6 +1,138 @@
 //! Canned data for `scripts/ui-snapshot.sh` (`FASTEDIT_FIXTURES=empty|single|many`): every page can be rendered with nothing
 //! open, one short text or a project with several tabs, without reading anything from the real system.
 
+use super::*;
+
+/// Opens the dialog or state `FASTEDIT_PAGE` names, for the same script.
+pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
+    match std::env::var("FASTEDIT_PAGE").as_deref() {
+        Ok(page @ ("settings" | "settings-editor" | "settings-files" | "settings-whitespace")) => {
+            ui.set_settings_tab(match page {
+                "settings-editor" => 1,
+                "settings-files" => 2,
+                "settings-whitespace" => 3,
+                _ => 0,
+            });
+            ui.set_settings_open(true);
+        }
+        // The screen with nothing open, with the recent lists of the mode.
+        Ok("welcome") => {
+            let mut a = app.borrow_mut();
+            a.project = None;
+            while !a.tabs.is_empty() {
+                a.tabs.close(0);
+            }
+            refresh(&mut a, ui);
+        }
+        // How the status bar marks picks that are not the default.
+        Ok("manual") => {
+            let mut a = app.borrow_mut();
+            if let Some(doc) = a.tabs.active() {
+                doc.set_indent_by_hand(Some(false), Some(8));
+                doc.set_crlf(true);
+            }
+            refresh_chrome(&mut a, ui);
+        }
+        Ok("whitespace") => {
+            ui.set_show_leading(true);
+            ui.set_show_inner(true);
+            ui.set_show_trailing(true);
+            ui.set_show_newlines(true);
+        }
+        Ok("about") => ui.set_about_open(true),
+        Ok("bigfile") => {
+            let error = OpenError::TooBig;
+            report_open_error(&mut app.borrow_mut(), ui, Path::new("/demo/garden/server.log"), error);
+        }
+        Ok("recording") => toggle_recording(&mut app.borrow_mut(), ui),
+        Ok("repeat") => ui.set_repeat_open(true),
+        Ok("goto") => ask_goto(&mut app.borrow_mut(), ui),
+        Ok("tree") => ui.set_tree_focus(true),
+        Ok("stats") => {
+            let mut a = app.borrow_mut();
+            if let Some(doc) = a.tabs.active() {
+                let end = doc.editor.buf.text().find("\n\n").unwrap_or(0);
+                doc.editor.buf.select(0..end);
+            }
+            ask_stats(&mut a, ui);
+        }
+        Ok("notice") => {
+            if let Some(doc) = app.borrow_mut().tabs.active() {
+                let text = ui
+                    .global::<Tr>()
+                    .invoke_opened_legacy(doc.title().into(), "Windows-1252".into());
+                offer_utf8(ui, doc.id, text);
+            }
+        }
+        // Once the window has its size, or revealing the match scrolls an area with no height yet.
+        Ok(page @ ("find" | "replace" | "find-none")) => {
+            let (weak, app, replacing) = (ui.as_weak(), app.clone(), page == "replace");
+            let query = if page == "find-none" { "zzz" } else { "the" };
+            slint::Timer::single_shot(Duration::from_millis(200), move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_find_replacing(replacing);
+                    ui.set_find_open(true);
+                    let mut a = app.borrow_mut();
+                    a.find = std::env::var("FASTEDIT_QUERY").unwrap_or_else(|_| query.into());
+                    find_step(&mut a, &ui, true, true);
+                }
+            });
+        }
+        Ok("quick") => {
+            let mut a = app.borrow_mut();
+            quick_open(&mut a, ui);
+            if let Ok(q) = std::env::var("FASTEDIT_QUERY") {
+                quick_search(&mut a, ui, &q);
+            }
+        }
+        // Once the window has its size, as when a person opens it: the list centers by its height.
+        Ok("types") => {
+            let (weak, app) = (ui.as_weak(), app.clone());
+            slint::Timer::single_shot(Duration::from_millis(200), move || {
+                if let Some(ui) = weak.upgrade() {
+                    types_open(&mut app.borrow_mut(), &ui);
+                }
+            });
+        }
+        Ok("problems") => problems_open(&mut app.borrow_mut(), ui),
+        Ok("grep") => {
+            let mut a = app.borrow_mut();
+            grep_open(&mut a, ui);
+            let query = std::env::var("FASTEDIT_QUERY").unwrap_or_else(|_| "the".into());
+            grep_start(&mut a, ui, &query);
+        }
+        Ok("complete") => {
+            let mut a = app.borrow_mut();
+            if let Some(doc) = a.tabs.active() {
+                doc.editor.buf.set_cursor(0, false);
+                doc.editor.insert("![soil](\n");
+                doc.editor.buf.set_cursor("![soil](".len(), false);
+                edited(&mut a, ui);
+            }
+        }
+        Ok("view") => {
+            let mut a = app.borrow_mut();
+            toggle_view(&mut a, ui);
+        }
+        Ok("confirm") => {
+            let mut a = app.borrow_mut();
+            let i = a.tabs.dirty().first().copied().unwrap_or(0);
+            request_close(&mut a, ui, i);
+        }
+        Ok("rename") => ask_rename(&mut app.borrow_mut(), ui, "docs/soil.md"),
+        Ok("newfile") => ask_new(&mut app.borrow_mut(), ui, "docs", false),
+        Ok("trash") => ask_delete(&mut app.borrow_mut(), ui, "docs/soil.md"),
+        // The notices for a file with both line endings and for a folder too big to list.
+        Ok("mixed-eol") => {
+            if let Some(doc) = app.borrow().tabs.docs().get(app.borrow().tabs.active_index()) {
+                notice(ui, ui.global::<Tr>().invoke_mixed_eol(doc.title().into()));
+            }
+        }
+        Ok("too-many-files") => notice(ui, ui.global::<Tr>().invoke_too_many_files(project::MAX_FILES as i32)),
+        _ => {}
+    }
+}
+
 /// 0 empty, 1 single, 2 many; `None` when the variable is unset or unknown.
 pub fn mode() -> Option<usize> {
     match std::env::var("FASTEDIT_FIXTURES").ok()?.as_str() {
@@ -92,6 +224,28 @@ pub fn long_text() -> String {
         .join("\n")
 }
 
+/// The empty screen's recent lists: none, one file, or full ones.
+pub fn recent(mode: usize) -> fastedit_core::settings::Recent {
+    let paths = |names: &[&str]| {
+        names
+            .iter()
+            .map(|n| std::path::Path::new("/demo/garden").join(n))
+            .collect()
+    };
+    fastedit_core::settings::Recent {
+        files: match mode {
+            0 => vec![],
+            1 => paths(&["README.md"]),
+            _ => paths(&["README.md", "plan.md", "todo.txt", "docs/soil.md", "docs/watering.md"]),
+        },
+        folders: if mode == 2 {
+            paths(&["docs", "seeds", "src"])
+        } else {
+            vec![]
+        },
+    }
+}
+
 /// A text open in a tab: its name, its content and whether it has unsaved changes.
 pub struct Tab {
     pub name: &'static str,
@@ -139,6 +293,8 @@ pub fn demo(mode: usize) -> Demo {
                     dirty: true,
                 },
                 tab("src/main.rs", RUST, false),
+                // Longer than a tab shows: cut, and the tab is wider than the others.
+                tab("a-rather-long-name-for-the-watering-calendar-of-spring.md", TODO, false),
                 tab("todo.txt", TODO, false),
                 // Same name as the first tab: both show their folder.
                 tab("seeds/README.md", TODO, false),
@@ -160,6 +316,11 @@ pub fn demo(mode: usize) -> Demo {
                     "seeds/basil.md",
                     "seeds/aloe.md",
                     "seeds/README.md",
+                    "Cargo.toml",
+                    "water.sh",
+                    "plot.png",
+                    "Makefile",
+                    ".gitignore",
                 ]
                 .map(String::from)
                 .to_vec(),

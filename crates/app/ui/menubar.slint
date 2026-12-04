@@ -138,7 +138,7 @@ export component AppMenuBar inherits Rectangle {
         y: 0px;
         height: root.bar-height;
         background: Palette.background;
-        Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
+        Rectangle { y: parent.height - 1px; height: 1px; background: Family.hairline; }
         HorizontalLayout {
             alignment: start;
             padding: 2px;
@@ -187,7 +187,7 @@ export component AppMenuBar inherits Rectangle {
                     height: list.preferred-height;
                     background: Palette.background;
                     border-width: 1px;
-                    border-color: Palette.border;
+                    border-color: Family.hairline;
                     border-radius: Family.radius;
                     TouchArea { }
                     list := VerticalLayout {
@@ -195,7 +195,7 @@ export component AppMenuBar inherits Rectangle {
                         for entry[i] in menu.items: VerticalLayout {
                             if entry.separator: Rectangle {
                                 height: 9px;
-                                Rectangle { height: 1px; background: Palette.border; }
+                                Rectangle { height: 1px; background: Family.hairline; }
                             }
                             Rectangle {
                                 height: 28px;

@@ -47,6 +47,16 @@ pub fn code_html(code: &str, tokens: &[Vec<(Range<usize>, Role)>]) -> String {
     out
 }
 
+/// Whether following a link to `url` could run script. Browsers skip blanks and control characters in the scheme.
+fn runs_script(url: &str) -> bool {
+    let url: String = url
+        .chars()
+        .filter(|c| !c.is_whitespace() && !c.is_control())
+        .collect::<String>()
+        .to_ascii_lowercase();
+    ["javascript:", "vbscript:", "data:"].iter().any(|s| url.starts_with(s))
+}
+
 /// A whole page for `src`. `image` may give another address for an image's target (a `data:` URL, to embed it); None
 /// keeps the target. Raw HTML in the text is shown as text, as the Markdown view does: a shared page runs no script.
 pub fn to_html(src: &str, title: &str, css: &str, image: impl Fn(&str) -> Option<String>) -> String {
@@ -70,6 +80,20 @@ pub fn to_html(src: &str, title: &str, css: &str, image: impl Fn(&str) -> Option
                 None => events.push(Event::Text(t)),
             },
             Event::Html(t) | Event::InlineHtml(t) => events.push(Event::Text(t)),
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                title,
+                id,
+            }) => {
+                let dest_url = if runs_script(&dest_url) { "#".into() } else { dest_url };
+                events.push(Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }));
+            }
             Event::Start(Tag::Image {
                 link_type,
                 dest_url,
@@ -147,6 +171,15 @@ mod tests {
         assert!(!page.contains("<script>"), "{page}");
         assert!(page.contains("&lt;script&gt;"), "{page}");
         assert!(page.contains("<style>\np{}\n</style>"), "{page}");
+    }
+
+    #[test]
+    fn a_link_that_would_run_script_goes_nowhere() {
+        let src = "[a](javascript:x) [b](<  JavaScript:x>) [c](java&#9;script:x) <vbscript:x> [d](data:text/html,x)\n\n\
+                   [r]\n\n[r]: javascript:x\n\n[ok](https://example.com/javascript:)";
+        let page = to_html(src, "t", "", |_| None);
+        assert_eq!(page.matches("href=\"#\"").count(), 6, "{page}");
+        assert!(page.contains("href=\"https://example.com/javascript:\""), "{page}");
     }
 
     #[test]

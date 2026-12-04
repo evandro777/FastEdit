@@ -5,12 +5,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     doc::Tabs,
-    files::{read_or_backup, write_atomic},
+    files::{create_private_dir, read_or_backup, write_atomic},
 };
 
 /// Folder name under the XDG data dir.
 pub const APP_DIR: &str = "FastEdit";
-pub const MIN_SIZE: (u32, u32) = (400, 300);
+pub const MIN_SIZE: (u32, u32) = (480, 420);
 /// Upper bound for a hand-edited size; a huge value would fail at window creation.
 pub const MAX_SIZE: u32 = 8192;
 /// The text sizes Preferences offers; a hand-edited value outside them is brought back in.
@@ -23,6 +23,8 @@ pub const SIDEBAR_WIDTHS: (u32, u32) = (160, 600);
 pub const FILE_MB: (u32, u32) = (1, 1024);
 /// Each key costs time in proportion to the file: about 11 ms at 10 MB, 150 ms at 100 MB.
 pub const DEFAULT_FILE_MB: u32 = 10;
+/// The Markdown widths, in characters, that Preferences offers.
+pub const MARKDOWN_WIDTHS: (u32, u32) = (20, 400);
 
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(default)] // older files keep loading when a field is added
@@ -66,8 +68,23 @@ pub struct Settings {
     pub font_family: String,
     /// Fonts that join symbols (`->`, `!=`) show them joined.
     pub ligatures: bool,
+    /// Marks drawn for whitespace: before a line's text, inside it, after it, and its line break.
+    pub show_leading: bool,
+    pub show_inner: bool,
+    pub show_trailing: bool,
+    pub show_newlines: bool,
+    /// `.editorconfig` files set the indent, line endings and what a save trims.
+    pub editorconfig: bool,
     /// A start with no folder or file opens an empty text; off, it shows the page that offers to open one.
     pub start_empty: bool,
+    /// The screen with nothing open lists the recent files and folders (`Recent`).
+    pub show_recent: bool,
+    /// The Markdown view and the exported HTML stop at `markdown_width` instead of using the whole width.
+    pub limit_width: bool,
+    /// That width, in characters (about: the text is not monospace).
+    pub markdown_width: u32,
+    /// Markdown also wraps at `markdown_width` while it is edited, centered.
+    pub limit_editor_width: bool,
 }
 
 impl Default for Settings {
@@ -94,7 +111,16 @@ impl Default for Settings {
             max_file_mb: DEFAULT_FILE_MB,
             font_family: String::new(),
             ligatures: true,
+            show_leading: false,
+            show_inner: false,
+            show_trailing: false,
+            show_newlines: false,
+            editorconfig: true,
             start_empty: true,
+            show_recent: true,
+            limit_width: true,
+            markdown_width: 80,
+            limit_editor_width: false,
         }
     }
 }
@@ -134,6 +160,7 @@ impl Settings {
         self.tab_width = self.tab_width.clamp(TAB_WIDTHS.0, TAB_WIDTHS.1);
         self.sidebar_width = self.sidebar_width.clamp(SIDEBAR_WIDTHS.0, SIDEBAR_WIDTHS.1);
         self.max_file_mb = self.max_file_mb.clamp(FILE_MB.0, FILE_MB.1);
+        self.markdown_width = self.markdown_width.clamp(MARKDOWN_WIDTHS.0, MARKDOWN_WIDTHS.1);
     }
 
     /// Sets `field` to `value` and returns true only when it differs, so callers save on a real change and the
@@ -180,7 +207,16 @@ impl Settings {
             max_file_mb,
             font_family,
             ligatures,
+            show_leading,
+            show_inner,
+            show_trailing,
+            show_newlines,
+            editorconfig,
             start_empty,
+            show_recent,
+            limit_width,
+            markdown_width,
+            limit_editor_width,
         } = self;
         macro_rules! keep {
             ($($f:ident),*) => {$(
@@ -211,7 +247,16 @@ impl Settings {
             max_file_mb,
             font_family,
             ligatures,
-            start_empty
+            show_leading,
+            show_inner,
+            show_trailing,
+            show_newlines,
+            editorconfig,
+            start_empty,
+            show_recent,
+            limit_width,
+            markdown_width,
+            limit_editor_width
         );
         disk.save_to(dir)?;
         *base = self.clone();
@@ -221,6 +266,98 @@ impl Settings {
     fn save_to(&self, dir: &Path) -> std::io::Result<()> {
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         write_atomic(&dir.join("settings.toml"), text)
+    }
+}
+
+/// How many files, and how many folders, the recent lists keep.
+pub const RECENT: usize = 5;
+
+/// The files and folders opened last, newest first, in `recent.toml`. Every change reads the file again, because there
+/// is one window per project.
+#[derive(Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Recent {
+    pub files: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
+}
+
+impl Recent {
+    pub fn load() -> Self {
+        data_dir().map_or_else(Self::default, |dir| Self::load_from(&dir))
+    }
+
+    fn load_from(dir: &Path) -> Self {
+        read_or_backup(&dir.join("recent.toml"), |t| {
+            toml::from_str(t).map_err(|e| e.to_string())
+        })
+        .0
+    }
+
+    /// Puts `path` at the top of its list.
+    pub fn add(path: &Path, folder: bool) {
+        if let Some(dir) = data_dir() {
+            Self::add_in(&dir, path, folder);
+        }
+    }
+
+    fn add_in(dir: &Path, path: &Path, folder: bool) {
+        // TOML holds only UTF-8.
+        if path.to_str().is_none() {
+            return;
+        }
+        let _lock = Self::lock(dir);
+        let mut recent = Self::load_from(dir);
+        let list = if folder { &mut recent.folders } else { &mut recent.files };
+        if list.first().is_some_and(|first| first == path) {
+            return;
+        }
+        list.retain(|p| p != path);
+        list.insert(0, path.to_path_buf());
+        list.truncate(RECENT);
+        recent.save_to(dir);
+    }
+
+    /// Takes `path` off its list. Nothing is written when it is not there.
+    pub fn remove(path: &Path, folder: bool) {
+        if let Some(dir) = data_dir() {
+            Self::remove_in(&dir, path, folder);
+        }
+    }
+
+    /// Held while the list is read and written back, so two processes cannot drop each other's entry. Without it (the
+    /// folder cannot be made) the change still goes ahead.
+    fn lock(dir: &Path) -> Option<std::fs::File> {
+        create_private_dir(dir).ok()?;
+        let file = std::fs::File::create(dir.join("recent.lock")).ok()?;
+        file.lock().ok()?;
+        Some(file)
+    }
+
+    fn remove_in(dir: &Path, path: &Path, folder: bool) {
+        let _lock = Self::lock(dir);
+        let mut recent = Self::load_from(dir);
+        let list = if folder { &mut recent.folders } else { &mut recent.files };
+        let before = list.len();
+        list.retain(|p| p != path);
+        if list.len() != before {
+            recent.save_to(dir);
+        }
+    }
+
+    fn save_to(&self, dir: &Path) {
+        let written = toml::to_string_pretty(self)
+            .map_err(std::io::Error::other)
+            .and_then(|text| write_atomic(&dir.join("recent.toml"), text));
+        if let Err(e) = written {
+            eprintln!("cannot save the recent files to {}: {e}", dir.display());
+        }
+    }
+
+    /// The preference was turned off: nothing is kept.
+    pub fn forget() {
+        if let Some(dir) = data_dir() {
+            let _ = std::fs::remove_file(dir.join("recent.toml"));
+        }
     }
 }
 
@@ -398,6 +535,28 @@ mod tests {
     }
 
     #[test]
+    fn recent_keeps_the_newest_first_without_repeats() {
+        let dir = temp_dir("recent");
+        for name in ["1", "2", "3", "4", "5", "6", "3"] {
+            Recent::add_in(&dir, Path::new(name), false);
+        }
+        Recent::add_in(&dir, Path::new("project"), true);
+        let recent = Recent::load_from(&dir);
+        assert_eq!(recent.files, ["3", "6", "5", "4", "2"].map(PathBuf::from));
+        assert_eq!(recent.folders, [PathBuf::from("project")]);
+        assert!(
+            toml::from_str::<Settings>("width = 700").unwrap().show_recent,
+            "on by default"
+        );
+        Recent::remove_in(&dir, Path::new("6"), false);
+        Recent::remove_in(&dir, Path::new("project"), false);
+        let recent = Recent::load_from(&dir);
+        assert_eq!(recent.files, ["3", "5", "4", "2"].map(PathBuf::from));
+        assert_eq!(recent.folders, [PathBuf::from("project")], "only the list asked for");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn invalid_file_is_an_error_not_defaults() {
         assert!(parse("width = \"wide\"").is_err());
     }
@@ -406,6 +565,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fastedit-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn recent_entries_added_at_once_are_all_kept() {
+        let dir = temp_dir("recent-race");
+        for _ in 0..20 {
+            let _ = fs::remove_dir_all(&dir);
+            std::thread::scope(|s| {
+                for i in 0..RECENT {
+                    let dir = &dir;
+                    s.spawn(move || Recent::add_in(dir, Path::new(&format!("/f{i}")), false));
+                }
+            });
+            assert_eq!(Recent::load_from(&dir).files.len(), RECENT);
+        }
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -433,7 +608,16 @@ mod tests {
             max_file_mb: 7,
             font_family: "Fira Code".into(),
             ligatures: false,
+            show_leading: true,
+            show_inner: true,
+            show_trailing: true,
+            show_newlines: true,
+            editorconfig: false,
             start_empty: false,
+            show_recent: false,
+            limit_width: true,
+            markdown_width: 100,
+            limit_editor_width: true,
         };
         s.save_to(&dir).unwrap();
         let loaded = Settings::load_from(&dir);
@@ -441,6 +625,20 @@ mod tests {
         assert_eq!((loaded.font_family.as_str(), loaded.ligatures), ("Fira Code", false));
         assert!(!loaded.auto_reload);
         assert!(!loaded.start_empty);
+        assert!(loaded.limit_width && loaded.limit_editor_width);
+        assert!(
+            !toml::from_str::<Settings>("").unwrap().limit_editor_width,
+            "off by default"
+        );
+        assert_eq!(loaded.markdown_width, 100);
+        let mut odd: Settings = toml::from_str("markdown_width = 0").unwrap();
+        odd.normalize();
+        assert_eq!(odd.markdown_width, MARKDOWN_WIDTHS.0);
+        assert_eq!(toml::from_str::<Settings>("width = 700").unwrap().markdown_width, 80);
+        assert!(
+            toml::from_str::<Settings>("width = 700").unwrap().limit_width,
+            "on by default"
+        );
         assert_eq!(
             (
                 loaded.language.as_str(),
@@ -473,6 +671,13 @@ mod tests {
         let on_disk = Settings::load_from(&dir);
         assert_eq!((on_disk.theme.as_str(), on_disk.width), ("dark", 800));
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_files_draw_no_whitespace() {
+        let old: Settings = toml::from_str("wrap = false").unwrap();
+        assert!(!(old.show_leading || old.show_inner || old.show_trailing || old.show_newlines));
+        assert!(old.editorconfig, "and keep following .editorconfig");
     }
 
     #[test]

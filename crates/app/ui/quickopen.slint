@@ -1,11 +1,14 @@
 import { ListView, Palette } from "std-widgets.slint";
 import { Family } from "family.slint";
-import { Icon, SearchBox } from "controls.slint";
+import { AlertIcon, SearchBox } from "controls.slint";
+import { FileIcon } from "fileicon.slint";
 
 // A piece of a file name; `hit` when the letters were matched by what the person typed.
 export struct NameRun { text: string, hit: bool }
 // One match of the quick-open list: the file name in runs (so the matched letters can be marked) and its folder.
-export struct QuickItem { runs: [NameRun], dir: string }
+// `header`: the row names the file of the found lines under it (search in folder). The arrows skip it.
+// `count`: on a header, how many found lines are under it.
+export struct QuickItem { runs: [NameRun], dir: string, header: bool, kind: int, count: int }
 
 // Ctrl+E: type a few letters of a file name, pick with the arrows, open with Enter. It does not use `Dialog`, because the
 // search box must have the keyboard from the start and the shell's own focus would take it.
@@ -15,37 +18,87 @@ export component QuickOpen inherits Rectangle {
     in property <bool> has-project;
     // Ctrl+Shift+F: the rows are lines found in the files, not file names.
     in property <bool> lines;
+    // The editor's font: found lines are source text, and its columns (tables, code) line up in it.
+    in property <string> mono-family;
     // The rows are the Markdown problems of the open text.
     in property <bool> problems;
     // The rows are the types the open text can be read as.
     in property <bool> types;
+    // The row a list of types starts on.
+    in property <int> start;
     // A search is on its way: the rows still shown are the previous one's.
     in property <bool> searching;
+    // More files matched than are listed.
+    in property <bool> more;
     in-out property <string> query;
     in-out property <int> index: 0;
     callback query-changed(string);
     callback accepted(int);
     callback dismiss();
     background: Family.scrim;
-    init => { search.focus(); }
+    init => {
+        search.focus();
+        // The rows were set before this existed, so `changed results` does not run for them.
+        root.index = root.first-row();
+    }
+    // The type in use opens in the middle of the list, not against its bottom edge. From a timer: in `init` the list
+    // has no height yet, and `changed index` scrolls after it.
+    property <bool> centered;
+    Timer {
+        interval: 30ms;
+        running: root.types && !root.centered;
+        triggered => {
+            root.centered = true;
+            list.content-y = -clamp(root.index * root.row-pitch - (list.height - root.row-pitch) / 2,
+                0px, max(0px, root.results.length * root.row-pitch - list.height));
+        }
+    }
     // Rows are 30 px with 2 px between them. In a short window the list scrolls, following the picked row.
     private property <length> row-pitch: Family.control-height;
-    changed index => { list.ensure-row-visible(root.index, ScrollBehavior.instant); }
+    changed index => {
+        // The header above comes into view with the first line under it.
+        if root.index > 0 && root.results[root.index - 1].header {
+            list.ensure-row-visible(root.index - 1, ScrollBehavior.instant);
+        }
+        list.ensure-row-visible(root.index, ScrollBehavior.instant);
+    }
+    // A list that starts with a header starts on the row under it.
+    function first-row() -> int {
+        if root.types { return root.start < root.results.length ? root.start : 0; }
+        return root.results.length > 1 && root.results[0].header ? 1 : 0;
+    }
+    function step(by: int) {
+        let one = root.index + by;
+        let next = one >= 0 && one < root.results.length && root.results[one].header ? one + by : one;
+        if next >= 0 && next < root.results.length {
+            root.index = next;
+        }
+    }
+    // PageUp (-1) and PageDown (1): a list's height of rows, keeping one in view, and no further than either end.
+    function page(by: int) {
+        let rows = max(1, floor(list.height / root.row-pitch) - 1);
+        let next = clamp(root.index + by * rows, 0, root.results.length - 1);
+        if next >= 0 && next < root.results.length {
+            // A header is not a row to stop on: the line under it is (there is always one).
+            root.index = root.results[next].header ? next + 1 : next;
+        }
+    }
     changed results => {
-        root.index = 0;
+        root.index = root.first-row();
         list.content-y = 0px;
     }
 
     TouchArea { clicked => { root.dismiss(); } }
     Rectangle {
-        width: min(560px, parent.width - 32px);
+        // Wider for files and found lines: long names and paths were cut.
+        width: min(root.types || root.problems ? 560px : 900px, parent.width - 32px);
         height: box.preferred-height;
         x: (parent.width - self.width) / 2;
         y: min(64px, max(16px, parent.height - self.height - 16px));
         background: Palette.background;
         border-radius: Family.radius;
         border-width: 1px;
-        border-color: Palette.border;
+        border-color: Family.hairline;
         TouchArea { }
         box := VerticalLayout {
             padding: 12px;
@@ -60,7 +113,7 @@ export component QuickOpen inherits Rectangle {
                     : (root.has-project ? @tr("Search files in this folder") : @tr("Search open files"));
                 edited(text) => {
                     root.query = text;
-                    root.index = 0;
+                    root.index = root.first-row();
                     root.query-changed(text);
                 }
                 accepted => { root.accepted(root.index); }
@@ -71,11 +124,19 @@ export component QuickOpen inherits Rectangle {
                         return accept;
                     }
                     if event.text == Key.DownArrow {
-                        root.index = min(root.index + 1, root.results.length - 1);
+                        root.step(1);
                         return accept;
                     }
                     if event.text == Key.UpArrow {
-                        root.index = max(root.index - 1, 0);
+                        root.step(-1);
+                        return accept;
+                    }
+                    if event.text == Key.PageDown {
+                        root.page(1);
+                        return accept;
+                    }
+                    if event.text == Key.PageUp {
+                        root.page(-1);
                         return accept;
                     }
                     // Keeps Tab from moving focus to the widgets hidden behind the overlay.
@@ -101,15 +162,17 @@ export component QuickOpen inherits Rectangle {
             }
             // A ListView makes only the rows in view: all 500 at once froze the window.
             list := ListView {
-                // 106 px:the card's padding, the search box and the margins above and below the card; 26 px more for
-                // the "Searching…" line.
-                height: max(0px, min(root.results.length * root.row-pitch, root.height - 106px -(root.searching ? 26px : 0px)));
+                // 154 px: the card's padding, the search box, the 64 px above the card (so a long list starts where a
+                // short one does) and the margin below; 26 px more for the "Searching…" line or the "More files match" one.
+                height: max(0px, min(root.results.length * root.row-pitch, root.height - 154px -(root.searching || root.more ? 26px : 0px)));
                 // A long row is cut, not scrolled sideways.
                 content-width: self.visible-width;
                 for item[i] in root.results: Rectangle {
                     height: root.row-pitch;
+                    // Between the files of a folder search. Inside the row's 2 px gap: the scroll math needs one pitch.
+                    if item.header && i > 0: Rectangle { y: 0px; height: 1px; background: Family.hairline; }
                     Rectangle {
-                        y: 0px;
+                        y: item.header && i > 0 ? 2px : 0px;
                         height: 30px;
                         border-radius: Family.control-radius;
                         background: i == root.index ? Family.selected : touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
@@ -124,37 +187,48 @@ export component QuickOpen inherits Rectangle {
                             padding-left: 12px;
                             padding-right: 12px;
                             spacing: 10px;
-                            VerticalLayout {
+                            // No icon on a row of the file type list (it is not a file) or on a found line, which is
+                            // indented under its file's header instead.
+                            if root.problems: VerticalLayout {
                                 alignment: center;
-                                Icon {
-                                    source: @image-url("icons/file.svg");
-                                    width: 14px;
-                                    height: 14px;
-                                    tone: Palette.foreground.with-alpha(0.5);
-                                }
+                                AlertIcon { width: 14px; height: 12px; }
                             }
-                            // Matched letters are bold in the accent color; the open row's name is bold as a whole.
+                            if !root.types && !root.problems && (!root.lines || item.header): VerticalLayout {
+                                alignment: center;
+                                FileIcon { kind: item.kind; }
+                            }
+                            if root.lines && !item.header: Rectangle { width: 20px; }
+                            // Matched letters are bold.
                             HorizontalLayout {
                                 spacing: 0px;
                                 for run[r] in item.runs: Text {
                                     text: run.text;
-                                    // The rest of a found line gives way to its file and line number.
+                                    // The rest of a found line gives way to its line number.
                                     min-width: (root.lines && r == 2) || root.problems ? 0px : self.preferred-width;
                                     overflow: (root.lines && r == 2) || root.problems ? elide : clip;
-                                    font-weight: run.hit || i == root.index ? Family.section-weight : 400;
-                                    color: run.hit ? Palette.accent-background : Palette.foreground;
+                                    font-weight: run.hit ? Family.page-weight : item.header ? Family.section-weight : 400;
+                                    font-family: root.lines && !item.header ? root.mono-family : "";
+                                    color: Palette.foreground;
                                     vertical-alignment: center;
                                 }
                             }
                             Text {
                                 text: item.dir;
-                                // A found line is long: its file and line number keep their room.
+                                // A found line or a problem is long: what follows it keeps its room.
                                 min-width: root.lines || root.problems ? min(self.preferred-width, 220px) : 0px;
                                 color: Family.muted;
                                 font-size: Family.caption;
                                 vertical-alignment: center;
+                                // A found line's number goes to the right edge, so the numbers form a column.
+                                horizontal-alignment: root.lines && !item.header ? right : left;
                                 overflow: elide;
                                 horizontal-stretch: 1;
+                            }
+                            if item.header: Text {
+                                text: item.count == 1 ? @tr("1 line") : @tr("{} lines", item.count);
+                                color: Family.muted;
+                                font-size: Family.caption;
+                                vertical-alignment: center;
                             }
                         }
                         touch := TouchArea {
@@ -163,6 +237,12 @@ export component QuickOpen inherits Rectangle {
                         }
                     }
                 }
+            }
+            if root.more: Text {
+                text: @tr("More files match. Type more letters to narrow the list.");
+                color: Family.muted;
+                font-size: Family.caption;
+                wrap: word-wrap;
             }
         }
     }

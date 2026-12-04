@@ -31,6 +31,53 @@ pub struct Group {
     before: (usize, usize),
 }
 
+/// The counts of the "Document statistics" dialog.
+#[derive(Debug, Default, PartialEq)]
+pub struct Stats {
+    pub lines: usize,
+    pub words: usize,
+    pub chars: usize,
+    pub chars_no_spaces: usize,
+    pub paragraphs: usize,
+    pub bytes: usize,
+}
+
+/// A selection's counts: one ending in a line break (whole lines picked) does not reach the next line.
+pub fn selection_stats(text: &str) -> Stats {
+    let mut s = stats(text);
+    s.lines -= usize::from(text.ends_with('\n'));
+    s
+}
+
+/// Marks on their own (`#`, `-`, `|`) are not words.
+pub fn words(text: &str) -> usize {
+    text.split_whitespace()
+        .filter(|w| w.contains(char::is_alphanumeric))
+        .count()
+}
+
+/// shortcut: CJK text without spaces counts as one word and characters are code points (see the top of the file);
+/// upgrade with `unicode-segmentation`.
+pub fn stats(text: &str) -> Stats {
+    let mut s = Stats {
+        bytes: text.len(),
+        ..Stats::default()
+    };
+    let mut in_paragraph = false;
+    for line in text.split('\n') {
+        s.lines += 1;
+        let blank = line.trim().is_empty();
+        s.paragraphs += usize::from(!blank && !in_paragraph);
+        in_paragraph = !blank;
+        s.words += words(line);
+    }
+    for c in text.chars() {
+        s.chars += 1;
+        s.chars_no_spaces += usize::from(!c.is_whitespace());
+    }
+    s
+}
+
 /// The bytes the two texts share at the start and, after that, at the end.
 fn changed_part(old: &str, new: &str) -> (usize, usize) {
     let common = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
@@ -287,12 +334,16 @@ impl Buffer {
 
     /// Columns between tab stops: `tab_width`, else the indent size (as EditorConfig has it), else Preferences.
     pub fn tab(&self) -> usize {
-        let preference = if self.default_tab == 0 {
+        self.tab_width.or(self.indent_size).unwrap_or(self.preferred_tab())
+    }
+
+    /// The tab width of Preferences.
+    pub fn preferred_tab(&self) -> usize {
+        if self.default_tab == 0 {
             crate::wrap::TAB
         } else {
             self.default_tab
-        };
-        self.tab_width.or(self.indent_size).unwrap_or(preference)
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -495,6 +546,11 @@ impl Buffer {
                 return self.apply(start..self.line_end(range.end), "", Kind::Other);
             }
             lead = next;
+            // A list numbered all "1." stays so: repeat the number and leave the items below alone.
+            if let Some(same) = self.repeated_number(start) {
+                lead = same;
+                return self.apply(range, &format!("\n{lead}"), Kind::Other);
+            }
         }
         // A new numbered item pushes the numbers of the items below it.
         if markdown && let Some(tail) = self.renumbered_below(&lead, range.end) {
@@ -506,6 +562,19 @@ impl Buffer {
             return;
         }
         self.apply(range, &format!("\n{lead}"), Kind::Other);
+    }
+
+    /// The marker of the numbered item at `start`, when the line above or below has the very same one.
+    /// shortcut: only those two lines are looked at, so items with nested lines between them still count up.
+    fn repeated_number(&self, start: usize) -> Option<String> {
+        let line = |at: usize| &self.text[self.line_start(at)..self.line_end(at)];
+        // Any other number twice is a mistake that renumbering repairs.
+        let item = ordered(line(start)).filter(|item| item.1 == 1)?;
+        let above = start.checked_sub(1).map(line);
+        let end = self.line_end(start);
+        let below = (end < self.text.len()).then(|| line(end + 1));
+        let twin = [above, below].into_iter().flatten().any(|l| ordered(l) == Some(item));
+        twin.then(|| format!("{}{}{} ", item.0, item.1, item.2))
     }
 
     /// When `lead` is a numbered marker: the end of the run of same-level numbered items after the line of `from`, and
@@ -558,6 +627,30 @@ impl Buffer {
         }
     }
 
+    /// Whether Tab inserts a real tab: `tabs`, else as the first indented line does, else `default_tabs`.
+    /// shortcut: only the first 2000 lines are looked at, since the status bar asks on every caret move.
+    pub fn uses_tabs(&self) -> bool {
+        self.tabs
+            .unwrap_or_else(|| self.text_uses_tabs().unwrap_or(self.default_tabs))
+    }
+
+    /// What the first indented line starts with; None when no line is indented.
+    pub fn text_uses_tabs(&self) -> Option<bool> {
+        let indented = self.text.lines().take(2000).find(|l| l.starts_with([' ', '\t']));
+        indented.map(|l| l.starts_with('\t'))
+    }
+
+    /// What Tab does, as one pair: a real tab or spaces, and how many columns that is.
+    pub fn shown_indent(&self) -> (bool, usize) {
+        let tabs = self.uses_tabs();
+        (tabs, if tabs { self.tab() } else { self.indent_width() })
+    }
+
+    /// The columns of one indent with spaces.
+    pub fn indent_width(&self) -> usize {
+        self.indent_size.unwrap_or(self.tab())
+    }
+
     /// Tab: spaces up to the next multiple of the indent size (the tab width unless set), or every selected line indented by it.
     /// A real tab instead when `tabs` says so or, when it says nothing, the first indented line starts with one
     /// (`default_tabs` when no line is indented).
@@ -566,13 +659,8 @@ impl Buffer {
         if self.read_only {
             return;
         }
-        let tabs = self.tabs.unwrap_or_else(|| {
-            self.text
-                .lines()
-                .find(|l| l.starts_with([' ', '\t']))
-                .map_or(self.default_tabs, |l| l.starts_with('\t'))
-        });
-        let size = self.indent_size.unwrap_or(self.tab());
+        let tabs = self.uses_tabs();
+        let size = self.indent_width();
         let sel = self.selection();
         // On a list item Tab nests the item, wherever the caret is on it.
         let line = &self.text[self.line_start(self.cursor)..self.line_end(self.cursor)];
@@ -836,6 +924,19 @@ fn list_marker(line: &str) -> Option<(usize, String)> {
 mod tests {
     use super::*;
 
+    fn counted(text: &str) -> [usize; 6] {
+        let s = stats(text);
+        [s.lines, s.words, s.chars, s.chars_no_spaces, s.paragraphs, s.bytes]
+    }
+
+    #[test]
+    fn statistics() {
+        assert_eq!(counted(""), [1, 0, 0, 0, 0, 0]);
+        assert_eq!(counted("# Título\n\n- um | dois\nfim\n"), [5, 4, 26, 18, 2, 27]);
+        assert_eq!(selection_stats("a\nb\nc\n").lines, 3);
+        assert_eq!(selection_stats("a\nb").lines, 2);
+    }
+
     fn at(text: &str, cursor: usize) -> Buffer {
         let mut b = Buffer::new(text);
         b.set_cursor(cursor, false);
@@ -1030,6 +1131,19 @@ mod tests {
         assert_eq!(b.text(), "1. a\n3. c");
         let mut b = at("- a", 3);
         assert!(!b.backspace_item());
+    }
+
+    #[test]
+    fn enter_in_a_list_numbered_all_one_repeats_it() {
+        for (text, caret, want) in [
+            ("1. a\n1. b\n1. c", 4, "1. a\n1. \n1. b\n1. c"),
+            ("1. a\n1. b", 9, "1. a\n1. b\n1. "),
+            ("1. a\n2. b\n2. c", 9, "1. a\n2. b\n3. \n4. c"),
+        ] {
+            let mut b = at(text, caret);
+            b.newline(true);
+            assert_eq!(b.text(), want);
+        }
     }
 
     #[test]

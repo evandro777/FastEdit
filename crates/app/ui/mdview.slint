@@ -10,7 +10,8 @@ import { Family } from "family.slint";
 // A table cell; `align` 0 left, 1 center, 2 right; `width` is its column's share of the table (the shares add up to 1).
 // A heading is plain `Text`: `plain` is its text and `lead` the emoji it starts with, drawn in the emoji font.
 export struct TableCell { text: styled-text, align: int, width: float }
-export struct TableRow { cells: [TableCell] }
+// A list uses the rows too: one per item, its text the single cell, `level` its nesting.
+export struct TableRow { cells: [TableCell], marker: string, level: int }
 export struct ViewBlock { lead: string, kind: int, level: int, text: styled-text, dark: styled-text, plain: string, image: image, depth: int, rows: [TableRow] }
 
 component BlockView inherits HorizontalLayout {
@@ -35,13 +36,38 @@ component BlockView inherits HorizontalLayout {
         // A heading belongs to what follows it: more air above than between paragraphs.
         padding-top: root.b.kind == 1 ? 12px : 0px;
         padding-left: root.b.kind == 6 ? 12px : 0px;
-        if root.b.kind == 0 || root.b.kind == 6: StyledText {
+        if root.b.kind == 0: StyledText {
             text: root.b.text;
             default-color: root.ink;
             link-color: root.link;
             default-font-size: root.font-size;
             selectable: true;
             link-clicked(url) => { root.link-clicked(url); }
+        }
+        // shortcut: a selection stays inside one item, and a wrapped item's own lines are not spaced; both until
+        // `StyledText` has a line height.
+        if root.b.kind == 6: VerticalLayout {
+            spacing: root.font-size * 0.5;
+            for item in root.b.rows: HorizontalLayout {
+                padding-left: item.level * root.font-size * 1.5;
+                spacing: root.font-size * 0.5;
+                Text {
+                    text: item.marker;
+                    color: root.ink;
+                    font-size: root.font-size;
+                    min-width: root.font-size * 0.6;
+                    vertical-alignment: top;
+                }
+                StyledText {
+                    horizontal-stretch: 1;
+                    text: item.cells[0].text;
+                    default-color: root.ink;
+                    link-color: root.link;
+                    default-font-size: root.font-size;
+                    selectable: true;
+                    link-clicked(url) => { root.link-clicked(url); }
+                }
+            }
         }
         // Sizes and weight like the VS Code preview.
         if root.b.kind == 1: HorizontalLayout {
@@ -89,23 +115,28 @@ component BlockView inherits HorizontalLayout {
         // they line up across rows.
         if root.b.kind == 7: VerticalLayout {
             for row[r] in root.b.rows: VerticalLayout {
-                HorizontalLayout {
-                    alignment: start;
-                    for cell in row.cells: VerticalLayout {
-                        // From the view's width, not this layout's: that would be a binding loop. A quote takes its indent
-                        // per level, then the 3 px bar and the gap after it.
-                        width: (root.column-width - max(0, root.b.depth - 1) * Family.gap-l - (root.b.depth > 0 ? 3px + Family.gap-l : 0px)) * cell.width;
-                        padding: 8px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
+                // A faint tint on the header and on every other row under it.
+                Rectangle {
+                    background: r == 0 ? Palette.foreground.with-alpha(0.08)
+                        : Math.mod(r, 2) == 0 ? Palette.foreground.with-alpha(0.035) : transparent;
+                    HorizontalLayout {
                         alignment: start;
-                        StyledText {
-                            text: cell.text;
-                            default-color: root.ink;
-                            link-color: root.link;
-                            default-font-size: root.font-size;
-                            horizontal-alignment: cell.align == 2 ? right : cell.align == 1 ? center : left;
-                            link-clicked(url) => { root.link-clicked(url); }
+                        for cell in row.cells: VerticalLayout {
+                            // From the view's width, not this layout's: that would be a binding loop. A quote takes its
+                            // indent per level, then the 3 px bar and the gap after it.
+                            width: (root.column-width - max(0, root.b.depth - 1) * Family.gap-l - (root.b.depth > 0 ? 3px + Family.gap-l : 0px)) * cell.width;
+                            padding: 8px;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            alignment: start;
+                            StyledText {
+                                text: cell.text;
+                                default-color: root.ink;
+                                link-color: root.link;
+                                default-font-size: root.font-size;
+                                horizontal-alignment: cell.align == 2 ? right : cell.align == 1 ? center : left;
+                                link-clicked(url) => { root.link-clicked(url); }
+                            }
                         }
                     }
                 }
@@ -140,6 +171,8 @@ export component MarkdownView inherits Rectangle {
     in property <length> font-size: 14px;
     in property <string> font-family;
     in property <string> emoji-family;
+    // The preference: stop at about this many characters; 0 for the whole width.
+    in property <int> max-characters;
     callback link-clicked(string);
     public function focus-view() { scope.focus(); }
     out property <length> scroll: view.content-y;
@@ -182,9 +215,12 @@ export component MarkdownView inherits Rectangle {
             // Pinned to the visible width: a long unwrapped line made the content wider, centered and scrollable.
             content-width: self.visible-width;
             VerticalLayout {
-                // The whole width, left-aligned, like the VS Code preview.
-                x: 0px;
-                width: view.visible-width;
+                // The whole width, like the VS Code preview, unless limited: then centered (as `export_css` does too).
+                // A character of text is about half the font size.
+                property <length> measure: root.max-characters > 0
+                    ? min(view.visible-width, root.font-size * root.max-characters / 2 + 32px) : view.visible-width;
+                x: (view.visible-width - self.measure) / 2;
+                width: self.measure;
                 min-width: 0px;
                 padding-left: 16px;
                 padding-right: 16px;
@@ -195,7 +231,7 @@ export component MarkdownView inherits Rectangle {
                 alignment: start;
                 for b in root.blocks: BlockView {
                     b: b;
-                    column-width: view.visible-width - 32px;
+                    column-width: parent.measure - 32px;
                     font-size: root.font-size;
                     font-family: root.font-family;
                     emoji-family: root.emoji-family;
