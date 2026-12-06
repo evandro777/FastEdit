@@ -28,6 +28,7 @@ crates/core/              UI-independent logic. No Slint here, so it is unit-tes
 crates/app/               Slint UI + main.rs; build.rs compiles ui/ and bundles translations/
   src/main.rs               the application state (`App`) and every handler; events from other threads come back through `EVENTS`
   src/disk.rs, quick.rs     what the window does about files changed on disk; what fills the quick-open overlay
+  src/system.rs             other programs and fontconfig (`gio trash` runs on a thread: `Event::Trashed`), the export write
   src/prefs.rs              saves each preference as it changes
   src/instance.rs           single instance over a Unix socket, with an optional key (one per project folder). Same file in FastHello (the master)
   src/fixtures.rs           canned data for the snapshot script (debug builds only)

@@ -2,6 +2,10 @@
 use std::{
     collections::{HashMap, HashSet, hash_map::Entry},
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -378,13 +382,64 @@ struct Unsaved {
 
 /// This window's copies of its unsaved texts, in `recovery/`: `<name>.<document>.toml`, and `<name>.lock`, which stays
 /// locked while the window lives. Copies whose lock is free were left by a window that crashed or was killed.
-/// shortcut: a changed text is written whole, on the window's thread; use a thread when big files make typing stutter.
+/// A changed text is written whole, but on a thread of its own: only the clone of the text is paid on the window's.
 pub struct Recovery {
     dir: PathBuf,
     name: String,
     lock: Option<std::fs::File>,
-    /// What the copy of each document holds: its revision, file and format (a status bar pick changes only the last).
+    /// What the copy of each document holds (or is being given): its revision, file and format (a status bar pick
+    /// changes only the last).
     written: HashMap<u64, (u64, Option<PathBuf>, Format)>,
+    worker: Option<Worker>,
+}
+
+enum Job {
+    Write { id: u64, path: PathBuf, copy: Unsaved },
+    Remove(PathBuf),
+}
+
+/// Does the jobs in the order they were sent. `failed` holds the documents whose write did not work.
+struct Worker {
+    jobs: std::sync::mpsc::Sender<Job>,
+    failed: std::sync::mpsc::Receiver<u64>,
+    thread: std::thread::JoinHandle<()>,
+    /// Writes queued and not done. While there are any, `sync` sends no more: on a slow disk each tick would add a
+    /// whole copy of the text to the queue.
+    writing: Arc<AtomicUsize>,
+}
+
+impl Worker {
+    fn start() -> Self {
+        let (jobs, queue) = std::sync::mpsc::channel::<Job>();
+        let (report, failed) = std::sync::mpsc::channel();
+        let writing = Arc::new(AtomicUsize::new(0));
+        let counted = writing.clone();
+        let thread = std::thread::spawn(move || {
+            for job in queue {
+                match job {
+                    Job::Write { id, path, copy } => {
+                        let done = toml::to_string(&copy)
+                            .map_err(std::io::Error::other)
+                            .and_then(|toml| write_atomic(&path, toml));
+                        if let Err(e) = done {
+                            eprintln!("cannot keep a recovery copy at {}: {e}", path.display());
+                            let _ = report.send(id);
+                        }
+                        counted.fetch_sub(1, Ordering::Release);
+                    }
+                    Job::Remove(path) => {
+                        let _ = std::fs::remove_file(path);
+                    }
+                }
+            }
+        });
+        Self {
+            jobs,
+            failed,
+            thread,
+            writing,
+        }
+    }
 }
 
 impl Recovery {
@@ -399,6 +454,7 @@ impl Recovery {
             name: format!("{}-{now}", std::process::id()),
             lock: None,
             written: HashMap::new(),
+            worker: None,
         }
     }
 
@@ -406,8 +462,41 @@ impl Recovery {
         self.dir.join(format!("{}.{id}.toml", self.name))
     }
 
+    /// Waits until every queued write is on disk. A copy that failed is forgotten, so the next `sync` tries it again.
+    fn flush(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            drop(worker.jobs);
+            let _ = worker.thread.join();
+            for id in worker.failed.try_iter() {
+                self.written.remove(&id);
+            }
+        }
+    }
+
+    fn queue(&mut self, job: Job) {
+        let worker = self.worker.get_or_insert_with(Worker::start);
+        if matches!(job, Job::Write { .. }) {
+            worker.writing.fetch_add(1, Ordering::Release);
+        }
+        let _ = worker.jobs.send(job);
+    }
+
+    /// A write is still going: the next tick sends the newest text instead of queueing another copy.
+    fn writing(&self) -> bool {
+        self.worker
+            .as_ref()
+            .is_some_and(|w| w.writing.load(Ordering::Acquire) > 0)
+    }
+
     /// Writes the unsaved texts that changed since the last call and drops the copies of the others.
     pub fn sync(&mut self, docs: &[Doc]) {
+        if let Some(worker) = &self.worker {
+            for id in worker.failed.try_iter() {
+                self.written.remove(&id);
+            }
+        }
+        // Asked once: the writes this call queues must not hold back the other documents of the same call.
+        let busy = self.writing();
         let mut keep = HashSet::new();
         for doc in docs {
             let text = doc.editor.buf.text();
@@ -420,38 +509,37 @@ impl Recovery {
             if self.written.get(&doc.id) == Some(&now) {
                 continue;
             }
-            match self.write(doc.id, &now, text) {
-                Ok(()) => {
-                    self.written.insert(doc.id, now);
-                }
-                Err(e) => eprintln!("cannot keep a recovery copy in {}: {e}", self.dir.display()),
+            if busy {
+                continue;
             }
+            // The lock is taken here, before the write is queued: a copy must never exist without it.
+            if let Err(e) = self.hold_lock() {
+                eprintln!("cannot keep a recovery copy in {}: {e}", self.dir.display());
+                continue;
+            }
+            let copy = Unsaved {
+                // TOML holds only UTF-8.
+                path: now.1.clone().filter(|p| p.to_str().is_some()),
+                text: text.to_string(),
+                format: now.2.clone(),
+            };
+            self.queue(Job::Write {
+                id: doc.id,
+                path: self.copy_path(doc.id),
+                copy,
+            });
+            self.written.insert(doc.id, now);
         }
         let gone: Vec<u64> = self.written.keys().copied().filter(|id| !keep.contains(id)).collect();
         for id in gone {
-            let _ = std::fs::remove_file(self.copy_path(id));
+            self.queue(Job::Remove(self.copy_path(id)));
             self.written.remove(&id);
         }
         if self.written.is_empty() {
+            // Nothing may still be written once the lock is let go: a start would take it for a crash's copy.
+            self.flush();
             self.unlock();
         }
-    }
-
-    fn write(
-        &mut self,
-        id: u64,
-        (_, path, format): &(u64, Option<PathBuf>, Format),
-        text: &str,
-    ) -> std::io::Result<()> {
-        self.hold_lock()?;
-        let copy = Unsaved {
-            // TOML holds only UTF-8.
-            path: path.clone().filter(|p| p.to_str().is_some()),
-            text: text.to_string(),
-            format: format.clone(),
-        };
-        let toml = toml::to_string(&copy).map_err(std::io::Error::other)?;
-        write_atomic(&self.copy_path(id), toml)
     }
 
     fn hold_lock(&mut self) -> std::io::Result<()> {
@@ -530,10 +618,19 @@ impl Recovery {
 
     /// The window closed normally: whatever was unsaved, the person said to drop it.
     pub fn finish(mut self) {
+        // After the queued writes, or one would put its copy back.
+        self.flush();
         for &id in self.written.keys() {
             let _ = std::fs::remove_file(self.copy_path(id));
         }
         self.unlock();
+    }
+}
+
+impl Drop for Recovery {
+    /// A window that ends without `finish` (a test, a failed start) still leaves every queued copy whole.
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 
@@ -682,6 +779,53 @@ mod tests {
             0,
             "nothing unsaved, nothing kept"
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_new_copy_is_queued_while_the_last_write_is_still_going() {
+        let dir = std::env::temp_dir().join(format!("fastedit-recovery-busy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut doc = Doc::untitled(80);
+        doc.editor.insert("one");
+        let mut recovery = Recovery::in_dir(&dir);
+        let worker = Worker::start();
+        let writing = worker.writing.clone();
+        recovery.worker = Some(worker);
+        // A slow disk: one write that has not finished.
+        writing.fetch_add(1, Ordering::Release);
+        recovery.sync(std::slice::from_ref(&doc));
+        assert!(
+            recovery.written.is_empty(),
+            "nothing queued, so the text is sent on a later tick"
+        );
+        writing.fetch_sub(1, Ordering::Release);
+        recovery.sync(std::slice::from_ref(&doc));
+        recovery.flush();
+        assert!(fs::read_to_string(recovery.copy_path(doc.id)).unwrap().contains("one"));
+        recovery.finish();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_that_could_not_be_written_is_tried_again_at_the_next_sync() {
+        let dir = std::env::temp_dir().join(format!("fastedit-recovery-retry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut doc = Doc::untitled(80);
+        doc.editor.insert("keep me");
+        let mut recovery = Recovery::in_dir(&dir);
+        // A folder where the copy belongs: the rename over it fails.
+        let copy = recovery.copy_path(doc.id);
+        fs::create_dir_all(&copy).unwrap();
+        recovery.sync(std::slice::from_ref(&doc));
+        recovery.flush();
+        assert!(copy.is_dir(), "the write failed");
+        assert!(recovery.written.is_empty(), "a failed copy is not taken for a kept one");
+        fs::remove_dir(&copy).unwrap();
+        recovery.sync(std::slice::from_ref(&doc));
+        recovery.flush();
+        assert!(fs::read_to_string(&copy).unwrap().contains("keep me"));
+        recovery.finish();
         let _ = fs::remove_dir_all(&dir);
     }
 

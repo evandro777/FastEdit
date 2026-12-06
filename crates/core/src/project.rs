@@ -13,6 +13,8 @@ use std::{
 pub const MAX_FILES: usize = 100_000;
 
 const SKIPPED_DIRS: &[&str] = &["node_modules", "target", "__pycache__", "venv", "dist", "build"];
+/// Hidden folders that hold files people edit (CI, editor settings); every other hidden folder is left out.
+const SHOWN_HIDDEN_DIRS: &[&str] = &[".github", ".vscode"];
 const BINARY_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "pdf", "zip", "gz", "xz", "bz2", "7z", "tar", "mp3", "mp4",
     "mkv", "ogg", "wav", "ttf", "otf", "woff", "woff2", "so", "o", "a", "class", "jar", "exe", "dll", "bin", "pyc",
@@ -40,7 +42,9 @@ pub fn scan_files(root: &Path) -> Vec<String> {
             let rel = format!("{prefix}{name}");
             let Ok(kind) = entry.file_type() else { continue };
             if kind.is_dir() {
-                if !name.starts_with('.') && !SKIPPED_DIRS.contains(&name.as_str()) {
+                if (!name.starts_with('.') || SHOWN_HIDDEN_DIRS.contains(&name.as_str()))
+                    && !SKIPPED_DIRS.contains(&name.as_str())
+                {
                     pending.push((entry.path(), format!("{rel}/")));
                 }
             } else if kind.is_file() || (kind.is_symlink() && fs::metadata(entry.path()).is_ok_and(|m| m.is_file())) {
@@ -847,6 +851,20 @@ mod tests {
             scan_files(&root),
             [".hidden.md", "docs/a.md", "docs/deep/b.txt", "img/notes.md", "top.md"]
         );
+    }
+
+    #[test]
+    fn the_github_and_vscode_folders_are_listed_but_other_hidden_ones_are_not() {
+        let root = std::env::temp_dir().join(format!("fastedit-hidden-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in [".github/workflows", ".vscode", ".cache"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in [".github/workflows/ci.yml", ".vscode/settings.json", ".cache/x.txt"] {
+            fs::write(root.join(file), "x").unwrap();
+        }
+        assert_eq!(scan_files(&root), [".github/workflows/ci.yml", ".vscode/settings.json"]);
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

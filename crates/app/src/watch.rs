@@ -6,7 +6,10 @@ use std::{
     mem::MaybeUninit,
     os::unix::{ffi::OsStrExt, net::UnixStream},
     path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, Receiver, Sender},
+    },
     time::{Duration, Instant},
 };
 
@@ -101,7 +104,7 @@ impl Watcher {
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
             .name("fastedit-watch".into())
-            .spawn(move || run(reader, receiver, |event| post(&weak, event)))?;
+            .spawn(move || run(reader, receiver, move |event| post(&weak, event)))?;
         Ok(Self {
             sender,
             wake,
@@ -202,7 +205,42 @@ fn reconcile(fd: Option<&OwnedFd>, paths: &Paths, interests: &mut Interests) -> 
     fallback
 }
 
-fn run(mut wake: UnixStream, receiver: Receiver<Command>, emit: impl Fn(Event)) {
+/// The tabs being read now, each with the newest request that came meanwhile.
+type Readers = Arc<Mutex<HashMap<u64, Option<Request>>>>;
+
+/// Reads for `request` on a thread, one read per tab at a time: a big file that keeps growing would otherwise have
+/// several copies in memory at once. A request that arrives during a read replaces the one waiting and runs after it.
+fn read_probe<E: Fn(Event) + Send + Sync + 'static>(readers: &Readers, emit: &Arc<E>, request: Request) {
+    let id = request.id;
+    {
+        let mut busy = readers.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(waiting) = busy.get_mut(&id) {
+            *waiting = Some(request);
+            return;
+        }
+        busy.insert(id, None);
+    }
+    let (readers, emit) = (readers.clone(), emit.clone());
+    std::thread::spawn(move || {
+        let mut request = request;
+        loop {
+            let outcome = request.probe();
+            emit(Event::DiskProbe(request, outcome));
+            let mut busy = readers.lock().unwrap_or_else(|e| e.into_inner());
+            match busy.get_mut(&id).and_then(Option::take) {
+                Some(next) => request = next,
+                None => {
+                    busy.remove(&id);
+                    return;
+                }
+            }
+        }
+    });
+}
+
+fn run(mut wake: UnixStream, receiver: Receiver<Command>, emit: impl Fn(Event) + Send + Sync + 'static) {
+    let emit = Arc::new(emit);
+    let readers = Readers::default();
     let init = || inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).ok();
     let mut fd = init();
     let mut paths = Paths::new();
@@ -291,6 +329,8 @@ fn run(mut wake: UnixStream, receiver: Receiver<Command>, emit: impl Fn(Event)) 
                         paths = next;
                         rebuild = true;
                     }
+                    // A read of a big file takes seconds: not here, where every open file's events wait.
+                    Command::Probe(request) if request.read => read_probe(&readers, &emit, request),
                     Command::Probe(request) => {
                         let outcome = request.probe();
                         emit(Event::DiskProbe(request, outcome));
@@ -333,6 +373,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_tab_has_one_read_at_a_time_and_the_newest_request_runs_after_it() {
+        let path = std::env::temp_dir().join(format!("fastedit-readers-{}", std::process::id()));
+        fs::write(&path, "text").unwrap();
+        let request = |revision| Request {
+            id: 1,
+            path: path.clone(),
+            revision,
+            loaded: None,
+            limit: 1000,
+            tail: None,
+            read: true,
+            manual: false,
+        };
+        let (seen, answers) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let gate = Mutex::new(gate);
+        let emit = Arc::new(move |event: Event| {
+            let Event::DiskProbe(request, _) = event else { panic!() };
+            let _ = seen.send(request.revision);
+            // The first answer waits here, so the read is still "running" while the others arrive.
+            let _ = gate.lock().unwrap().recv_timeout(Duration::from_secs(2));
+        });
+        let readers = Readers::default();
+        read_probe(&readers, &emit, request(1));
+        assert_eq!(answers.recv_timeout(Duration::from_secs(2)).unwrap(), 1);
+        read_probe(&readers, &emit, request(2));
+        read_probe(&readers, &emit, request(3));
+        release.send(()).unwrap();
+        assert_eq!(
+            answers.recv_timeout(Duration::from_secs(2)).unwrap(),
+            3,
+            "2 was replaced by 3"
+        );
+        release.send(()).unwrap();
+        assert!(
+            answers.recv_timeout(Duration::from_millis(300)).is_err(),
+            "nothing else runs"
+        );
+        assert!(
+            readers.lock().unwrap().is_empty() || {
+                std::thread::sleep(Duration::from_millis(200));
+                readers.lock().unwrap().is_empty()
+            }
+        );
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn a_load_result_is_invalidated_by_changes_to_the_tab() {
         let path = Path::new("original.txt");
         let mut doc = Doc::new_file(path, 80);
@@ -372,7 +460,7 @@ mod tests {
         let (sender, commands) = mpsc::channel();
         let (events, received) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            run(reader, commands, |event| {
+            run(reader, commands, move |event| {
                 let _ = events.send(event);
             })
         });

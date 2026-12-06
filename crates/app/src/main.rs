@@ -39,7 +39,10 @@ mod fixtures;
 mod instance;
 mod prefs;
 mod quick;
+mod system;
 mod watch;
+
+use system::{emoji_family, mono_families, monospace_family, portal_setting, show_in_files, spawn_reaped, write_page};
 
 use disk::{DiskIssue, apply_disk_probe, probe_disk, reload_recovered, update_disk_notice};
 use quick::{
@@ -94,6 +97,12 @@ enum Event {
     },
     DiskChanged(Vec<u64>),
     DiskProbe(watch::Request, watch::Outcome),
+    /// The Trash finished with `path` (`rel` below the project root).
+    Trashed {
+        path: PathBuf,
+        rel: String,
+        result: Result<(), String>,
+    },
 }
 
 static EVENTS: Mutex<VecDeque<Event>> = Mutex::new(VecDeque::new());
@@ -266,18 +275,6 @@ fn shorten(name: &str) -> String {
         chars[..head].iter().collect::<String>(),
         chars[chars.len() - tail..].iter().collect::<String>()
     )
-}
-
-/// Starts a program and reaps it on a thread, so it does not stay a zombie.
-fn spawn_reaped(command: &mut std::process::Command) {
-    match command.spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
-        Err(e) => eprintln!("cannot start {:?}: {e}", command.get_program()),
-    }
 }
 
 /// What each tab shows: the file name, with its folder in front when another open file has the same name. Empty for an
@@ -1524,46 +1521,6 @@ fn embedded_image(path: &Path) -> Option<String> {
     ))
 }
 
-/// Writes an exported page through a temporary file, so a failed write leaves the old page whole. Not
-/// `files::write_atomic`, which is for the app's private files and makes the folder 0700.
-/// shortcut: a replaced page keeps its permissions, not its owner, ACL or hard links; a symlink is followed.
-fn write_page(path: &Path, page: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let tmp = target.with_file_name(format!(
-        ".fastedit-export-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    // Renaming over a protected page would ignore its protection. Asked of the system, as `Doc::write` does.
-    use std::os::unix::fs::OpenOptionsExt;
-    if let Err(e) = std::fs::OpenOptions::new()
-        .write(true)
-        // A pipe would wait for a reader for ever.
-        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
-        .open(&target)
-        && e.kind() == std::io::ErrorKind::PermissionDenied
-    {
-        return Err(e);
-    }
-    let mut file = match std::fs::File::create_new(&tmp) {
-        Ok(file) => file,
-        // A folder that takes no new files may still let this one be written. Any other failure (a full disk) must
-        // not: writing in place empties the old page first.
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return std::fs::write(&target, page),
-        Err(e) => return Err(e),
-    };
-    let old = std::fs::metadata(&target).ok();
-    old.map_or(Ok(()), |m| file.set_permissions(m.permissions()))
-        .and_then(|()| file.write_all(page.as_bytes()))
-        .and_then(|()| file.sync_all())
-        .and_then(|()| std::fs::rename(&tmp, &target))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
-}
-
 enum Saved {
     Yes,
     /// An untitled text: a name is needed first.
@@ -1736,7 +1693,7 @@ fn answer(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, choice: i32) {
     match decide(pending, choice) {
         Answer::Nothing => {}
         Answer::OpenTail(path) => show_opened(app, ui, &path, Tabs::open_tail),
-        Answer::Trash(rel) => trash_row(app, ui, &rel),
+        Answer::Trash(rel) => trash_row(app, weak, &rel),
         Answer::Export { doc, embed } => export_to(app, weak, doc, embed),
         Answer::Close(id) => {
             if let Some(i) = app.tabs.index_of(id) {
@@ -1943,47 +1900,6 @@ fn tree_clicked(app: &mut App, ui: &Main, rel: &str, is_dir: bool) {
     }
     let path = p.root.join(rel);
     open_path(app, ui, &path);
-}
-
-/// A `file://` URI with everything that is not plain escaped, so a name cannot end the quoted text `gdbus` is given.
-fn file_uri(path: &Path) -> String {
-    const KEEP: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-        .remove(b'/')
-        .remove(b'-')
-        .remove(b'.')
-        .remove(b'_')
-        .remove(b'~');
-    let bytes = path.as_os_str().as_encoded_bytes();
-    format!("file://{}", percent_encoding::percent_encode(bytes, KEEP))
-}
-
-/// A folder opens in the file manager; a file is shown selected in its folder (the FileManager1 D-Bus interface).
-/// Without that service (or its permission in a sandbox) the folder opens. A file itself is never handed to
-/// `xdg-open`: it would open it, or run what handles it.
-fn show_in_files(path: PathBuf) {
-    std::thread::spawn(move || {
-        if !path.is_dir() {
-            let shown = std::process::Command::new("gdbus")
-                .args(["call", "--session", "--dest", "org.freedesktop.FileManager1"])
-                .args(["--object-path", "/org/freedesktop/FileManager1"])
-                .args(["--method", "org.freedesktop.FileManager1.ShowItems"])
-                .arg(format!("['{}']", file_uri(&path)))
-                .arg("")
-                .output()
-                .is_ok_and(|o| o.status.success());
-            if shown {
-                return;
-            }
-        }
-        let folder = if path.is_dir() {
-            Some(path.as_path())
-        } else {
-            path.parent()
-        };
-        if let Some(folder) = folder {
-            spawn_reaped(std::process::Command::new("xdg-open").arg(folder));
-        }
-    });
 }
 
 /// The tree's walking keys; anything else is not the tree's.
@@ -2264,26 +2180,37 @@ fn ask_delete(app: &mut App, ui: &Main, rel: &str) {
     ui.set_confirm_kind(4);
 }
 
-/// `gio` asks the Trash portal inside a Flatpak. When it fails nothing is deleted: there is no permanent fallback.
-/// shortcut: runs on the window's thread (normally a quick rename); move to a thread if a slow mount freezes it.
-fn trash_row(app: &mut App, ui: &Main, rel: &str) {
+/// Moves the row to the Trash on a thread (a slow mount or a silent portal must not freeze the window); the tabs and
+/// the tree change when `Event::Trashed` comes back.
+fn trash_row(app: &mut App, weak: &slint::Weak<Main>, rel: &str) {
     let Some(p) = &app.project else { return };
-    let path = p.root.join(rel);
-    let output = std::process::Command::new("gio")
-        .args(["trash", "--"])
-        .arg(&path)
-        .output();
-    let why = match output {
-        Ok(o) if o.status.success() => None,
-        Ok(o) => Some(String::from_utf8_lossy(&o.stderr).trim().to_string()),
-        Err(e) => Some(format!("gio: {e}")),
-    };
-    if let Some(why) = why {
-        let name = file_name(&path).into();
+    let (path, rel, weak) = (p.root.join(rel), rel.to_string(), weak.clone());
+    std::thread::spawn(move || {
+        let result = system::trash(&path);
+        post(&weak, Event::Trashed { path, rel, result });
+    });
+}
+
+/// A failed `gio trash` for a path that is no longer there is not a failure: the same row was asked twice, or another
+/// program removed it first.
+fn gone_is_done(path: &Path, result: Result<(), String>) -> Result<(), String> {
+    result.or_else(|why| {
+        if path.symlink_metadata().is_err() {
+            Ok(())
+        } else {
+            Err(why)
+        }
+    })
+}
+
+/// The Trash answered for `rel`: on success its tabs close (those without unsaved changes) and the row goes.
+fn trashed(app: &mut App, ui: &Main, path: &Path, rel: &str, result: Result<(), String>) {
+    if let Err(why) = gone_is_done(path, result) {
+        let name = file_name(path).into();
         return notice(ui, ui.global::<Tr>().invoke_trash_failed(name, why.into()));
     }
     remember_scroll(app, ui);
-    app.tabs.close_clean_under(&path);
+    app.tabs.close_clean_under(path);
     if let Some(p) = &mut app.project {
         p.remove(rel);
     }
@@ -2405,6 +2332,7 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 post(&weak, Event::Exported { path, error });
             });
         }
+        Event::Trashed { path, rel, result } => trashed(app, ui, &path, &rel, result),
         Event::Exported { path, error } => {
             let (tr, name) = (ui.global::<Tr>(), file_name(&path).into());
             match error {
@@ -2570,48 +2498,6 @@ fn zoomed(key: &str, size: i32) -> Option<i32> {
     Some(size.clamp(FONT_SIZES.0 as i32, FONT_SIZES.1 as i32))
 }
 
-/// The desktop's monospace font. Slint takes one family name, not the generic `monospace`, so ask fontconfig.
-fn monospace_family() -> String {
-    std::process::Command::new("fc-match")
-        .args(["-f", "%{family[0]}", "monospace"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .filter(|f| !f.trim().is_empty())
-        .unwrap_or_else(|| "DejaVu Sans Mono".into())
-}
-
-/// The desktop's color emoji font, asked the way Pango does (the emoji language tag), so a user's own choice in
-/// fontconfig is honored. Empty when fontconfig cannot say: emoji then use the text font and Slint's fallback.
-fn emoji_family() -> String {
-    std::process::Command::new("fc-match")
-        .args(["-f", "%{family[0]}", ":lang=und-zsye"])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|f| f.trim().to_string())
-        .unwrap_or_default()
-}
-
-/// The installed monospace families, sorted, for the font picker.
-fn mono_families() -> Vec<String> {
-    let out = std::process::Command::new("fc-list")
-        .args([":spacing=mono", "family"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-        .unwrap_or_default();
-    // A line is "Family,Alias": the first name is the family.
-    let mut names: Vec<String> = out
-        .lines()
-        .filter_map(|l| l.split(',').next())
-        .map(|n| n.replace("\\-", "-").trim().to_string())
-        .filter(|n| !n.is_empty())
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    names
-}
-
 /// The files and folders on the command line: options are skipped, and after `--` everything is a name.
 fn file_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<PathBuf> {
     let mut only_names = false;
@@ -2708,28 +2594,6 @@ fn route_arguments(args: &[PathBuf]) -> Option<(Option<PathBuf>, Vec<PathBuf>)> 
     Some((dir, local))
 }
 
-/// One `org.gnome.desktop.interface` value from the desktop's settings portal, as gdbus prints it (`(<<'Yaru'>>,)`).
-/// Same code as FastApiClient.
-fn portal_setting(key: &str) -> Option<String> {
-    let out = std::process::Command::new("gdbus")
-        .args(["call", "--session", "--dest", "org.freedesktop.portal.Desktop"])
-        .args(["--object-path", "/org/freedesktop/portal/desktop"])
-        .args([
-            "--method",
-            "org.freedesktop.portal.Settings.Read",
-            "org.gnome.desktop.interface",
-            key,
-        ])
-        .output()
-        .ok()?;
-    let text = String::from_utf8(out.stdout).ok()?;
-    let v = match text.split('\'').nth(1) {
-        Some(s) => s.to_string(),
-        None => text.chars().filter(char::is_ascii_digit).collect(),
-    };
-    (out.status.success() && !v.is_empty() && v.len() < 64 && !v.contains('/')).then_some(v)
-}
-
 /// In the Flatpak the host's `icons/default` is a symlink into /etc, which the sandbox cannot follow, so the cursor
 /// loader finds no theme and shows a plain arrow for the resize and text pointers. Name the user's theme explicitly
 /// (the host icon directories are shared and on `XCURSOR_PATH`, see the manifest).
@@ -2819,15 +2683,18 @@ fn main() {
     });
     // shortcut: a chosen font that was uninstalled falls back to Slint's default, not the system monospace; upgrade
     // by checking it against `mono_families()` here if that ever bites.
-    ui.set_font_family(
-        if settings.font_family.is_empty() {
+    // Two fontconfig runs of ~35 ms each: side by side, not one after the other, before the window shows.
+    let (family, emoji) = std::thread::scope(|s| {
+        let emoji = s.spawn(emoji_family);
+        let family = if settings.font_family.is_empty() {
             monospace_family()
         } else {
             settings.font_family.clone()
-        }
-        .into(),
-    );
-    ui.set_emoji_family(emoji_family().into());
+        };
+        (family, emoji.join().unwrap_or_default())
+    });
+    ui.set_font_family(family.into());
+    ui.set_emoji_family(emoji.into());
     ui.set_ligatures(settings.ligatures);
     ui.set_show_leading(settings.show_leading);
     ui.set_show_inner(settings.show_inner);
@@ -3874,27 +3741,12 @@ mod tests {
     }
 
     #[test]
-    fn an_export_leaves_the_folder_as_it_was() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("fastedit-export-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        write_page(&dir.join("a.html"), "x").unwrap();
-        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
-        // Replacing keeps the page's own permissions and leaves no temporary file.
-        let page = dir.join("a.html");
-        std::fs::set_permissions(&page, std::fs::Permissions::from_mode(0o640)).unwrap();
-        write_page(&page, "y").unwrap();
-        assert_eq!(std::fs::read_to_string(&page).unwrap(), "y");
-        assert_eq!(std::fs::metadata(&page).unwrap().permissions().mode() & 0o777, 0o640);
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
-        // A read-only page stays. Root may write anything, so there is nothing to check then.
-        std::fs::set_permissions(&page, std::fs::Permissions::from_mode(0o440)).unwrap();
-        if std::fs::OpenOptions::new().write(true).open(&page).is_err() {
-            assert!(write_page(&page, "z").is_err());
-            assert_eq!(std::fs::read_to_string(&page).unwrap(), "y");
-        }
-        let _ = std::fs::remove_dir_all(dir);
+    fn a_failed_trash_of_a_path_that_is_gone_counts_as_done() {
+        let here = std::env::current_exe().unwrap();
+        let missing = here.with_file_name("fastedit-no-such-file");
+        assert_eq!(gone_is_done(&missing, Err("gone".into())), Ok(()));
+        assert_eq!(gone_is_done(&here, Err("busy".into())), Err("busy".into()));
+        assert_eq!(gone_is_done(&here, Ok(())), Ok(()));
     }
 
     #[test]
@@ -4021,11 +3873,6 @@ mod tests {
         create_on_disk(&d, "docs/sub", true).unwrap();
         assert!(d.join("docs/b.md").is_file() && d.join("docs/sub").is_dir());
         std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn a_file_uri_cannot_break_out_of_the_quotes() {
-        assert_eq!(file_uri(Path::new("/a b/it's].md")), "file:///a%20b/it%27s%5D.md");
     }
 
     #[test]
