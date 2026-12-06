@@ -380,6 +380,9 @@ pub struct Doc {
     pub path: Option<PathBuf>,
     /// For a recovered text: the file it was, which it is deliberately not tied to.
     pub recovered_from: Option<PathBuf>,
+    /// The text came back from a crash into this file's own tab: the window says so until it is saved, reloaded or
+    /// dismissed.
+    pub recovered: bool,
     /// The version the file had when it was read or last written.
     pub disk_version: Option<DiskVersion>,
     // Distinguishes a ctime-only metadata change (chmod, unlinking a hard link) from a write with restored mtime.
@@ -457,6 +460,7 @@ impl Doc {
             editor,
             path: None,
             recovered_from: None,
+            recovered: false,
             disk_version: None,
             disk_hash: None,
             warned: None,
@@ -542,6 +546,20 @@ impl Doc {
         }
         doc.recovered_from = from;
         doc
+    }
+
+    /// Puts a crash's text into this tab of the same file, as an edit (Ctrl+Z brings the disk text back), saving in
+    /// `format`. False, and nothing changed, when it would change nothing or this text cannot be edited.
+    pub fn take_recovered(&mut self, text: &str, format: &Format) -> bool {
+        if self.editor.buf.read_only || self.partial.is_some() || text == self.editor.buf.text() {
+            return false;
+        }
+        self.editor.replace_all_text(text);
+        self.editor.buf.mark_modified();
+        (self.crlf, self.bom, self.encoding) = (format.crlf, format.bom, format.encoding);
+        self.part_utf8 = format.part_utf8;
+        self.recovered = true;
+        true
     }
 
     /// The name the Save dialog starts with.
@@ -752,6 +770,7 @@ impl Doc {
         }
         // The text is the disk's, whatever it was before.
         self.editor.buf.mark_saved();
+        self.recovered = false;
         self.disk_version = Some(reload.version);
         self.warned = None;
         if let Some(path) = &self.path {
@@ -1020,6 +1039,7 @@ impl Doc {
         self.own_eol &= crlf != self.eol_default().0;
         self.lone_cr = false;
         self.mixed_eol = false;
+        self.recovered = false;
         self.editor.buf.mark_saved();
         Ok(())
     }
@@ -1549,6 +1569,22 @@ mod tests {
         doc.editor.buf.redo();
         assert_eq!(doc.editor.buf.text(), "new\n");
         assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn a_crashs_text_goes_into_the_files_own_tab_and_undo_gives_the_disk_back() {
+        let d = dir("take-recovered");
+        let path = d.join("a.txt");
+        fs::write(&path, "disk\n").unwrap();
+        let mut doc = Doc::open(&path, 80).unwrap();
+        let format = doc.format();
+        assert!(!doc.take_recovered("disk\n", &format), "nothing to bring back");
+        assert!(doc.take_recovered("typed\n", &format));
+        assert!(doc.recovered && doc.is_dirty());
+        assert_eq!(doc.path.as_deref(), Some(path.as_path()));
+        doc.editor.buf.undo();
+        assert_eq!(doc.editor.buf.text(), "disk\n");
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

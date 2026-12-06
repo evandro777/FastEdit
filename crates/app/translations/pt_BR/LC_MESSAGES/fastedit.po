@@ -56,6 +56,10 @@ msgid "Unsaved text from last time is back in new tabs: save or close them. {}"
 msgstr "O texto não salvo da última vez voltou em novas abas: salve ou feche. {}"
 
 msgctxt "Tr"
+msgid "{} has unsaved text from last time. Save it, or reload the file and lose it."
+msgstr "{} tem texto não salvo da última vez. Salve, ou recarregue o arquivo e perca esse texto."
+
+msgctxt "Tr"
 msgid "No heading"
 msgstr "Sem título"
 

@@ -36,6 +36,16 @@ pub(super) fn update_disk_notice(app: &mut App, ui: &Main) {
             DiskIssue::Failed(_, OpenError::Io(error)) => tr.invoke_disk_unreadable(name, error.into()),
         };
     }
+    // Nothing wrong on disk: a text that came back from a crash says so, and can be thrown away for the disk's.
+    if message.is_empty()
+        && let Some(doc) = active.active()
+        && doc.recovered
+        && doc.is_dirty()
+    {
+        message = ui.global::<Tr>().invoke_recovered_here(doc.title().into());
+        can_reload = true;
+        discard_reload = true;
+    }
     ui.set_disk_notice(message);
     ui.set_disk_can_reload(can_reload);
     ui.set_disk_discard_reload(discard_reload);
@@ -57,6 +67,32 @@ pub(super) fn probe_disk(app: &App, ui: &Main, id: u64, manual: bool) {
         read: (manual || !doc.is_dirty()) && (manual || ui.get_auto_reload()),
         manual,
     });
+}
+
+/// The button of a text that came back from a crash: the disk's text replaces it. The watcher would find the file
+/// unchanged, so the file is read here and goes the way of any other reload. A file that changed meanwhile is probed.
+pub(super) fn reload_recovered(app: &mut App, ui: &Main, id: u64) {
+    let Some(doc) = app.tabs.docs().iter().find(|doc| doc.id == id) else {
+        return;
+    };
+    let (Some(path), Some(version)) = (doc.path.clone(), doc.disk_version) else {
+        return probe_disk(app, ui, id, true);
+    };
+    let limit = app.tabs.limit();
+    let request = watch::Request {
+        id,
+        path: path.clone(),
+        revision: doc.editor.buf.revision(),
+        loaded: doc.disk_version,
+        limit,
+        tail: doc.partial,
+        read: true,
+        manual: true,
+    };
+    match Reload::read(&path, version, limit, doc.partial) {
+        Ok(Some(reload)) => apply_disk_probe(app, ui, request, watch::Outcome::Read(reload)),
+        _ => probe_disk(app, ui, id, true),
+    }
 }
 
 /// What a probe's answer asks of the window.
@@ -120,6 +156,8 @@ pub(super) fn apply_disk_probe(app: &mut App, ui: &Main, request: watch::Request
                 };
                 doc.editor.restore_caret(line, col);
             }
+            // The tab's modified mark and the title: a reload that discards edits makes the tab clean.
+            refresh_bars(app, ui);
             if active {
                 refresh_editor(app, ui);
                 refresh_view(app, ui);

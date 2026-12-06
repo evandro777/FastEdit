@@ -165,6 +165,7 @@ export global Tr {
     public pure function mixed-eol(name: string) -> string { return @tr("{}: it mixes line endings; saving will make them all the same.", name); }
     public pure function too-many-files(max: string) -> string { return @tr("This folder is too big: only the first {} files are listed.", max); }
     public pure function recovered(from: string) -> string { return @tr("Unsaved text from last time is back in new tabs: save or close them. {}", from); }
+    public pure function recovered-here(name: string) -> string { return @tr("{} has unsaved text from last time. Save it, or reload the file and lose it.", name); }
     public pure function thousands() -> string { return @tr("thousands separator" => ","); }
     public pure function too-big(name: string, mb: int) -> string { return @tr("{} is larger than {} MB, so it was not opened.", name, mb); }
     public pure function too-big-title(name: string, mb: int) -> string { return @tr("{} is over {} MB", name, mb); }

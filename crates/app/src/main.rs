@@ -41,7 +41,7 @@ mod prefs;
 mod quick;
 mod watch;
 
-use disk::{DiskIssue, apply_disk_probe, probe_disk, update_disk_notice};
+use disk::{DiskIssue, apply_disk_probe, probe_disk, reload_recovered, update_disk_notice};
 use quick::{
     grep_open, grep_run, grep_start, headings_list, headings_open, open_heading, open_hit, problems_list,
     problems_open, quick_open, quick_search, requery, show_hits, types_list, types_open,
@@ -2970,7 +2970,7 @@ fn main() {
             a.tabs.activate(i);
         }
         // Nothing asked for and nothing restored: the person starts typing at once.
-        if settings.start_empty && !fixture_run && folder.is_none() && files.is_empty() && recovered.is_empty() {
+        if settings.start_empty && !fixture_run && folder.is_none() && files.is_empty() && a.tabs.is_empty() {
             let doc = Doc::untitled(a.cols);
             a.tabs.add(doc);
         }
@@ -3035,9 +3035,18 @@ fn wire_events(ui: &Main, app: &Rc<RefCell<App>>) {
     ui.on_reload_disk({
         let (weak, app) = (weak.clone(), app.clone());
         move || {
-            let app = app.borrow();
-            if let Some(doc) = app.tabs.docs().get(app.tabs.active_index()) {
-                probe_disk(&app, &weak.unwrap(), doc.id, true);
+            let mut app = app.borrow_mut();
+            let Some(doc) = app.tabs.docs().get(app.tabs.active_index()) else {
+                return;
+            };
+            let (id, recovered) = (
+                doc.id,
+                doc.recovered && !matches!(app.disk_issues.get(&doc.id), Some((_, false))),
+            );
+            if recovered {
+                reload_recovered(&mut app, &weak.unwrap(), id);
+            } else {
+                probe_disk(&app, &weak.unwrap(), id, true);
             }
         }
     });
@@ -3049,6 +3058,11 @@ fn wire_events(ui: &Main, app: &Rc<RefCell<App>>) {
                 && let Some((_, dismissed)) = app.disk_issues.get_mut(&id)
             {
                 *dismissed = true;
+            } else {
+                let active = app.tabs.active_index();
+                if let Some(doc) = app.tabs.doc_mut(active) {
+                    doc.recovered = false;
+                }
             }
             update_disk_notice(&mut app, &weak.unwrap());
         }
@@ -3751,13 +3765,23 @@ fn recover(app: &mut App) -> Vec<Option<PathBuf>> {
     app.recovery = Recovery::new();
     let cols = app.cols;
     let found = app.recovery.as_mut().map(|r| r.claim(cols)).unwrap_or_default();
-    found
-        .into_iter()
-        .map(|(doc, path)| {
+    let mut untitled = Vec::new();
+    for (doc, path) in found {
+        // Into the file's own tab when it can be read and edited; else a new untitled tab, so nothing is lost.
+        let taken = path.as_deref().is_some_and(|p| {
+            app.tabs.open(p, cols).is_ok()
+                && app
+                    .tabs
+                    .position_of(p, None)
+                    .and_then(|i| app.tabs.doc_mut(i))
+                    .is_some_and(|tab| tab.take_recovered(doc.editor.buf.text(), &doc.format()))
+        });
+        if !taken {
             app.tabs.add(doc);
-            path
-        })
-        .collect()
+            untitled.push(path);
+        }
+    }
+    untitled
 }
 
 /// `settings.language` for each entry of the Language selector: system, English, Português.
