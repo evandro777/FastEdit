@@ -63,6 +63,7 @@
                     <li>Font and ligature settings, and the saved window position.</li>
                     <li>Faster start, and the Trash and file reads no longer freeze the window.</li>
                     <li>.github and .vscode folders show in the file tree.</li>
+                    <li>Transforms: Uppercase, Lowercase, Title case, Sentence case and Toggle case</li>
                 </ul>
             </description>
         </release>
