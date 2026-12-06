@@ -9,7 +9,7 @@ use fastedit_core::{
     lint::Problem,
     markdown,
     project::{self, Hit, Project, TreeStep},
-    settings::{FONT_SIZES, Recent, Session, Settings},
+    settings::{FONT_SIZES, Recent, Recovery, Session, Settings},
 };
 use slint::winit_030::{
     EventResult, WinitWindowAccessor,
@@ -43,8 +43,8 @@ mod watch;
 
 use disk::{DiskIssue, apply_disk_probe, probe_disk, update_disk_notice};
 use quick::{
-    grep_open, grep_run, grep_start, open_hit, problems_list, problems_open, quick_open, quick_search, requery,
-    show_hits, types_list, types_open,
+    grep_open, grep_run, grep_start, headings_list, headings_open, open_heading, open_hit, problems_list,
+    problems_open, quick_open, quick_search, requery, show_hits, types_list, types_open,
 };
 
 /// Rows kept above and below the ones in view, so a fast scroll never shows an undrawn row.
@@ -69,6 +69,11 @@ enum Event {
         doc: u64,
         path: PathBuf,
         embed: bool,
+    },
+    /// The export finished writing `path`, or failed with `error`.
+    Exported {
+        path: PathBuf,
+        error: Option<String>,
     },
     Scanned {
         root: PathBuf,
@@ -110,6 +115,8 @@ enum Pending {
     OpenTail(PathBuf),
     /// Moving this tree row (its path below the project) to the Trash.
     Trash(String),
+    /// Exporting this document as HTML: the answer says what to do with its images.
+    Export(u64),
 }
 
 #[derive(Default)]
@@ -168,8 +175,12 @@ struct App {
     pasting: bool,
     /// Runs the lint once the typing has paused.
     lint_timer: slint::Timer,
+    /// Copies of the unsaved texts, for after a crash. None in fixture runs.
+    recovery: Option<Recovery>,
     /// Where each row of the problems list is in the text.
     problem_at: Vec<usize>,
+    /// Where each row of "Go to heading" is: a byte of the text, or a block of the Markdown view.
+    heading_at: Vec<usize>,
     /// The tree row the name dialog is about: what is renamed, or the row something new was asked on.
     renaming: String,
     /// What that dialog makes: 0 nothing (a rename), 1 a file, 2 a folder.
@@ -365,6 +376,17 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem
         role: s.role as i32,
         emoji: s.emoji,
     };
+    let fences = editor.fence_rows(from, to);
+    ui.set_fences(model(
+        fences
+            .into_iter()
+            .map(|rows| SelRect {
+                row: rows.start as i32,
+                col: 0,
+                len: rows.len() as i32,
+            })
+            .collect(),
+    ));
     let spans = editor.spans(from, to, ui.get_ligatures());
     ui.set_spans(model(spans.into_iter().map(span).collect()));
     let show = Whitespace {
@@ -434,6 +456,10 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem
         }
     });
     ui.set_lints(model(marks.collect()));
+    // The text may have moved under the pointer, as for the link below.
+    ui.set_lint_tip("".into());
+    let brackets = editor.bracket_pair().into_iter().flatten();
+    ui.set_brackets(model(brackets.flat_map(|at| sel_rects(at..at + 1)).collect()));
     ui.set_matches(model(found.into_iter().flat_map(sel_rects).collect()));
     // The text may have moved under the pointer; the next move finds the link again.
     ui.set_hovered(model(Vec::new()));
@@ -482,6 +508,14 @@ fn keep_session(app: &mut App) {
 
 /// The tab row, the window title and the status bar.
 fn refresh_chrome(app: &mut App, ui: &Main) {
+    if let Some(doc) = app.tabs.active() {
+        show_indent(doc, ui);
+    }
+    refresh_bars(app, ui);
+}
+
+/// `refresh_chrome` without the indent, for where `refresh_editor` follows and shows it.
+fn refresh_bars(app: &mut App, ui: &Main) {
     // Every change to the tabs passes through here.
     keep_session(app);
     ui.set_can_reopen(app.tabs.can_reopen());
@@ -513,12 +547,21 @@ fn refresh_chrome(app: &mut App, ui: &Main) {
                 .map_or(0, |n| project::file_kind(&n.to_string_lossy())),
         })
         .collect();
-    ui.set_tabs(model(tabs));
+    // Runs on every key: an unchanged strip is not built again.
+    if ui.get_tabs().iter().ne(tabs.iter().cloned()) {
+        ui.set_tabs(model(tabs));
+    }
     ui.set_active_tab(app.tabs.active_index() as i32);
     ui.set_has_doc(!app.tabs.is_empty());
     let markdown = app.tabs.active().is_some_and(|d| d.is_markdown());
     ui.set_can_view(markdown);
     ui.set_viewing(markdown && app.tabs.active().is_some_and(|d| d.view));
+    if let Some(doc) = app.tabs.active().filter(|d| d.view) {
+        let all = stats(doc.editor.buf.text());
+        ui.set_status_words(i32::try_from(all.words).unwrap_or(i32::MAX));
+        ui.set_status_words_shown(grouped(all.words, &ui.global::<Tr>().invoke_thousands()).into());
+        ui.set_status_minutes(reading_minutes(all.words));
+    }
     let mut parts = Vec::new();
     if let Some(doc) = app.tabs.active() {
         let name = if doc.title().is_empty() {
@@ -537,7 +580,6 @@ fn refresh_chrome(app: &mut App, ui: &Main) {
         ui.set_status_language(doc.editor.language().unwrap_or("").into());
         ui.set_status_encoding(doc.encoding_label().into());
         ui.set_status_line_ending(doc.line_ending_label().into());
-        show_indent(doc, ui);
         let (crlf, from) = doc.eol_default();
         ui.set_status_default_ending(if crlf { "CRLF" } else { "LF" }.into());
         ui.set_status_ending_from(from as i32);
@@ -639,13 +681,7 @@ fn refresh_editor(app: &mut App, ui: &Main) {
             let here = found
                 .iter()
                 .find(|p| line.contains(&p.range.start) || p.range.start == line.start);
-            let message = here.map(|p| {
-                let message = ui.global::<Tr>().invoke_lint(p.rule.into());
-                match p.rule {
-                    0 => message.to_string(),
-                    rule => format!("MD{rule:03} {message}"),
-                }
-            });
+            let message = here.map(|p| lint_text(ui, p));
             ui.set_lint_message(message.unwrap_or_default().into());
         }
         None => {
@@ -653,6 +689,9 @@ fn refresh_editor(app: &mut App, ui: &Main) {
             ui.set_lint_count(0);
             ui.set_lint_message("".into());
             ui.set_spans(model(Vec::new()));
+            ui.set_fences(model(Vec::new()));
+            ui.set_brackets(model(Vec::new()));
+            ui.set_lint_tip("".into());
             ui.set_broken(model(Vec::new()));
             ui.set_matches(model(Vec::new()));
             ui.set_selection(model(Vec::new()));
@@ -665,10 +704,53 @@ fn refresh_editor(app: &mut App, ui: &Main) {
     }
 }
 
+fn lint_text(ui: &Main, p: &Problem) -> String {
+    let message = ui.global::<Tr>().invoke_lint(p.rule.into());
+    match p.rule {
+        0 => message.to_string(),
+        rule => format!("MD{rule:03} {message}"),
+    }
+}
+
+/// Shows what the lint says about the mark at a visual row and column, or hides it.
+fn hover_lint(ui: &Main, doc: &Doc, row: usize, col: usize) {
+    let wrapped = doc.editor.wrapped();
+    let current = doc.linted == Some(doc.lint_key()) && row < wrapped.total_rows();
+    // A messy file has thousands of problems and the pointer moves often: only this row's are measured.
+    let bytes = wrapped.rows(row, row + 1).next().map_or(0..0, |r| r.bytes);
+    let near = |p: &&Problem| current && p.range.start <= bytes.end && p.range.end >= bytes.start;
+    let found = doc.problems.iter().filter(near).find_map(|p| {
+        // An empty problem (a blank line) is marked one column wide, as it is drawn.
+        let rects = if p.range.is_empty() {
+            let (r, c) = wrapped.locate(p.range.start);
+            vec![(r, c, 1)]
+        } else {
+            wrapped.selection_rects(p.range.clone(), row, row + 1)
+        };
+        rects
+            .into_iter()
+            .find(|&(r, c, len)| r == row && (c..c + len.max(1)).contains(&col))
+            .map(|(_, c, _)| (p, c))
+    });
+    if let Some((p, c)) = found {
+        ui.set_lint_tip_row(row as i32);
+        ui.set_lint_tip_col(c as i32);
+        ui.set_lint_tip(lint_text(ui, p).into());
+    } else {
+        ui.set_lint_tip("".into());
+    }
+}
+
+const MAX_IMAGE_PIXELS: u64 = 40_000_000;
+
 /// A WebP as width, height and RGBA bytes (the first frame of an animated one).
 fn decode_webp(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
     let (w, h) = decoder.dimensions();
+    // A few bytes can claim 16383x16383, over a gigabyte once decoded and copied.
+    if u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
+        return None;
+    }
     let mut buf = vec![0; decoder.output_buffer_size()?];
     decoder.read_image(&mut buf).ok()?;
     if decoder.has_alpha() {
@@ -748,20 +830,35 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
         Kind::Raw => (5, 0),
         Kind::List => (6, 0),
         Kind::Table => (7, 0),
+        // A paragraph; level 1 gives it the box's color.
+        Kind::Alert => (0, 1),
+        Kind::PageBreak => (8, 0),
     };
     let (text, dark) = match b.kind {
-        Kind::Text => (styled(&markdown::join_soft_breaks(&b.text)), styled("")),
+        Kind::Text | Kind::Alert => (styled(&markdown::join_soft_breaks(&b.text)), styled("")),
         Kind::Code => code_text(&b.lang, &b.text),
         _ => (styled(""), styled("")),
     };
-    // StyledText has no headings, no font weight and one font per block: a heading is a plain `Text` in a bigger size,
-    // with a leading emoji split off to be drawn in the emoji font. Its inline markup is dropped.
+    // StyledText has no headings and no font weight, only bold: a heading with a link or code is drawn bold by it.
+    let rich = matches!(b.kind, Kind::Heading(_))
+        .then(|| markdown::rich_heading(&b.text))
+        .flatten()
+        .and_then(|source| slint::StyledText::from_markdown(&source).ok());
+    // Any other heading is a plain `Text` in a bigger size, with a leading emoji split off to be drawn in the emoji
+    // font. Its inline markup is dropped, and so is the one font per block of StyledText.
     let heading_text = if matches!(b.kind, Kind::Heading(_)) {
         markdown::plain(&b.text)
     } else {
         String::new()
     };
-    let (lead, heading) = split_emoji(&heading_text);
+    // Split, a centered heading would leave its emoji behind at the left.
+    let (lead, heading) = if b.halign == 0 {
+        split_emoji(&heading_text)
+    } else {
+        ("", heading_text.as_str())
+    };
+    let is_rich = rich.is_some();
+    let text = rich.unwrap_or(text);
     // No network: a remote image, or one that does not load, shows its alt text.
     let image = (b.kind == Kind::Image)
         .then(|| image_path(dir, &b.url))
@@ -817,12 +914,23 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
     }
     ViewBlock {
         kind,
-        level: i32::from(level),
+        // An image's level is its asked-for width.
+        level: if b.kind == Kind::Image {
+            i32::from(b.width)
+        } else {
+            i32::from(level)
+        },
+        joins: b.joins,
         text,
         dark,
         rows: model(rows),
         lead: lead.into(),
-        plain: if matches!(b.kind, Kind::Text | Kind::List | Kind::Code) {
+        alert: i32::from(b.alert),
+        rich: is_rich,
+        halign: i32::from(b.halign),
+        link: b.link.into(),
+        // A code block's is what its Copy button takes.
+        plain: if matches!(b.kind, Kind::Text | Kind::Alert | Kind::List) {
             "".into()
         } else if matches!(b.kind, Kind::Heading(_)) {
             heading.into()
@@ -875,9 +983,30 @@ fn toggle_view(app: &mut App, ui: &Main) {
     ui.invoke_focus_editor();
 }
 
+/// Scrolls the view to the heading or footnote named `name`, once it is laid out.
+fn reveal_anchor(app: &mut App, ui: &Main, name: &str) {
+    let Some(doc) = app.tabs.active().filter(|d| d.view && d.is_markdown()) else {
+        return;
+    };
+    let name = decoded(name).to_lowercase();
+    let blocks = markdown::blocks(doc.editor.buf.text());
+    let Some(index) = blocks
+        .iter()
+        .position(|b| !name.is_empty() && b.anchor.to_lowercase() == name)
+    else {
+        return;
+    };
+    let weak = ui.as_weak();
+    // After `restore_scroll`'s own timer, when the view has just been built.
+    slint::Timer::single_shot(Duration::from_millis(60), move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.invoke_preview_reveal(index as i32);
+        }
+    });
+}
+
 /// The file a link in the text at `base` names; None for a place in that same text.
 fn link_path(base: Option<&Path>, url: &str) -> Option<PathBuf> {
-    // shortcut: no jump to a heading (#anchor), when someone misses it.
     let target = url.split(['#', '?']).next().filter(|t| !t.is_empty())?;
     let target = &*decoded(target);
     Some(
@@ -895,8 +1024,9 @@ fn open_link(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, url: &str) {
     }
     let viewing = app.tabs.active().is_some_and(|d| d.view);
     let base = app.tabs.active().and_then(|d| d.path.clone());
+    let fragment = url.split_once('#').map_or("", |(_, f)| f);
     let Some(path) = link_path(base.as_deref(), url) else {
-        return;
+        return reveal_anchor(app, ui, fragment);
     };
     if path.is_dir() {
         return open_folder(app, ui, weak, &path);
@@ -912,11 +1042,12 @@ fn open_link(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, url: &str) {
         refresh_chrome(app, ui);
         refresh_view(app, ui);
         ui.invoke_focus_editor();
+        reveal_anchor(app, ui, fragment);
     }
 }
 
 fn refresh(app: &mut App, ui: &Main) {
-    refresh_chrome(app, ui);
+    refresh_bars(app, ui);
     refresh_tree(app, ui);
     refresh_editor(app, ui);
     refresh_view(app, ui);
@@ -924,7 +1055,7 @@ fn refresh(app: &mut App, ui: &Main) {
 
 /// After the person changed the text or moved the caret: show it, and scroll to the caret.
 fn edited(app: &mut App, ui: &Main) {
-    refresh_chrome(app, ui);
+    refresh_bars(app, ui);
     refresh_editor(app, ui);
     refresh_completion(app, ui);
     ui.invoke_reveal();
@@ -1076,20 +1207,27 @@ fn arrive(app: &mut App, ui: &Main) {
     }
     // Said each time the tab is shown: at start-up a later file would otherwise clear it unseen.
     if let Some(doc) = app.tabs.active() {
-        let (tr, name) = (ui.global::<Tr>(), SharedString::from(doc.title()));
+        let tr = ui.global::<Tr>();
+        // A recovered tab has these warnings and no file name.
+        let name = match doc.title() {
+            title if title.is_empty() => tr.invoke_untitled(),
+            title => title.into(),
+        };
         if let Some(cut) = doc.partial {
             // The size it was cut to, whatever the preference says by now.
-            notice(ui, tr.invoke_opened_end(name, (cut >> 20) as i32));
+            warn(ui, tr.invoke_opened_end(name, (cut >> 20) as i32));
         } else if doc.editor.buf.read_only {
-            notice(ui, tr.invoke_opened_read_only(name));
+            warn(ui, tr.invoke_opened_read_only(name));
         } else if doc.lone_cr {
-            notice(ui, tr.invoke_lone_cr(name));
+            warn(ui, tr.invoke_lone_cr(name));
+        } else if doc.part_utf8 {
+            warn(ui, tr.invoke_part_utf8(name));
         } else if doc.suggest_utf8()
             && let Some(encoding) = doc.legacy_encoding()
         {
             offer_utf8(ui, doc.id, tr.invoke_opened_legacy(name, encoding.into()));
         } else if doc.mixed_eol {
-            notice(ui, tr.invoke_mixed_eol(name));
+            warn(ui, tr.invoke_mixed_eol(name));
         }
     }
     // The keyboard follows what is on screen (the text or the Markdown view), or it would stay with the hidden one.
@@ -1107,8 +1245,34 @@ fn activate(app: &mut App, ui: &Main, index: usize) {
     arrive(app, ui);
 }
 
+/// A failure.
 fn notice(ui: &Main, text: SharedString) {
+    toned(ui, 0, text);
+}
+
+/// Something to know before going on; nothing failed.
+fn warn(ui: &Main, text: SharedString) {
+    toned(ui, 1, text);
+}
+
+fn warn_too_many(ui: &Main) {
+    let tr = ui.global::<Tr>();
+    let max = grouped(project::MAX_FILES, &tr.invoke_thousands());
+    warn(ui, tr.invoke_too_many_files(max.into()));
+}
+
+/// `n` with `separator` between each three digits.
+fn grouped(n: usize, separator: &str) -> String {
+    if n < 1000 {
+        return n.to_string();
+    }
+    format!("{}{separator}{:03}", grouped(n / 1000, separator), n % 1000)
+}
+
+/// A notice in the tone of `notice-tone`.
+fn toned(ui: &Main, tone: i32, text: SharedString) {
     ui.set_notice_doc(0);
+    ui.set_notice_tone(tone);
     ui.set_notice(text);
 }
 
@@ -1178,6 +1342,34 @@ fn close_overlays(ui: &Main) {
     ui.set_goto_open(false);
     ui.set_stats_open(false);
     ui.set_quick_open(false);
+}
+
+/// Asks about the images before an HTML export of the open text.
+fn ask_export(app: &mut App, ui: &Main) {
+    let Some(id) = app.tabs.active().map(|d| d.id) else {
+        return;
+    };
+    close_overlays(ui);
+    let tr = ui.global::<Tr>();
+    app.pending = Pending::Export(id);
+    ui.set_confirm_title(tr.invoke_export_title());
+    ui.set_confirm_body(tr.invoke_export_question());
+    ui.set_confirm_discard("".into());
+    ui.set_confirm_save(tr.invoke_keep_links());
+    ui.set_confirm_kind(5);
+}
+
+/// The save dialog for the page of the document `id`; `embed` puts its local images inside.
+fn export_to(app: &mut App, weak: &slint::Weak<Main>, id: u64, embed: bool) {
+    let fallback = start_dir(app);
+    let Some(doc) = app.tabs.index_of(id).and_then(|i| app.tabs.docs().get(i)) else {
+        return;
+    };
+    let dir = doc.path.as_deref().and_then(Path::parent).map(Path::to_path_buf);
+    let stem = doc.path.as_deref().and_then(Path::file_stem);
+    let stem = stem.map(|s| s.to_string_lossy().into_owned());
+    let stem = stem.unwrap_or_else(|| doc.save_name().trim_end_matches(".md").to_string());
+    pick_export_path(weak.clone(), dir.or(fallback), id, stem, embed);
 }
 
 /// Asks whether to open the end of a file that is too big.
@@ -1332,9 +1524,44 @@ fn embedded_image(path: &Path) -> Option<String> {
     ))
 }
 
-/// Writes an exported page. Not `files::write_atomic`, which is for the app's private files and makes the folder 0700.
+/// Writes an exported page through a temporary file, so a failed write leaves the old page whole. Not
+/// `files::write_atomic`, which is for the app's private files and makes the folder 0700.
+/// shortcut: a replaced page keeps its permissions, not its owner, ACL or hard links; a symlink is followed.
 fn write_page(path: &Path, page: &str) -> std::io::Result<()> {
-    std::fs::write(path, page)
+    use std::io::Write;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let tmp = target.with_file_name(format!(
+        ".fastedit-export-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    // Renaming over a protected page would ignore its protection. Asked of the system, as `Doc::write` does.
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Err(e) = std::fs::OpenOptions::new()
+        .write(true)
+        // A pipe would wait for a reader for ever.
+        .custom_flags(rustix::fs::OFlags::NONBLOCK.bits() as i32)
+        .open(&target)
+        && e.kind() == std::io::ErrorKind::PermissionDenied
+    {
+        return Err(e);
+    }
+    let mut file = match std::fs::File::create_new(&tmp) {
+        Ok(file) => file,
+        // A folder that takes no new files may still let this one be written. Any other failure (a full disk) must
+        // not: writing in place empties the old page first.
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return std::fs::write(&target, page),
+        Err(e) => return Err(e),
+    };
+    let old = std::fs::metadata(&target).ok();
+    old.map_or(Ok(()), |m| file.set_permissions(m.permissions()))
+        .and_then(|()| file.write_all(page.as_bytes()))
+        .and_then(|()| file.sync_all())
+        .and_then(|()| std::fs::rename(&tmp, &target))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 enum Saved {
@@ -1461,19 +1688,62 @@ fn request_close(app: &mut App, ui: &Main, index: usize) {
     ui.set_confirm_kind(1);
 }
 
+/// What an answer to the question on screen asks for.
+#[derive(Debug, PartialEq)]
+enum Answer {
+    Nothing,
+    OpenTail(PathBuf),
+    Trash(String),
+    Export { doc: u64, embed: bool },
+    Close(u64),
+    SaveAndClose(u64),
+    Quit,
+    SaveAllAndQuit,
+}
+
+/// `choice`: 0 cancels, 1 is the question's other button ("Don't save"), 2 its main one. Apart from the window so a
+/// test can hold it: a mix-up here loses unsaved work.
+fn decide(pending: Pending, choice: i32) -> Answer {
+    match (pending, choice) {
+        (_, 0) => Answer::Nothing,
+        (Pending::Export(doc), 1 | 2) => Answer::Export {
+            doc,
+            embed: choice == 1,
+        },
+        // Only the question's own button: one these two do not have must never delete or open anything.
+        (Pending::OpenTail(path), 2) => Answer::OpenTail(path),
+        (Pending::Trash(rel), 2) => Answer::Trash(rel),
+        (Pending::CloseTab(id), 1) => Answer::Close(id),
+        (Pending::CloseTab(id), 2) => Answer::SaveAndClose(id),
+        (Pending::CloseWindow, 1) => Answer::Quit,
+        (Pending::CloseWindow, 2) => Answer::SaveAllAndQuit,
+        // Every kind is named, so a new question does not compile until its buttons are decided.
+        (
+            Pending::Nothing
+            | Pending::OpenTail(_)
+            | Pending::Trash(_)
+            | Pending::Export(_)
+            | Pending::CloseTab(_)
+            | Pending::CloseWindow,
+            _,
+        ) => Answer::Nothing,
+    }
+}
+
 fn answer(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, choice: i32) {
     ui.set_confirm_kind(0);
     let pending = std::mem::take(&mut app.pending);
-    match (pending, choice) {
-        (_, 0) | (Pending::Nothing, _) => {}
-        (Pending::OpenTail(path), _) => show_opened(app, ui, &path, Tabs::open_tail),
-        (Pending::Trash(rel), _) => trash_row(app, ui, &rel),
-        (Pending::CloseTab(id), 1) => {
+    match decide(pending, choice) {
+        Answer::Nothing => {}
+        Answer::OpenTail(path) => show_opened(app, ui, &path, Tabs::open_tail),
+        Answer::Trash(rel) => trash_row(app, ui, &rel),
+        Answer::Export { doc, embed } => export_to(app, weak, doc, embed),
+        Answer::Close(id) => {
             if let Some(i) = app.tabs.index_of(id) {
                 close_tab_now(app, ui, i);
             }
         }
-        (Pending::CloseTab(id), _) => match save_doc(app, ui, id) {
+        Answer::SaveAndClose(id) => match save_doc(app, ui, id) {
             Saved::Yes => {
                 if let Some(i) = app.tabs.index_of(id) {
                     close_tab_now(app, ui, i);
@@ -1491,11 +1761,11 @@ fn answer(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, choice: i32) {
             }
             Saved::No => refresh_chrome(app, ui),
         },
-        (Pending::CloseWindow, 1) => {
+        Answer::Quit => {
             app.closing = true;
             let _ = ui.hide();
         }
-        (Pending::CloseWindow, _) => {
+        Answer::SaveAllAndQuit => {
             if save_all(app, ui) {
                 app.closing = true;
                 let _ = ui.hide();
@@ -1591,8 +1861,11 @@ fn find_seed(selected: &str) -> Option<&str> {
 
 /// Ctrl+F, or Ctrl+H with `replacing`. A selection on one line is searched for; else the box has the last search.
 fn open_find(app: &mut App, ui: &Main, replacing: bool) {
-    // shortcut: no find in the Markdown view, when someone needs it there.
-    let Some(doc) = app.tabs.active().filter(|d| !d.view) else {
+    // The Markdown view cannot be searched: go to the text.
+    if app.tabs.active().is_some_and(|d| d.view) {
+        toggle_view(app, ui);
+    }
+    let Some(doc) = app.tabs.active() else {
         return;
     };
     let buf = &doc.editor.buf;
@@ -1736,29 +2009,34 @@ fn ask_goto(app: &mut App, ui: &Main) {
     }
 }
 
-fn doc_stats(s: Stats) -> DocStats {
-    let int = |n: usize| i32::try_from(n).unwrap_or(i32::MAX);
+fn doc_stats(s: Stats, separator: &str) -> DocStats {
+    let count = |n: usize| SharedString::from(grouped(n, separator));
     DocStats {
-        lines: int(s.lines),
-        words: int(s.words),
-        chars: int(s.chars),
-        chars_no_spaces: int(s.chars_no_spaces),
-        paragraphs: int(s.paragraphs),
-        bytes: int(s.bytes),
-        // About 200 words a minute, rounded: 0 reads as "Under 1 min".
-        minutes: int((s.words + 100) / 200),
+        lines: count(s.lines),
+        words: count(s.words),
+        chars: count(s.chars),
+        chars_no_spaces: count(s.chars_no_spaces),
+        paragraphs: count(s.paragraphs),
+        bytes: count(s.bytes),
+        minutes: reading_minutes(s.words),
     }
+}
+
+/// About 200 words a minute, rounded: 0 reads as "Under 1 min".
+fn reading_minutes(words: usize) -> i32 {
+    i32::try_from((words + 100) / 200).unwrap_or(i32::MAX)
 }
 
 fn ask_stats(app: &mut App, ui: &Main) {
     if let Some(doc) = app.tabs.active() {
         let buf = &doc.editor.buf;
         let selection = buf.selection();
-        ui.set_stats(doc_stats(stats(buf.text())));
+        let separator = ui.global::<Tr>().invoke_thousands();
+        ui.set_stats(doc_stats(stats(buf.text()), &separator));
         ui.set_stats_selected(selection.is_some());
         ui.set_selection_stats(
             selection
-                .map(|r| doc_stats(selection_stats(&buf.text()[r])))
+                .map(|r| doc_stats(selection_stats(&buf.text()[r]), &separator))
                 .unwrap_or_default(),
         );
         ui.set_stats_open(true);
@@ -1890,12 +2168,27 @@ fn rename_on_disk(root: &Path, old: &str, name: &str) -> std::io::Result<String>
         Some((dir, _)) => format!("{dir}/{name}"),
         None => name.to_string(),
     };
-    // `rename` would replace what is there without a word.
-    if std::fs::symlink_metadata(root.join(&new)).is_ok() {
-        return Err(std::io::ErrorKind::AlreadyExists.into());
-    }
-    std::fs::rename(root.join(old), root.join(&new))?;
+    rename_new(&root.join(old), &root.join(&new))?;
     Ok(new)
+}
+
+/// A rename that fails when `to` exists, where `rename` would replace it without a word. One system call, so a file
+/// another program (a sync) creates meanwhile is safe too.
+fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
+    use rustix::{
+        fs::{CWD, RenameFlags, renameat_with},
+        io::Errno,
+    };
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        // shortcut: a file system without the flag (some FUSE and network ones) is checked first, then renamed.
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
+            if std::fs::symlink_metadata(to).is_ok() {
+                return Err(std::io::ErrorKind::AlreadyExists.into());
+            }
+            std::fs::rename(from, to)
+        }
+        other => other.map_err(Into::into),
+    }
 }
 
 /// The tabs whose file is `path` or below it.
@@ -2095,19 +2388,29 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 .path
                 .as_deref()
                 .map_or_else(|| d.editor.name().to_string(), |p| file_name(p).to_string());
-            let image = |url: &str| {
-                image_path(dir.as_deref(), url)
-                    .filter(|_| embed)
-                    .and_then(|p| embedded_image(&p))
-            };
-            let width = ui.get_limit_width().then(|| ui.get_markdown_width());
-            let page = html::to_html(d.editor.buf.text(), &title, &export_css(width), image);
-            let tr = ui.global::<Tr>();
-            let text = match write_page(&path, &page) {
-                Ok(()) => tr.invoke_exported(file_name(&path).into()),
-                Err(e) => tr.invoke_export_failed(file_name(&path).into(), e.to_string().into()),
-            };
-            notice(ui, text);
+            let css = export_css(ui.get_limit_width().then(|| ui.get_markdown_width()));
+            let text = d.editor.buf.text().to_string();
+            // On a thread: reading and encoding big images would freeze the window.
+            // shortcut: closing the window meanwhile drops the export (the old page stays whole, but a hidden
+            // `.fastedit-export-*` file may be left beside it); join the thread on exit if that happens.
+            let weak = weak.clone();
+            std::thread::spawn(move || {
+                let image = |url: &str| {
+                    image_path(dir.as_deref(), url)
+                        .filter(|_| embed)
+                        .and_then(|p| embedded_image(&p))
+                };
+                let page = html::to_html(&text, &title, &css, image);
+                let error = write_page(&path, &page).err().map(|e| e.to_string());
+                post(&weak, Event::Exported { path, error });
+            });
+        }
+        Event::Exported { path, error } => {
+            let (tr, name) = (ui.global::<Tr>(), file_name(&path).into());
+            match error {
+                None => toned(ui, 2, tr.invoke_exported(name)),
+                Some(why) => notice(ui, tr.invoke_export_failed(name, why.into())),
+            }
         }
         Event::SaveAs { doc, path, close_after } => {
             set_lint(app, ui);
@@ -2135,7 +2438,7 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                         ui.invoke_focus_editor();
                     }
                     if also_open {
-                        notice(ui, ui.global::<Tr>().invoke_also_open(file_name(&path).into()));
+                        warn(ui, ui.global::<Tr>().invoke_also_open(file_name(&path).into()));
                     }
                 }
                 Some(Err(e)) => {
@@ -2171,7 +2474,7 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             else if app.project.as_ref().is_some_and(|p| p.root == root) {
                 // Only on the first scan: a rescan runs on every focus and would repeat it for ever.
                 if files.len() >= project::MAX_FILES {
-                    notice(ui, ui.global::<Tr>().invoke_too_many_files(project::MAX_FILES as i32));
+                    warn_too_many(ui);
                 }
                 let mut p = Project::new(root, files);
                 // Keep the folders the person opened while it was being read, and show the open file.
@@ -2659,14 +2962,65 @@ fn main() {
                 a.project = Some(p);
             }
         }
+        // After the last early return: a process that leaves must not take over another's unsaved text.
+        let asked = a.tabs.active().map(|d| d.id);
+        let recovered = if fixture_run { Vec::new() } else { recover(&mut a) };
+        // What was asked for or restored stays on screen; the recovered tabs wait beside it.
+        if let Some(i) = asked.and_then(|id| a.tabs.index_of(id)) {
+            a.tabs.activate(i);
+        }
         // Nothing asked for and nothing restored: the person starts typing at once.
-        if settings.start_empty && !fixture_run && folder.is_none() && files.is_empty() {
+        if settings.start_empty && !fixture_run && folder.is_none() && files.is_empty() && recovered.is_empty() {
             let doc = Doc::untitled(a.cols);
             a.tabs.add(doc);
         }
         refresh(&mut a, &ui);
+        if !recovered.is_empty() {
+            let from: Vec<String> = recovered.iter().flatten().map(|p| p.display().to_string()).collect();
+            warn(&ui, ui.global::<Tr>().invoke_recovered(from.join(", ").into()));
+        }
     }
+    // Its own timer, not the lint's: every kind of text, and while the typing goes on.
+    let recovery_timer = slint::Timer::default();
+    recovery_timer.start(slint::TimerMode::Repeated, RECOVERY_EVERY, {
+        let app = app.clone();
+        move || {
+            if let Ok(mut a) = app.try_borrow_mut() {
+                let a = &mut *a;
+                if let Some(recovery) = &mut a.recovery {
+                    recovery.sync(a.tabs.docs());
+                }
+            }
+        }
+    });
 
+    // The width, the scroll position or the font changed. Only a new width needs the text wrapped again.
+    let relayout = {
+        let (weak, app) = (weak.clone(), app.clone());
+        move || {
+            // A change that arrives while an event is being handled is picked up by the next one.
+            let Ok(mut a) = app.try_borrow_mut() else { return };
+            let ui = weak.unwrap();
+            a.cols = ui.get_cols().max(1) as usize;
+            refresh_editor(&mut a, &ui);
+        }
+    };
+    ui.on_layout_changed(relayout.clone());
+    // The first layout happens after this function sets things up, and a value that never changes has no change event.
+    slint::Timer::single_shot(Duration::from_millis(20), relayout);
+
+    wire_events(&ui, &app);
+    wire_editing(&ui, &app);
+    wire_window(&ui, &app);
+    wire_tabs(&ui, &app);
+    wire_tree(&ui, &app);
+    wire_search_and_dialogs(&ui, &app);
+    run(&ui, &app, settings, fixture_run);
+}
+
+/// What other threads send, and the notice about a file changed on disk.
+fn wire_events(ui: &Main, app: &Rc<RefCell<App>>) {
+    let weak = ui.as_weak();
     ui.on_thread_event({
         let (weak, app) = (weak.clone(), app.clone());
         move || {
@@ -2699,6 +3053,11 @@ fn main() {
             update_disk_notice(&mut app, &weak.unwrap());
         }
     });
+}
+
+/// Keys, text and the mouse in the editor.
+fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
+    let weak = ui.as_weak();
     ui.on_key({
         let (weak, app) = (weak.clone(), app.clone());
         move |text, ctrl, shift, alt| {
@@ -2790,22 +3149,7 @@ fn main() {
             match name.as_str() {
                 "file-type" => types_open(&mut a, &ui),
                 "stats" => ask_stats(&mut a, &ui),
-                "export-html" | "export-html-embed" => {
-                    let dir = a
-                        .tabs
-                        .active()
-                        .and_then(|d| d.path.as_deref()?.parent().map(Path::to_path_buf));
-                    let dir = dir.or_else(|| start_dir(&mut a));
-                    if let Some(doc) = a.tabs.active() {
-                        let stem = doc
-                            .path
-                            .as_deref()
-                            .and_then(Path::file_stem)
-                            .map(|s| s.to_string_lossy().into_owned());
-                        let stem = stem.unwrap_or_else(|| doc.save_name().trim_end_matches(".md").to_string());
-                        pick_export_path(weak.clone(), dir, doc.id, stem, name == "export-html-embed");
-                    }
-                }
+                "export-html" => ask_export(&mut a, &ui),
                 name => {
                     if let Some(doc) = a.tabs.active() {
                         doc.editor.action(name);
@@ -2832,6 +3176,7 @@ fn main() {
             // The pointer moved with no button down: underline the link under it.
             if kind == 3 {
                 let Some(doc) = a.tabs.active() else { return };
+                hover_lint(&weak.unwrap(), doc, r, c);
                 let wrapped = doc.editor.wrapped();
                 let rects: Vec<SelRect> = doc
                     .editor
@@ -2889,18 +3234,11 @@ fn main() {
             edited(&mut a, &weak.unwrap());
         }
     });
-    // The width, the scroll position or the font changed. Only a new width needs the text wrapped again.
-    let relayout = {
-        let (weak, app) = (weak.clone(), app.clone());
-        move || {
-            // A change that arrives while an event is being handled is picked up by the next one.
-            let Ok(mut a) = app.try_borrow_mut() else { return };
-            let ui = weak.unwrap();
-            a.cols = ui.get_cols().max(1) as usize;
-            refresh_editor(&mut a, &ui);
-        }
-    };
-    ui.on_layout_changed(relayout.clone());
+}
+
+/// Timers, the window's shortcuts and what opens things.
+fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
+    let weak = ui.as_weak();
     ui.on_lint_due({
         let (weak, app) = (weak.clone(), app.clone());
         move || {
@@ -2934,9 +3272,6 @@ fn main() {
             });
         }
     });
-    // The first layout happens after this function sets things up, and a value that never changes has no change event.
-    slint::Timer::single_shot(Duration::from_millis(20), relayout);
-
     // The shortcuts of the whole window.
     ui.on_app_key({
         let (weak, app) = (weak.clone(), app.clone());
@@ -2980,6 +3315,7 @@ fn main() {
             match ctrl_letter(&text) {
                 Some('e') if shift => problems_open(&mut a, &ui),
                 Some('e') => quick_open(&mut a, &ui),
+                Some('h') if shift && text != "\u{8}" => headings_open(&mut a, &ui),
                 Some('f') if shift => grep_open(&mut a, &ui),
                 Some('f') => open_find(&mut a, &ui, false),
                 // Backspace is the control code of H: Ctrl+Backspace must not open this.
@@ -3065,6 +3401,11 @@ fn main() {
             }
         }
     });
+}
+
+/// The tab strip, the status bar and the notice bar.
+fn wire_tabs(ui: &Main, app: &Rc<RefCell<App>>) {
+    let weak = ui.as_weak();
     ui.on_switch_tab({
         let (weak, app) = (weak.clone(), app.clone());
         move |i| activate(&mut app.borrow_mut(), &weak.unwrap(), i.max(0) as usize)
@@ -3140,6 +3481,11 @@ fn main() {
             }
         }
     });
+}
+
+/// The file tree and Go to line.
+fn wire_tree(ui: &Main, app: &Rc<RefCell<App>>) {
+    let weak = ui.as_weak();
     ui.on_tree_clicked({
         let (weak, app) = (weak.clone(), app.clone());
         move |rel, is_dir| tree_clicked(&mut app.borrow_mut(), &weak.unwrap(), &rel, is_dir)
@@ -3215,6 +3561,11 @@ fn main() {
         let (weak, app) = (weak.clone(), app.clone());
         move |rel, folder| ask_new(&mut app.borrow_mut(), &weak.unwrap(), &rel, folder)
     });
+}
+
+/// Find and replace, quick open, the questions and closing the window.
+fn wire_search_and_dialogs(ui: &Main, app: &Rc<RefCell<App>>) {
+    let weak = ui.as_weak();
     ui.on_find_changed({
         let (weak, app) = (weak.clone(), app.clone());
         move |q| {
@@ -3243,7 +3594,9 @@ fn main() {
         let (weak, app) = (weak.clone(), app.clone());
         move |q| {
             let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
-            if ui.get_quick_types() {
+            if ui.get_quick_headings() {
+                headings_list(&mut a, &ui, &q);
+            } else if ui.get_quick_types() {
                 types_list(&mut a, &ui, &q);
             } else if ui.get_quick_problems() {
                 problems_list(&mut a, &ui, &q);
@@ -3264,6 +3617,12 @@ fn main() {
         let (weak, app) = (weak.clone(), app.clone());
         move |i| {
             let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            if ui.get_quick_headings() {
+                if let Ok(i) = usize::try_from(i) {
+                    open_heading(&mut a, &ui, i);
+                }
+                return;
+            }
             if ui.get_quick_types() {
                 let like = usize::try_from(i).ok().and_then(|i| a.types.get(i).cloned());
                 if let Some(like) = like
@@ -3310,8 +3669,11 @@ fn main() {
         let (weak, app) = (weak.clone(), app.clone());
         move || request_window_close(&mut app.borrow_mut(), &weak.unwrap())
     });
+}
 
-    let (settings, saved) = prefs::wire(&ui, &app, settings, fixture_run);
+/// Preferences and the last handlers, then the window until it closes, and what is saved then.
+fn run(ui: &Main, app: &Rc<RefCell<App>>, settings: Settings, fixture_run: bool) {
+    let (settings, saved) = prefs::wire(ui, app, settings, fixture_run);
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.on_open_website(|| spawn_reaped(std::process::Command::new("xdg-open").arg(env!("CARGO_PKG_REPOSITORY"))));
     // Typing benchmark: FASTEDIT_BENCH=<keys> types that many characters in the middle of the open text and reports the
@@ -3321,7 +3683,7 @@ fn main() {
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
     {
-        let (weak, app) = (weak.clone(), app.clone());
+        let (weak, app) = (ui.as_weak(), app.clone());
         slint::Timer::single_shot(Duration::from_secs(4), move || {
             use slint::platform::WindowEvent;
             let ui = weak.unwrap();
@@ -3354,14 +3716,19 @@ fn main() {
         });
     }
     #[cfg(debug_assertions)]
-    fixtures::open_page(&ui, &app);
+    fixtures::open_page(ui, app);
     {
         let s = settings.borrow();
         instance::place(ui.window(), (s.width, s.height), s.x.zip(s.y), s.maximized);
     }
     ui.show().unwrap();
-    instance::activate_when_mapped(&ui);
+    instance::activate_when_mapped(ui);
     slint::run_event_loop().unwrap();
+    // The window was closed, so unsaved texts were asked about. A crash or a kill never gets here.
+    let recovery = app.borrow_mut().recovery.take();
+    if let Some(recovery) = recovery {
+        recovery.finish();
+    }
     // Normal exit only. A fixture run closed by hand must not overwrite the real file either.
     if fixture_run {
         return;
@@ -3374,6 +3741,23 @@ fn main() {
     }
     settings.theme = theme_name(ui.get_color_scheme_index()).into();
     settings.save_changes(&mut saved.borrow_mut());
+}
+
+/// How often the unsaved texts are copied: what a crash can lose.
+const RECOVERY_EVERY: Duration = Duration::from_secs(3);
+
+/// Opens what a window that crashed or was killed left unsaved. Returns the path each text had.
+fn recover(app: &mut App) -> Vec<Option<PathBuf>> {
+    app.recovery = Recovery::new();
+    let cols = app.cols;
+    let found = app.recovery.as_mut().map(|r| r.claim(cols)).unwrap_or_default();
+    found
+        .into_iter()
+        .map(|(doc, path)| {
+            app.tabs.add(doc);
+            path
+        })
+        .collect()
 }
 
 /// `settings.language` for each entry of the Language selector: system, English, Português.
@@ -3423,6 +3807,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn html_in_a_paragraph_does_not_show_it_as_source() {
+        let src = "a<br>b <b>c</b> <kbd>K</kbd> <span>s</span><!-- x --> <u>u</u>\n\n| a<br>b |\n|---|\n";
+        let blocks = markdown::blocks(src);
+        let listy = markdown::blocks("a<br>- b\n\n| - a<br>- b |\n|---|\n");
+        for text in [
+            &blocks[0].text,
+            &blocks[1].rows[0][0],
+            &listy[0].text,
+            &listy[1].rows[0][0],
+        ] {
+            assert!(slint::StyledText::from_markdown(text).is_ok(), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_heading_with_a_link_or_code_is_one_styled_text_can_draw() {
+        for src in [
+            "# A [b](c.md) `d`",
+            "## **x** [y](z)",
+            "# <a href=\"u.md\">T</a> <b>b</b>",
+        ] {
+            let text = markdown::rich_heading(&markdown::blocks(src)[0].text).unwrap();
+            assert!(slint::StyledText::from_markdown(&text).is_ok(), "{text:?}");
+        }
+        assert_eq!(markdown::rich_heading("plain *one*"), None);
+    }
+
+    #[test]
     fn only_names_that_arrive_whole_are_sent_to_another_window() {
         use std::os::unix::ffi::OsStrExt;
         assert_eq!(open_command(Path::new("/a/é .md")).as_deref(), Some("open /a/é .md"));
@@ -3445,7 +3857,45 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         write_page(&dir.join("a.html"), "x").unwrap();
         assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
+        // Replacing keeps the page's own permissions and leaves no temporary file.
+        let page = dir.join("a.html");
+        std::fs::set_permissions(&page, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_page(&page, "y").unwrap();
+        assert_eq!(std::fs::read_to_string(&page).unwrap(), "y");
+        assert_eq!(std::fs::metadata(&page).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        // A read-only page stays. Root may write anything, so there is nothing to check then.
+        std::fs::set_permissions(&page, std::fs::Permissions::from_mode(0o440)).unwrap();
+        if std::fs::OpenOptions::new().write(true).open(&page).is_err() {
+            assert!(write_page(&page, "z").is_err());
+            assert_eq!(std::fs::read_to_string(&page).unwrap(), "y");
+        }
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn only_the_save_button_saves_and_only_the_discard_button_discards() {
+        let all = |p: fn() -> Pending| [0, 1, 2, 3].map(|c| decide(p(), c));
+        use Answer::*;
+        assert_eq!(
+            all(|| Pending::CloseTab(7)),
+            [Nothing, Close(7), SaveAndClose(7), Nothing]
+        );
+        assert_eq!(all(|| Pending::CloseWindow), [Nothing, Quit, SaveAllAndQuit, Nothing]);
+        assert_eq!(
+            all(|| Pending::Trash("a".into())),
+            [Nothing, Nothing, Trash("a".into()), Nothing]
+        );
+        assert_eq!(
+            all(|| Pending::OpenTail("a".into())),
+            [Nothing, Nothing, OpenTail("a".into()), Nothing]
+        );
+        let export = |embed| Export { doc: 7, embed };
+        assert_eq!(
+            all(|| Pending::Export(7)),
+            [Nothing, export(true), export(false), Nothing]
+        );
+        assert_eq!(all(|| Pending::Nothing), [Nothing, Nothing, Nothing, Nothing]);
     }
 
     #[test]
@@ -3476,6 +3926,12 @@ mod tests {
         assert_eq!((w, h, rgba.len()), (3, 2, 3 * 2 * 4));
         assert_eq!(&rgba[..4], &[255, 0, 0, 255]);
         assert!(decode_webp(b"not an image").is_none());
+        // The same file claiming 16383x16383: read as a header, refused before the pixels are asked for.
+        let mut huge = webp;
+        huge[21..25].copy_from_slice(&[0xfe, 0xbf, 0xff, 0x0f]);
+        let header = image_webp::WebPDecoder::new(std::io::Cursor::new(&huge[..])).unwrap();
+        assert_eq!(header.dimensions(), (16383, 16383));
+        assert!(decode_webp(&huge).is_none());
     }
 
     #[test]
@@ -3655,6 +4111,18 @@ mod tests {
     }
 
     #[test]
+    fn digits_are_grouped_by_three() {
+        for (n, shown) in [
+            (999, "999"),
+            (1000, "1.000"),
+            (100_000, "100.000"),
+            (1_234_007, "1.234.007"),
+        ] {
+            assert_eq!(grouped(n, "."), shown);
+        }
+    }
+
+    #[test]
     fn the_home_folder_is_written_as_a_tilde() {
         let home = Some(Path::new("/home/ana"));
         assert_eq!(tilde(Path::new("/home/ana/notes/a.md"), home), "~/notes/a.md");
@@ -3665,7 +4133,7 @@ mod tests {
 
     #[test]
     fn the_exported_page_is_narrow_only_when_asked() {
-        assert!(!export_css(None).contains("body{max-width"));
+        assert!(!export_css(None).contains("margin:0 auto"));
         assert!(export_css(Some(80)).contains("body{max-width:40em;margin:0 auto}"));
         assert!(export_css(Some(95)).contains("body{max-width:47.5em;margin:0 auto}"));
     }

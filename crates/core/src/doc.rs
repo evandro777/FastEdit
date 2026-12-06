@@ -107,8 +107,9 @@ pub enum SaveError {
 }
 
 /// How the file's bytes spell its text, so a save writes it back the same way.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
 enum Encoding {
+    #[default]
     Utf8,
     Cp1252,
     /// Always with a byte order mark: without one it cannot be told from binary.
@@ -161,9 +162,17 @@ struct Contents {
     mixed_eol: bool,
     /// A binary, or text that could not be written back: only shown.
     read_only: bool,
+    /// Read as Windows-1252, yet parts of it are UTF-8: converting would encode those twice.
+    part_utf8: bool,
 }
 
 fn contents(bytes: Vec<u8>) -> Contents {
+    // shortcut: a real Windows-1252 file with such a pair (`É` then a no-break space) is not offered the conversion
+    // either; count valid against invalid sequences if that comes up.
+    let part_utf8 = !bytes.starts_with(&[0xff, 0xfe])
+        && !bytes.starts_with(&[0xfe, 0xff])
+        && std::str::from_utf8(&bytes).is_err()
+        && bytes.utf8_chunks().any(|chunk| !chunk.valid().is_ascii());
     let (mut text, encoding, whole) = decode(bytes);
     let bom = encoding == Encoding::Utf8 && text.starts_with('\u{feff}');
     if bom {
@@ -179,6 +188,7 @@ fn contents(bytes: Vec<u8>) -> Contents {
         text,
         encoding,
         bom,
+        part_utf8,
     }
 }
 
@@ -353,9 +363,23 @@ fn overwrite(path: &Path, bytes: &[u8]) -> std::io::Result<Option<DiskVersion>> 
     Ok(file.metadata().ok().as_ref().map(DiskVersion::from))
 }
 
+/// What a save needs besides the text, so a recovered text is written back as its file was.
+#[derive(Default, Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Format {
+    name: String,
+    crlf: bool,
+    bom: bool,
+    encoding: Encoding,
+    /// Not written, but it forbids a conversion.
+    part_utf8: bool,
+}
+
 pub struct Doc {
     pub editor: Editor,
     pub path: Option<PathBuf>,
+    /// For a recovered text: the file it was, which it is deliberately not tied to.
+    pub recovered_from: Option<PathBuf>,
     /// The version the file had when it was read or last written.
     pub disk_version: Option<DiskVersion>,
     // Distinguishes a ctime-only metadata change (chmod, unlinking a hard link) from a write with restored mtime.
@@ -372,6 +396,8 @@ pub struct Doc {
     pub lone_cr: bool,
     /// The file has both LF and CRLF, and a save writes only one: the window warns until then.
     pub mixed_eol: bool,
+    /// See `Contents::part_utf8`: no conversion is offered, and the window says why.
+    pub part_utf8: bool,
     /// Only the end of a file too big to open, cut to this many bytes: read-only, because a save would lose the rest.
     pub partial: Option<u64>,
     /// Where the view was scrolled to, so a tab comes back as it was left.
@@ -430,6 +456,7 @@ impl Doc {
         Self {
             editor,
             path: None,
+            recovered_from: None,
             disk_version: None,
             disk_hash: None,
             warned: None,
@@ -438,6 +465,7 @@ impl Doc {
             encoding: Encoding::Utf8,
             lone_cr: false,
             mixed_eol: false,
+            part_utf8: false,
             partial: None,
             scroll: 0.0,
             preview_scroll: 0.0,
@@ -471,13 +499,49 @@ impl Doc {
         self.editor.set_name(like);
         self.own_indent = false;
         self.own_eol = false;
-        if let Some(path) = self.path.clone() {
+        if let Some(path) = self.origin().map(Path::to_path_buf) {
             self.indent_as(&style_for(&path));
         }
         self.view &= self.is_markdown();
         // Markdown problems are of the old type, and the text did not change to say so.
         self.problems.clear();
         self.linted = None;
+    }
+
+    pub fn format(&self) -> Format {
+        Format {
+            name: self.editor.name().to_string(),
+            crlf: self.next_crlf(),
+            bom: self.bom,
+            encoding: self.encoding,
+            part_utf8: self.part_utf8,
+        }
+    }
+
+    /// The file this text is, or was before a recovery: what rules go by. Saving goes by `path` only.
+    fn origin(&self) -> Option<&Path> {
+        self.path.as_deref().or(self.recovered_from.as_deref())
+    }
+
+    /// An unsaved text brought back: a new tab, modified, that saves in `format`.
+    pub fn recovered(text: &str, format: &Format, from: Option<PathBuf>, cols: usize) -> Self {
+        let mut doc = Self::untitled(cols);
+        // A copy with no `format` still has the file's name.
+        let name = Some(format.name.clone())
+            .filter(|n| !n.is_empty())
+            .or_else(|| from.as_deref().map(file_name));
+        if let Some(name) = name {
+            doc.editor.set_name(&name);
+        }
+        doc.editor.load(text);
+        doc.editor.buf.mark_modified();
+        (doc.crlf, doc.bom, doc.encoding) = (format.crlf, format.bom, format.encoding);
+        doc.part_utf8 = format.part_utf8;
+        if let Some(path) = &from {
+            doc.indent_as(&style_for(path));
+        }
+        doc.recovered_from = from;
+        doc
     }
 
     /// The name the Save dialog starts with.
@@ -499,7 +563,7 @@ impl Doc {
 
     /// Reads the rules again, after `.editorconfig` was turned on or off. A text with no file keeps what it has.
     pub fn restyle(&mut self) {
-        if let Some(path) = self.path.clone() {
+        if let Some(path) = self.origin().map(Path::to_path_buf) {
             if !self.own_indent {
                 self.editor.reset_indent();
             }
@@ -620,25 +684,13 @@ impl Doc {
             path: Some(path.to_path_buf()),
             disk_version: Some(DiskVersion::from(meta)),
             disk_hash: Some(hash),
-            warned: None,
             crlf: file.crlf,
             bom: file.bom,
             encoding: file.encoding,
             lone_cr: file.lone_cr,
             mixed_eol: file.mixed_eol,
-            partial: None,
-            scroll: 0.0,
-            preview_scroll: 0.0,
-            view: false,
-            pinned: false,
-            noted: false,
-            lint: false,
-            problems: Vec::new(),
-            linted: None,
-            rules: Style::default(),
-            own_indent: false,
-            own_eol: false,
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            part_utf8: file.part_utf8,
+            ..Self::untitled(cols)
         };
         // The line endings are not taken from it here: the file keeps its own until it is saved.
         doc.indent_as(&style_for(path));
@@ -689,13 +741,17 @@ impl Doc {
         self.own_eol = false;
         self.lone_cr = file.lone_cr;
         self.mixed_eol = file.mixed_eol;
+        self.part_utf8 = file.part_utf8;
         self.editor.buf.read_only = self.partial.is_some() || file.read_only;
         let normalized = normalize(&file.text);
         if normalized != self.editor.buf.text() {
-            self.editor.load(&normalized);
+            // As an edit, so Ctrl+Z brings the old text back.
+            self.editor.replace_all_text(&normalized);
             self.problems.clear();
             self.linted = None;
         }
+        // The text is the disk's, whatever it was before.
+        self.editor.buf.mark_saved();
         self.disk_version = Some(reload.version);
         self.warned = None;
         if let Some(path) = &self.path {
@@ -730,16 +786,15 @@ impl Doc {
     /// Whether converting may be offered at all. Not for files Windows tools read in the old encoding.
     pub fn can_offer_utf8(&self) -> bool {
         let windows_only = self
-            .path
-            .as_deref()
+            .origin()
             .and_then(Path::extension)
             .is_some_and(|ext| ["reg", "bat", "cmd", "inf"].iter().any(|w| ext.eq_ignore_ascii_case(w)));
-        self.legacy_encoding().is_some() && !self.editor.buf.read_only && !windows_only
+        self.legacy_encoding().is_some() && !self.editor.buf.read_only && !windows_only && !self.part_utf8
     }
 
     /// Only changes how the next save writes: the file is not touched until then.
     pub fn convert_to_utf8(&mut self) {
-        if !self.editor.buf.read_only {
+        if !self.editor.buf.read_only && !self.part_utf8 {
             self.encoding = Encoding::Utf8;
             self.bom = false;
             self.editor.buf.mark_modified();
@@ -1487,8 +1542,47 @@ mod tests {
         assert!(doc.crlf);
         assert_eq!((doc.encoding_label(), doc.line_ending_label()), ("UTF-16", "CRLF"));
         assert!(!doc.is_dirty());
+        // The reload is one undo step.
         doc.editor.buf.undo();
+        assert_eq!(doc.editor.buf.text(), "localold\n");
+        assert!(doc.is_dirty());
+        doc.editor.buf.redo();
         assert_eq!(doc.editor.buf.text(), "new\n");
+        assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn a_very_big_change_on_disk_is_loaded_without_undo() {
+        let d = dir("reload-big");
+        let path = d.join("a.txt");
+        fs::write(&path, "a".repeat(600_000)).unwrap();
+        let mut doc = Doc::open(&path, 80).unwrap();
+        let saved = doc.disk_version.unwrap();
+        fs::write(&path, "b".repeat(600_000)).unwrap();
+        let version = disk_version(&path).unwrap().unwrap();
+        assert_ne!(version, saved);
+        doc.reload(Reload::read(&path, version, 1 << 20, None).unwrap().unwrap());
+        doc.editor.buf.undo();
+        assert!(doc.editor.buf.text().starts_with('b'));
+        assert!(!doc.is_dirty());
+        let _ = fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn a_file_that_is_partly_utf8_is_not_offered_a_conversion() {
+        let d = dir("part-utf8");
+        for (name, bytes, offered) in [
+            ("mixed", &b"a\xc3\xa7 \xff\n"[..], false),
+            ("latin", &b"a\xe7\xe3o\n"[..], true),
+        ] {
+            let path = d.join(name);
+            fs::write(&path, bytes).unwrap();
+            let mut doc = Doc::open(&path, 80).unwrap();
+            assert_eq!(doc.can_offer_utf8(), offered, "{name}");
+            doc.convert_to_utf8();
+            assert_eq!(doc.is_dirty(), offered, "{name}");
+        }
+        let _ = fs::remove_dir_all(d);
     }
 
     #[test]

@@ -60,7 +60,79 @@ pub(super) fn problems_open(app: &mut App, ui: &Main) {
     ui.set_quick_lines(false);
     ui.set_quick_problems(true);
     ui.set_quick_types(false);
+    ui.set_quick_headings(false);
     ui.set_quick_open(true);
+}
+
+/// The headings of the open Markdown text whose title holds `query`, indented by level.
+pub(super) fn headings_list(app: &mut App, ui: &Main, query: &str) {
+    let query = query.to_lowercase();
+    app.heading_at.clear();
+    let Some(doc) = app.tabs.active() else { return };
+    let text = doc.editor.buf.text();
+    // The view jumps to a block, the text to a byte.
+    let headings: Vec<(u8, String, usize)> = if doc.view {
+        markdown::blocks(text)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, b)| match b.kind {
+                markdown::Kind::Heading(level) => Some((level, markdown::plain(&b.text), i)),
+                _ => None,
+            })
+            .collect()
+    } else {
+        markdown::outline(text)
+    };
+    let mut items = Vec::new();
+    for (level, title, at) in headings {
+        if !title.to_lowercase().contains(&query) {
+            continue;
+        }
+        app.heading_at.push(at);
+        let run = NameRun {
+            text: format!("{}{title}", "    ".repeat(usize::from(level.saturating_sub(1)))).into(),
+            hit: false,
+        };
+        items.push(QuickItem {
+            count: 0,
+            runs: model(vec![run]),
+            dir: Default::default(),
+            header: false,
+            kind: 0,
+        });
+    }
+    ui.set_quick_results(model(items));
+}
+
+pub(super) fn headings_open(app: &mut App, ui: &Main) {
+    if !app.tabs.active().is_some_and(|d| d.is_markdown()) {
+        return;
+    }
+    // A search in all files still running must not put its rows in this list.
+    app.grep_generation.fetch_add(1, Ordering::Relaxed);
+    headings_list(app, ui, "");
+    ui.set_quick_more(false);
+    ui.set_quick_searching(false);
+    ui.set_quick_lines(false);
+    ui.set_quick_problems(false);
+    ui.set_quick_types(false);
+    ui.set_quick_headings(true);
+    ui.set_quick_open(true);
+}
+
+/// Goes to the heading of the row `index`, on the side (text or view) the list was made for.
+pub(super) fn open_heading(app: &mut App, ui: &Main, index: usize) {
+    let Some(&at) = app.heading_at.get(index) else {
+        return;
+    };
+    let Some(doc) = app.tabs.active() else { return };
+    if doc.view {
+        ui.invoke_preview_reveal(at as i32);
+    } else if let Some(before) = doc.editor.buf.text().get(..at) {
+        // As "Go to line", so a macro records it.
+        let line = before.matches('\n').count() + 1;
+        goto_line(app, ui, &line.to_string());
+    }
 }
 
 /// Fills the file type list with the types matching `query`.
@@ -109,6 +181,7 @@ pub(super) fn types_open(app: &mut App, ui: &Main) {
     ui.set_quick_lines(false);
     ui.set_quick_problems(false);
     ui.set_quick_types(true);
+    ui.set_quick_headings(false);
     ui.set_quick_open(true);
 }
 
@@ -170,7 +243,7 @@ pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
 
 /// Fills the open list of files or found lines again: the project's files changed under it.
 pub(super) fn requery(app: &mut App, ui: &Main) {
-    if !ui.get_quick_open() || ui.get_quick_types() || ui.get_quick_problems() {
+    if !ui.get_quick_open() || ui.get_quick_types() || ui.get_quick_problems() || ui.get_quick_headings() {
         return;
     }
     let query = app.quick_query.clone();
@@ -190,6 +263,7 @@ pub(super) fn quick_open(app: &mut App, ui: &Main) {
     ui.set_quick_lines(false);
     ui.set_quick_problems(false);
     ui.set_quick_types(false);
+    ui.set_quick_headings(false);
     ui.set_quick_open(true);
 }
 
@@ -199,6 +273,7 @@ pub(super) fn grep_open(app: &mut App, ui: &Main) {
     ui.set_quick_more(false);
     ui.set_quick_problems(false);
     ui.set_quick_types(false);
+    ui.set_quick_headings(false);
     ui.set_quick_lines(true);
     ui.set_quick_open(true);
 }

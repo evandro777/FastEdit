@@ -24,6 +24,8 @@ export component QuickOpen inherits Rectangle {
     in property <bool> problems;
     // The rows are the types the open text can be read as.
     in property <bool> types;
+    // The rows are the headings of the open text.
+    in property <bool> headings;
     // The row a list of types starts on.
     in property <int> start;
     // A search is on its way: the rows still shown are the previous one's.
@@ -90,8 +92,8 @@ export component QuickOpen inherits Rectangle {
 
     TouchArea { clicked => { root.dismiss(); } }
     Rectangle {
-        // Wider for files and found lines: long names and paths were cut.
-        width: min(root.types || root.problems ? 560px : 900px, parent.width - 32px);
+        // Found lines need the most room; names and folders drift apart in a wide card.
+        width: min(root.lines ? 900px : root.types || root.problems || root.headings ? 560px : 640px, parent.width - 32px);
         height: box.preferred-height;
         x: (parent.width - self.width) / 2;
         y: min(64px, max(16px, parent.height - self.height - 16px));
@@ -106,7 +108,8 @@ export component QuickOpen inherits Rectangle {
             padding-bottom: root.results.length > 0 ? 10px : 12px;
             spacing: 8px;
             search := SearchBox {
-                placeholder: root.types ? @tr("Search file types")
+                placeholder: root.headings ? @tr("Go to heading")
+                    : root.types ? @tr("Search file types")
                     : root.problems ? @tr("Filter problems")
                     : root.lines
                     ?(root.has-project ? @tr("Search text in this folder") : @tr("Search text in open files"))
@@ -152,7 +155,8 @@ export component QuickOpen inherits Rectangle {
                 font-size: Family.caption;
             }
             if root.results.length == 0 && !root.searching: Text {
-                text: root.types ? @tr("No type matches “{}”", root.query)
+                text: root.headings ? (root.query != "" ? @tr("No heading matches “{}”", root.query) : @tr("This text has no headings."))
+                    : root.types ? @tr("No type matches “{}”", root.query)
                     : root.problems ? (root.query != "" ? @tr("No problem matches “{}”", root.query) : @tr("No problems found."))
                     : root.lines ? (root.query.character-count >= 2 ? @tr("No line contains “{}”", root.query) : @tr("Type at least 2 characters to search the files."))
                     : root.query != "" ? @tr("No file matches “{}”", root.query)
@@ -185,7 +189,8 @@ export component QuickOpen inherits Rectangle {
                         }
                         HorizontalLayout {
                             padding-left: 12px;
-                            padding-right: 12px;
+                            // Clear of the scroll bar.
+                            padding-right: 18px;
                             spacing: 10px;
                             // No icon on a row of the file type list (it is not a file) or on a found line, which is
                             // indented under its file's header instead.
@@ -193,7 +198,7 @@ export component QuickOpen inherits Rectangle {
                                 alignment: center;
                                 AlertIcon { width: 14px; height: 12px; }
                             }
-                            if !root.types && !root.problems && (!root.lines || item.header): VerticalLayout {
+                            if !root.types && !root.headings && !root.problems &&(!root.lines || item.header): VerticalLayout {
                                 alignment: center;
                                 FileIcon { kind: item.kind; }
                             }
@@ -204,8 +209,8 @@ export component QuickOpen inherits Rectangle {
                                 for run[r] in item.runs: Text {
                                     text: run.text;
                                     // The rest of a found line gives way to its line number.
-                                    min-width: (root.lines && r == 2) || root.problems ? 0px : self.preferred-width;
-                                    overflow: (root.lines && r == 2) || root.problems ? elide : clip;
+                                    min-width: (root.lines && r == 2) || root.problems || root.headings ? 0px : self.preferred-width;
+                                    overflow: (root.lines && r == 2) || root.problems || root.headings ? elide : clip;
                                     font-weight: run.hit ? Family.page-weight : item.header ? Family.section-weight : 400;
                                     font-family: root.lines && !item.header ? root.mono-family : "";
                                     color: Palette.foreground;

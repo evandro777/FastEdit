@@ -88,8 +88,26 @@ fn changed_part(old: &str, new: &str) -> (usize, usize) {
     (start, end)
 }
 
-/// Undo steps kept;the oldest go first. A step is a few bytes except for a big paste.
+/// Undo steps kept; the oldest go first.
 const MAX_UNDO: usize = 5000;
+/// And the text they may hold: indenting a whole big file keeps it twice per step.
+const MAX_UNDO_BYTES: usize = 100 << 20;
+
+/// Drops the oldest steps past either limit. The newest always stays, however big.
+fn trim_undo(undo: &mut Vec<Edit>) {
+    let mut bytes = 0;
+    let fit = undo
+        .iter()
+        .rev()
+        .take(MAX_UNDO)
+        .take_while(|e| {
+            bytes += e.removed.len() + e.inserted.len();
+            bytes <= MAX_UNDO_BYTES
+        })
+        .count();
+    let keep = fit.max(1).min(undo.len());
+    undo.drain(..undo.len() - keep);
+}
 
 #[derive(Default)]
 pub struct Buffer {
@@ -350,6 +368,25 @@ impl Buffer {
         self.revision
     }
 
+    /// Makes the text `new` (already normalized) as one undo step. False, with nothing done, when that cannot be.
+    /// shortcut: a change over `MAX_REPLACE` bytes (old and new together) is refused, or a big file rewritten again
+    /// and again would pile up copies; keep undo by size, not by steps, if people miss it.
+    pub fn replace_changed(&mut self, new: &str) -> bool {
+        const MAX_REPLACE: usize = 1 << 20;
+        if self.read_only {
+            return false;
+        }
+        let (start, end) = changed_part(&self.text, new);
+        let (old, with) = (start..self.text.len() - end, &new[start..new.len() - end]);
+        if old.len() + with.len() > MAX_REPLACE {
+            return false;
+        }
+        if self.text != new {
+            self.apply(old, with, Kind::Other);
+        }
+        true
+    }
+
     fn apply(&mut self, range: Range<usize>, with: &str, kind: Kind) {
         let removed = self.text[range.clone()].to_string();
         let before = (self.anchor, self.cursor);
@@ -392,9 +429,7 @@ impl Buffer {
             }
             _ => {
                 self.undo.push(edit);
-                if self.undo.len() > MAX_UNDO {
-                    self.undo.remove(0);
-                }
+                trim_undo(&mut self.undo);
             }
         }
     }
@@ -819,9 +854,7 @@ impl Buffer {
             after: (self.anchor, self.cursor),
             kind: Kind::Other,
         });
-        if self.undo.len() > MAX_UNDO {
-            self.undo.remove(0);
-        }
+        trim_undo(&mut self.undo);
     }
 
     /// Sorts the selected lines, ignoring case.
@@ -923,6 +956,29 @@ fn list_marker(line: &str) -> Option<(usize, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_keeps_what_fits_and_always_the_newest() {
+        let step = |bytes: usize| Edit {
+            at: 0,
+            removed: String::new(),
+            inserted: "x".repeat(bytes),
+            before: (0, 0),
+            after: (0, 0),
+            kind: Kind::Other,
+        };
+        let sizes = |undo: &[Edit]| undo.iter().map(|e| e.inserted.len()).collect::<Vec<_>>();
+        let half = MAX_UNDO_BYTES / 2;
+        let mut undo = vec![step(1), step(half), step(half)];
+        trim_undo(&mut undo);
+        assert_eq!(sizes(&undo), [half, half]);
+        undo.push(step(MAX_UNDO_BYTES + 1));
+        trim_undo(&mut undo);
+        assert_eq!(sizes(&undo), [MAX_UNDO_BYTES + 1]);
+        let mut many: Vec<Edit> = (0..=MAX_UNDO).map(|_| step(1)).collect();
+        trim_undo(&mut many);
+        assert_eq!(many.len(), MAX_UNDO);
+    }
 
     fn counted(text: &str) -> [usize; 6] {
         let s = stats(text);

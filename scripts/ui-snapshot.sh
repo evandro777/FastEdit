@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Add one entry per sidebar page, with the number the app's `page` property uses.
-declare -A PAGES=([main]=main [welcome]=welcome [view]=view [quick]=quick [find]=find [replace]=replace [find-none]=find-none [types]=types [confirm]=confirm [settings]=settings [settings-editor]=settings-editor [settings-files]=settings-files [settings-whitespace]=settings-whitespace [about]=about [notice]=notice [grep]=grep [complete]=complete [recording]=recording [repeat]=repeat [problems]=problems [bigfile]=bigfile [rename]=rename [newfile]=newfile [trash]=trash [goto]=goto [stats]=stats [tree]=tree [whitespace]=whitespace [manual]=manual [mixed-eol]=mixed-eol [too-many-files]=too-many-files)
+declare -A PAGES=([main]=main [welcome]=welcome [view]=view [quick]=quick [find]=find [replace]=replace [find-none]=find-none [types]=types [confirm]=confirm [settings]=settings [settings-editor]=settings-editor [settings-files]=settings-files [settings-markdown]=settings-markdown [settings-whitespace]=settings-whitespace [about]=about [notice]=notice [grep]=grep [complete]=complete [recording]=recording [repeat]=repeat [problems]=problems [bigfile]=bigfile [rename]=rename [newfile]=newfile [trash]=trash [goto]=goto [stats]=stats [tree]=tree [whitespace]=whitespace [manual]=manual [mixed-eol]=mixed-eol [too-many-files]=too-many-files [headings]=headings [export]=export)
 MODES=${MODES:-"empty single many"}
 # Own settings dir: the real theme, language and window size must not change what the PNGs show (set it to override).
 DATA=${XDG_DATA_HOME:-}  # empty: a fresh one per launch, so what one page saves never shows on the next
@@ -29,7 +29,12 @@ DISPLAY_NUM=:$(head -n1 "$DISPLAY_FILE")
 [ $# -gt 0 ] && names=("$@") || names=("${!PAGES[@]}")
 
 for name in "${names[@]}"; do
-  page=${PAGES[$name]:-$name}
+  # An unknown page would show the main screen and pass for a checked one.
+  [ -n "${PAGES[$name]+x}" ] || { echo "unknown page: $name (add it to PAGES)" >&2; exit 1; }
+done
+
+for name in "${names[@]}"; do
+  page=${PAGES[$name]}
   for mode in $MODES; do
     XDG_DATA_HOME=${DATA:-$(mktemp -d)} DISPLAY=$DISPLAY_NUM FASTEDIT_FIXTURES=$mode FASTEDIT_PAGE=$page target/debug/fastedit >/dev/null 2>&1 &
     APP=$!

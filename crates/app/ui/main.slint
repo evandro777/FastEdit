@@ -18,7 +18,8 @@ export { GutterRow, NameRun, QuickItem, SelRect, Span, TableCell, TableRow, Tree
 export struct TabInfo { title: string, dirty: bool, pinned: bool, path: string, kind: int }
 
 // The counts of one text, for StatsDialog.
-export struct DocStats { lines: int, words: int, chars: int, chars-no-spaces: int, paragraphs: int, bytes: int, minutes: int }
+// The counts come as text, with their thousands grouped.
+export struct DocStats { lines: string, words: string, chars: string, chars-no-spaces: string, paragraphs: string, bytes: string, minutes: int }
 
 // A recent file or folder on the empty screen: its name, the folder it is in (to read) and its full path (to open).
 export struct RecentItem { name: string, dir: string, path: string, kind: int }
@@ -158,10 +159,13 @@ export global Tr {
     public pure function not-text(name: string) -> string { return @tr("{} is not a regular file, so it was not opened.", name); }
     public pure function opened-read-only(name: string) -> string { return @tr("{} is read-only: it looks binary.", name); }
     public pure function opened-legacy(name: string, encoding: string) -> string { return @tr("{} is in {} and is saved back that way.", name, encoding); }
+    public pure function part-utf8(name: string) -> string { return @tr("{} mixes UTF-8 with other bytes, so some letters look wrong. It is saved back as it was.", name); }
     public pure function unencodable(name: string, character: string) -> string { return @tr("{} was not saved: Windows-1252 has no “{}”.", name, character); }
     public pure function lone-cr(name: string) -> string { return @tr("{}: saving will change its old-style line breaks (lone carriage returns).", name); }
     public pure function mixed-eol(name: string) -> string { return @tr("{}: it mixes line endings; saving will make them all the same.", name); }
-    public pure function too-many-files(max: int) -> string { return @tr("This folder is too big: only the first {} files are listed.", max); }
+    public pure function too-many-files(max: string) -> string { return @tr("This folder is too big: only the first {} files are listed.", max); }
+    public pure function recovered(from: string) -> string { return @tr("Unsaved text from last time is back in new tabs: save or close them. {}", from); }
+    public pure function thousands() -> string { return @tr("thousands separator" => ","); }
     public pure function too-big(name: string, mb: int) -> string { return @tr("{} is larger than {} MB, so it was not opened.", name, mb); }
     public pure function too-big-title(name: string, mb: int) -> string { return @tr("{} is over {} MB", name, mb); }
     public pure function open-end-question(mb: int) -> string { return @tr("It was not opened. Only its last {} MB can be opened, read-only.", mb); }
@@ -169,6 +173,9 @@ export global Tr {
     public pure function opened-end(name: string, mb: int) -> string { return @tr("{} is read-only: only its last {} MB are shown.", name, mb); }
     public pure function open-failed(name: string, why: string) -> string { return @tr("Could not open {}: {}", name, why); }
     public pure function save-failed(name: string, why: string) -> string { return @tr("Could not save {}: {}", name, why); }
+    public pure function export-title() -> string { return @tr("Export as HTML"); }
+    public pure function export-question() -> string { return @tr("Put the local images inside the page? If you keep links to them, save the page next to your file."); }
+    public pure function keep-links() -> string { return @tr("Keep image links"); }
     public pure function exported(name: string) -> string { return @tr("Exported to {}", name); }
     public pure function export-failed(name: string, why: string) -> string { return @tr("Could not export {}: {}", name, why); }
     public pure function save-failed-copy(name: string, why: string, copy: string) -> string { return @tr("Could not save {}: {}. Your text is in {}", name, why, copy); }
@@ -283,26 +290,29 @@ component SettingsDialog inherits Dialog {
     in-out property <bool> limit-width;
     in-out property <int> markdown-width;
     in-out property <bool> limit-editor-width;
-    // The page on screen: 0 general, 1 editor, 2 files, 3 whitespace.
+    // The page on screen: 0 general, 1 editor, 2 Markdown, 3 files, 4 whitespace.
     in-out property <int> tab;
     callback show-about();
+    // Five tabs do not fit the usual card.
+    card-width: 440px;
     // Wraps around.
     turn-page(forward) => {
-        root.tab = Math.mod(root.tab + (forward ? 1 : 3), 4);
+        root.tab = Math.mod(root.tab + (forward ? 1 : 4), 5);
         return true;
     }
 
     Text { text: @tr("Preferences"); font-size: Family.page-title; font-weight: Family.page-weight; }
     // One list was taller than the window. The pages are only hidden; the card fits the one shown and keeps the top
     // of the tallest, so the tabs do not move under the pointer.
-    property <length> tallest: max(general.preferred-height, editing.preferred-height, files.preferred-height, whitespace.preferred-height);
+    property <length> tallest: max(general.preferred-height, editing.preferred-height, markdown.preferred-height, files.preferred-height, whitespace.preferred-height);
     property <length> shown: root.tab == 0 ? general.preferred-height
         : root.tab == 1 ? editing.preferred-height
-        : root.tab == 2 ? files.preferred-height
+        : root.tab == 2 ? markdown.preferred-height
+        : root.tab == 3 ? files.preferred-height
         : whitespace.preferred-height;
     spare-height: root.tallest - root.shown;
     TabBar {
-        for name[i] in [@tr("General"), @tr("Editor"), @tr("Files"), @tr("Whitespace")]: TabItem {
+        for name[i] in [@tr("General"), @tr("Editor"), "Markdown", @tr("Files"), @tr("Whitespace")]: TabItem {
             title: name;
             active: i == root.tab;
             clicked => { root.tab = i; }
@@ -419,7 +429,26 @@ component SettingsDialog inherits Dialog {
                     value <=> root.tab-size;
                 }
             }
-            // The Markdown rows last, together.
+        }
+        markdown := VerticalLayout {
+            padding-right: pages.bar-room;
+            visible: root.tab == 2;
+            y: 0px;
+            alignment: start;
+            spacing: 12px;
+            VerticalLayout {
+                PrefRow {
+                    height: Family.control-height;
+                    label: @tr("Lint and format Markdown");
+                    Switch { checked <=> root.markdown-lint; }
+                }
+                Text {
+                    text: @tr("Fixes are made when you save.");
+                    font-size: Family.caption;
+                    color: Family.muted;
+                    wrap: word-wrap;
+                }
+            }
             VerticalLayout {
                 PrefRow {
                     height: Family.control-height;
@@ -459,7 +488,7 @@ component SettingsDialog inherits Dialog {
         }
         files := VerticalLayout {
             padding-right: pages.bar-room;
-            visible: root.tab == 2;
+            visible: root.tab == 3;
             y: 0px;
             alignment: start;
             spacing: 12px;
@@ -476,19 +505,6 @@ component SettingsDialog inherits Dialog {
                 }
                 Text {
                     text: @tr("Indent, line endings and trimming on save.");
-                    font-size: Family.caption;
-                    color: Family.muted;
-                    wrap: word-wrap;
-                }
-            }
-            VerticalLayout {
-                PrefRow {
-                    height: Family.control-height;
-                    label: @tr("Lint and format Markdown");
-                    Switch { checked <=> root.markdown-lint; }
-                }
-                Text {
-                    text: @tr("Fixes are made when you save.");
                     font-size: Family.caption;
                     color: Family.muted;
                     wrap: word-wrap;
@@ -518,7 +534,7 @@ component SettingsDialog inherits Dialog {
         // Its own page: on the editor's they would make it taller than the window.
         whitespace := VerticalLayout {
             padding-right: pages.bar-room;
-            visible: root.tab == 3;
+            visible: root.tab == 4;
             y: 0px;
             alignment: start;
             spacing: 12px;
@@ -574,9 +590,13 @@ component ConfirmDialog inherits Dialog {
     in property <string> body;
     in property <string> discard-label;
     in property <string> save-label;
+    // A second way to go on, which throws nothing away; answers 1, as the discard button does.
+    in property <string> other-label;
     callback answer(int);
     dismiss => { root.answer(0); }
     confirm => { root.answer(2); }
+    // Three buttons with translated names do not fit the usual card.
+    card-width: root.other-label != "" ? 440px : Family.dialog-width;
 
     Text { text: root.title; font-size: Family.title; font-weight: Family.section-weight; wrap: word-wrap; }
     Text { text: root.body; color: Family.muted; wrap: word-wrap; }
@@ -586,6 +606,7 @@ component ConfirmDialog inherits Dialog {
         Button { text: @tr("Cancel"); clicked => { root.answer(0); } }
         // A question with nothing to throw away has no such button.
         if root.discard-label != "": DangerButton { text: root.discard-label; clicked => { root.answer(1); } }
+        if root.other-label != "": Button { text: root.other-label; clicked => { root.answer(1); } }
         Button { text: root.save-label; primary: true; clicked => { root.answer(2); } }
     }
 }
@@ -842,6 +863,20 @@ export component Main inherits Window {
     in-out property <string> notice;
     // The document the notice offers to convert to UTF-8, or 0 when it offers nothing.
     in-out property <int> notice-doc;
+    // How the notice reads: 0 a failure, 1 a warning, 2 news.
+    in-out property <int> notice-tone;
+    // The Markdown view's status bar: the words of the text and the minutes to read them.
+    in property <int> status-words;
+    // The same count as shown, with its thousands grouped.
+    in property <string> status-words-shown;
+    in property <int> status-minutes;
+    in property <[SelRect]> fences;
+    in property <[SelRect]> brackets;
+    in property <string> lint-tip;
+    in property <int> lint-tip-row;
+    in property <int> lint-tip-col;
+    // The quick-open list holds the headings of the open text.
+    in-out property <bool> quick-headings: false;
     callback convert-utf8(int);
     callback notice-dismissed(int);
     in property <string> disk-notice;
@@ -879,6 +914,7 @@ export component Main inherits Window {
     // The overlay is gone, however it was left: a search still running can stop.
     callback quick-closed();
     // Which question is open: 0 none, 1 closing a tab, 2 closing the window.
+    // 0 none, 1 close an unsaved tab, 2 close the window, 3 big file, 4 Trash, 5 HTML export. Never share a number.
     in-out property <int> confirm-kind: 0;
     in property <string> confirm-title;
     in property <string> confirm-body;
@@ -981,6 +1017,7 @@ export component Main inherits Window {
     out property <length> editor-line-height: editor.line-height;
     out property <length> preview-scroll: md-view.scroll;
     public function preview-scroll-to(y: length) { md-view.scroll-to(y); }
+    public function preview-reveal(block: int) { md-view.reveal-block(block); }
     out property <float> scroll-fraction: editor.scroll-fraction;
     public function scroll-to-fraction(f: float) { editor.scroll-to-fraction(f); }
     out property <float> preview-scroll-fraction: md-view.scroll-fraction;
@@ -1057,6 +1094,7 @@ export component Main inherits Window {
                 { title: @tr("Save as…"), shortcut: "Ctrl+Shift+S", kind: 0, key: "s", shift: true, enabled: root.has-doc },
                 { title: @tr("File type…"), shortcut: "", kind: 2, key: "file-type", shift: false, enabled: root.has-doc, separator: true },
                 { title: @tr("Document statistics…"), shortcut: "", kind: 2, key: "stats", shift: false, enabled: root.has-doc },
+                { title: @tr("Export as HTML…"), shortcut: "", kind: 2, key: "export-html", shift: false, enabled: root.can-view },
                 { title: @tr("Close tab"), shortcut: "Ctrl+W", kind: 0, key: "w", shift: false, enabled: root.has-doc, separator: true },
                 { title: @tr("Reopen closed tab"), shortcut: "Ctrl+Shift+T", kind: 0, key: "t", shift: true, enabled: root.can-reopen },
                 { title: @tr("Quit"), shortcut: "Ctrl+Q", kind: 0, key: "q", shift: false, enabled: true },
@@ -1080,8 +1118,9 @@ export component Main inherits Window {
         {
             title: @tr("Find"),
             items: [
-                { title: @tr("Find in file"), shortcut: "Ctrl+F", kind: 0, key: "f", shift: false, enabled: root.has-doc && !root.viewing },
-                { title: @tr("Replace in file"), shortcut: "Ctrl+H", kind: 0, key: "h", shift: false, enabled: root.has-doc && !root.viewing },
+                { title: @tr("Find in file"), shortcut: "Ctrl+F", kind: 0, key: "f", shift: false, enabled: root.has-doc },
+                { title: @tr("Replace in file"), shortcut: "Ctrl+H", kind: 0, key: "h", shift: false, enabled: root.has-doc },
+                { title: @tr("Go to heading…"), shortcut: "Ctrl+Shift+H", kind: 0, key: "h", shift: true, enabled: root.can-view },
                 { title: @tr("Search in folder…"), shortcut: "Ctrl+Shift+F", kind: 0, key: "f", shift: true, enabled: true },
                 { title: @tr("Go to line…"), shortcut: "Ctrl+G", kind: 0, key: "g", shift: false, enabled: root.has-doc, separator: true },
             ],
@@ -1091,10 +1130,15 @@ export component Main inherits Window {
             items: [
                 { title: @tr("Bold"), shortcut: "Ctrl+B", kind: 1, key: "b", shift: false, enabled: root.edit-actions && root.can-view },
                 { title: @tr("Italic"), shortcut: "Ctrl+I", kind: 1, key: "i", shift: false, enabled: root.edit-actions && root.can-view },
-                { title: @tr("Link"), shortcut: "", kind: 2, key: "link", shift: false, enabled: root.edit-actions && root.can-view && root.has-selection },
-                { title: @tr("Code block"), shortcut: "", kind: 2, key: "code", shift: false, enabled: root.edit-actions && root.can-view && root.has-selection },
-                { title: @tr("Numbered list"), shortcut: "", kind: 2, key: "numbered", shift: false, enabled: root.edit-actions && root.can-view && root.has-selection },
-                { title: @tr("Bulleted list"), shortcut: "", kind: 2, key: "bullets", shift: false, enabled: root.edit-actions && root.can-view && root.has-selection },
+                { title: @tr("Link"), shortcut: "", kind: 2, key: "link", shift: false, enabled: root.edit-actions && root.can-view },
+                { title: @tr("Code block"), shortcut: "", kind: 2, key: "code", shift: false, enabled: root.edit-actions && root.can-view },
+                // Flat: this bar has no submenus. The right-click menu has the same entries in this order.
+                { title: @tr("Alert: Note"), shortcut: "", kind: 2, key: "note", shift: false, enabled: root.edit-actions && root.can-view },
+                { title: @tr("Alert: Important"), shortcut: "", kind: 2, key: "important", shift: false, enabled: root.edit-actions && root.can-view },
+                { title: @tr("Alert: Warning"), shortcut: "", kind: 2, key: "warning", shift: false, enabled: root.edit-actions && root.can-view },
+                { title: @tr("Alert: Tip"), shortcut: "", kind: 2, key: "tip", shift: false, enabled: root.edit-actions && root.can-view },
+                { title: @tr("Numbered list"), shortcut: "", kind: 2, key: "numbered", shift: false, enabled: root.edit-actions && root.can-view },
+                { title: @tr("Bulleted list"), shortcut: "", kind: 2, key: "bullets", shift: false, enabled: root.edit-actions && root.can-view },
                 { title: @tr("Align table"), shortcut: "", kind: 2, key: "align", shift: false, enabled: root.edit-actions && root.can-view, separator: true },
                 { title: @tr("Compact table"), shortcut: "", kind: 2, key: "compact", shift: false, enabled: root.edit-actions && root.can-view },
                 { title: @tr("CSV/TSV to table"), shortcut: "", kind: 2, key: "convert", shift: false, enabled: root.edit-actions && root.can-view && root.has-selection },
@@ -1150,12 +1194,13 @@ export component Main inherits Window {
     in-out property <bool> alt-armed;
 
     private property <length> tab-width: 100px;
-    // The tree's width as drawn: in a narrow window it gives way, so the text side keeps 335 px, which still shows a
-    // tab beside Edit / Preview and the whole status bar.
-    private property <length> tree-width: min(root.sidebar-width * 1px, max(140px, root.width - 340px));
+    // The tree's width as drawn: in a narrow window it gives way, so the text side keeps 435 px, which shows tabs
+    // beside Edit / Preview, the status bar and the find box.
+    private property <length> tree-width: min(root.sidebar-width * 1px, max(140px, root.width - 440px));
+    // Where the text side starts.
+    private property <length> text-left: root.has-project && root.sidebar-visible ? root.tree-width + 5px : 0px;
     // The status bar is short of room. From the window's width: its own would be a binding loop.
-    private property <bool> narrow-status: root.width
-        - (root.has-project && root.sidebar-visible ? root.tree-width + 5px : 0px)
+    private property <bool> narrow-status: root.width - root.text-left
         < 580px + (root.status-indent-manual ? 60px : 0px) + (root.status-ending-manual ? 60px : 0px);
     // Scrolls the tab row so the open tab (at `x`, `width` wide) is in it. The open tab calls this itself: only it
     // knows where it is, as tabs are as wide as their names.
@@ -1544,12 +1589,18 @@ export component Main inherits Window {
                     vertical-stretch: 0;
                     // An offer is not an error: no red.
                     property <bool> offer: disk ? root.disk-can-reload : root.notice-doc != 0;
-                    background: self.offer && !root.disk-discard-reload ? Palette.foreground.with-alpha(0.07) : Family.danger.with-alpha(0.12);
+                    // A disk notice that offers nothing is a failure.
+                    property <int> tone: root.disk-discard-reload && disk ? 0 : self.offer ? 2 : disk ? 0 : root.notice-tone;
+                    background: self.tone == 2 ? Palette.foreground.with-alpha(0.07)
+                        : (self.tone == 1 ? Family.warning : Family.danger).with-alpha(0.12);
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 4px;
                         spacing: 8px;
-                        if !notice-bar.offer || root.disk-discard-reload: VerticalLayout { alignment: center; AlertIcon { tone: Family.danger; } }
+                        if notice-bar.tone != 2: VerticalLayout {
+                            alignment: center;
+                            AlertIcon { tone: notice-bar.tone == 1 ? Family.warning : Family.danger; }
+                        }
                         VerticalLayout {
                             padding-top: 6px;
                             padding-bottom: 6px;
@@ -1628,6 +1679,12 @@ export component Main inherits Window {
                         layout-changed => { root.layout-changed(); }
                         pointer-moved(x, y) => { root.pointer-moved(x, y); }
                         markdown: root.can-view;
+                        fences: root.fences;
+                        brackets: root.brackets;
+                        covered: root.overlay-open;
+                        lint-tip: root.lint-tip;
+                        lint-tip-row: root.lint-tip-row;
+                        lint-tip-col: root.lint-tip-col;
                         max-chars: root.can-view && root.limit-editor-width ? root.markdown-width : 0;
                         action(name) => { root.editor-action(name); }
                         complete-pick(i) => { root.complete-pick(i); }
@@ -1642,6 +1699,11 @@ export component Main inherits Window {
                         emoji-family: editor.emoji-family;
                         max-characters: root.limit-width ? root.markdown-width : 0;
                         link-clicked(url) => { root.link-clicked(url); }
+                        // The keyboard goes back to the view, so it still scrolls.
+                        copy-code(code) => {
+                            editor.copy-text(code);
+                            editor.focus-editor();
+                        }
                     }
                     // Nothing is open: an invitation to open something, over the empty editor.
                     if !root.has-doc: Rectangle {
@@ -1756,7 +1818,19 @@ export component Main inherits Window {
                         padding-left: 12px;
                         padding-right: 12px;
                         spacing: root.narrow-status ? 4px : 16px;
-                        if root.has-doc: VerticalLayout {
+                        // The view has no caret: it says how long the text is instead.
+                        if root.viewing: Text {
+                            text: root.status-words == 1 ? @tr("1 word") : @tr("{} words", root.status-words-shown);
+                            font-size: Family.caption;
+                            vertical-alignment: center;
+                        }
+                        if root.viewing: Text {
+                            text: root.status-minutes == 0 ? @tr("Under 1 min to read") : @tr("{} min to read", root.status-minutes);
+                            font-size: Family.caption;
+                            color: Family.muted;
+                            vertical-alignment: center;
+                        }
+                        if root.has-doc && !root.viewing: VerticalLayout {
                             alignment: center;
                             StatusButton {
                                 text: @tr("Ln {}, Col {}", root.status-line, root.status-column);
@@ -1785,7 +1859,7 @@ export component Main inherits Window {
                         }
                         // Takes the room that is left, and is the first thing cut in a narrow window.
                         Text {
-                            text: root.lint-message;
+                            text: root.viewing ? "" : root.lint-message;
                             font-size: Family.caption;
                             color: Family.muted;
                             vertical-alignment: center;
@@ -1802,16 +1876,16 @@ export component Main inherits Window {
                             }
                         }
                         // How the file is written; a click changes it. The first to go when there is no room.
-                        if root.has-doc && !root.narrow-status && root.status-editable: VerticalLayout {
+                        if root.has-doc && !root.viewing && !root.narrow-status && root.status-editable: VerticalLayout {
                             alignment: center;
                             StatusButton {
                                 text: (root.status-tabs ? @tr("Tab size: {}", root.status-indent) : @tr("Spaces: {}", root.status-indent))
-                                    + (root.status-indent-manual ? " · " + @tr("manual") : "");
+                                    + (root.status-indent-manual ? " (" + @tr("manual") + ")" : "");
                                 label: @tr("Indentation: {}", self.text);
                                 clicked => { indent-menu.show({ x: self.absolute-position.x, y: self.absolute-position.y }); }
                             }
                         }
-                        if root.has-doc && !root.narrow-status && root.status-editable: VerticalLayout {
+                        if root.has-doc && !root.viewing && !root.narrow-status && root.status-editable: VerticalLayout {
                             alignment: center;
                             StatusButton {
                                 text: root.status-encoding;
@@ -1819,16 +1893,16 @@ export component Main inherits Window {
                                 clicked => { encoding-menu.show({ x: self.absolute-position.x, y: self.absolute-position.y }); }
                             }
                         }
-                        if root.has-doc && !root.narrow-status && root.status-editable: VerticalLayout {
+                        if root.has-doc && !root.viewing && !root.narrow-status && root.status-editable: VerticalLayout {
                             alignment: center;
                             StatusButton {
-                                text: root.status-line-ending + (root.status-ending-manual ? " · " + @tr("manual") : "");
+                                text: root.status-line-ending + (root.status-ending-manual ? " (" + @tr("manual") + ")" : "");
                                 label: @tr("Line ending: {}", self.text);
                                 clicked => { ending-menu.show({ x: self.absolute-position.x, y: self.absolute-position.y }); }
                             }
                         }
                         // A read-only text: facts only.
-                        for fact in root.has-doc && !root.narrow-status && !root.status-editable
+                        for fact in root.has-doc && !root.viewing && !root.narrow-status && !root.status-editable
                             ? [root.status-encoding, root.status-line-ending] : []: Text {
                             text: fact;
                             font-size: Family.caption;
@@ -1857,9 +1931,10 @@ export component Main inherits Window {
         // Inside the key scope, so the window's shortcuts and Alt work from its box too.
         if root.find-open: FindBar {
             // The top right of the text, under the tab row (and the notice), clear of the scroll thumb.
-            // Where the text area is too narrow it reaches over the file tree, so the × is never cut off.
-            width: min(self.natural-width, root.width - 8px);
-            x: max(4px, root.width - self.width - 20px);
+            // Its fields shrink to stay beside the file tree; only a box that still does not fit reaches over it, so the
+            // × is never cut off.
+            width: min(root.width - 8px, max(self.least-width, min(self.natural-width, root.width - root.text-left - 8px)));
+            x: max(4px, min(root.width - self.width - 4px, max(root.text-left + 4px, root.width - self.width - 20px)));
             y: find-slot.y + 4px;
             missing: root.find-missing;
             index: root.find-index;
@@ -2129,6 +2204,7 @@ export component Main inherits Window {
         mono-family: root.font-family;
         problems: root.quick-problems;
         types: root.quick-types;
+        headings: root.quick-headings;
         start: root.quick-start;
         searching: root.quick-searching;
         more: root.quick-more;
@@ -2152,6 +2228,8 @@ export component Main inherits Window {
         body: root.confirm-body;
         discard-label: root.confirm-discard;
         save-label: root.confirm-save;
+        // 5: the question before an HTML export.
+        other-label: root.confirm-kind == 5 ? @tr("Include images") : "";
         answer(a) => {
             root.confirm-answer(a);
             editor.focus-editor();

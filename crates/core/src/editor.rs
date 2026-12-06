@@ -186,6 +186,9 @@ fn comment_toggled(block: &str, open: &str, close: &str) -> String {
         .join("\n")
 }
 
+/// How far `bracket_pair` looks for a partner.
+const BRACKET_REACH: usize = 20_000;
+
 pub struct Editor {
     pub buf: Buffer,
     /// The other carets (bare, no selection), good only while the text is at revision `extra_rev`: any edit that did
@@ -210,9 +213,77 @@ pub struct Editor {
     playing: bool,
     /// Home, End, Up and Down go by lines, see `set_by_lines`.
     by_lines: bool,
+    /// The fenced code blocks (lines) of a Markdown text, with the revision they were read at.
+    fences: Option<(u64, Vec<Range<usize>>)>,
 }
 
 impl Editor {
+    /// The bytes of the bracket beside the caret (after it, else before it) and of its partner. Runs on every caret
+    /// move, so a partner is looked for in `BRACKET_REACH` bytes at most.
+    /// shortcut: brackets in strings and comments count too; skip them by their highlight role if that misleads.
+    pub fn bracket_pair(&self) -> Option<[usize; 2]> {
+        if self.buf.selection().is_some() {
+            return None;
+        }
+        const PAIRS: [(u8, u8); 3] = [(b'(', b')'), (b'[', b']'), (b'{', b'}')];
+        let text = self.buf.text().as_bytes();
+        let caret = self.buf.cursor();
+        let (at, open, close) = [Some(caret), caret.checked_sub(1)]
+            .into_iter()
+            .flatten()
+            .find_map(|at| {
+                let byte = *text.get(at)?;
+                let &(open, close) = PAIRS.iter().find(|p| byte == p.0 || byte == p.1)?;
+                Some((at, open, close))
+            })?;
+        let mut depth = 0usize;
+        // Brackets are ASCII, and no byte of a longer character equals one.
+        let mut partner = |i: usize| {
+            if text[i] == text[at] {
+                depth += 1;
+            } else if text[i] == open || text[i] == close {
+                depth -= 1;
+            }
+            depth == 0
+        };
+        let other = if text[at] == open {
+            (at..text.len().min(at + BRACKET_REACH)).find(|&i| partner(i))
+        } else {
+            (at.saturating_sub(BRACKET_REACH)..=at).rev().find(|&i| partner(i))
+        }?;
+        Some([at, other])
+    }
+
+    /// The visual rows in `from..to` that belong to a fenced code block, one range per block.
+    pub fn fence_rows(&mut self, from: usize, to: usize) -> Vec<Range<usize>> {
+        // shortcut: no background over 1 MB, as the lint: the scan runs on every edit and costed 1.5 ms of a key at
+        // 100 000 lines. Scan only what changed if someone wants it in big notes.
+        if !self.is_markdown() || self.buf.text().len() > 1 << 20 {
+            return Vec::new();
+        }
+        let revision = self.buf.revision();
+        if self.fences.as_ref().is_none_or(|f| f.0 != revision) {
+            // The wrap already knows where the lines are: finding the breaks again costed 2.6 ms at 100 000 lines.
+            let (wrapped, text) = (&self.wrapped, self.wrapped.text());
+            let lines = (0..wrapped.line_count()).map(|l| &text[wrapped.line_range(l)]);
+            self.fences = Some((revision, markdown::fenced_lines(lines)));
+        }
+        let lines = self.wrapped.line_count();
+        let row = |line: usize| {
+            if line < lines {
+                self.wrapped.locate(self.wrapped.line_range(line).start).0
+            } else {
+                self.wrapped.total_rows()
+            }
+        };
+        self.fences
+            .iter()
+            .flat_map(|f| &f.1)
+            .map(|block| row(block.start).max(from)..row(block.end).min(to))
+            .filter(|rows| !rows.is_empty())
+            .collect()
+    }
+
     pub fn new(text: &str, cols: usize) -> Self {
         let mut e = Self {
             buf: Buffer::new(text),
@@ -229,6 +300,7 @@ impl Editor {
             needle: String::new(),
             match_case: false,
             whole_word: false,
+            fences: None,
         };
         e.sync();
         e
@@ -543,6 +615,14 @@ impl Editor {
         self.sync();
     }
 
+    /// `load` as an edit: one undo step, over only the part that differs. A read-only or very big change is loaded.
+    pub fn replace_all_text(&mut self, text: &str) {
+        if !self.buf.replace_changed(text) {
+            self.buf.set_text(text);
+        }
+        self.sync();
+    }
+
     fn sync(&mut self) {
         // Moving the caret changes nothing here, and wrapping a big file again is slow.
         let state = (self.buf.revision(), self.cols, self.buf.tab(), self.is_markdown());
@@ -675,25 +755,68 @@ impl Editor {
         }
     }
 
-    /// Makes the selected lines a code block, a list or an alert (see `markdown::wrap_lines`).
+    /// Makes the selected lines, or the caret's line, a code block, a list or an alert (see `markdown::wrap_lines`).
     pub fn markdown_lines(&mut self, how: &str) {
-        if self.buf.selection().is_none() {
+        if self.buf.read_only {
             return;
         }
+        let selected = self.buf.selection().is_some();
+        let cursor = self.buf.cursor();
         let range = self.buf.selected_lines();
-        let new = markdown::wrap_lines(&self.buf.text()[range.clone()], how);
+        let old = &self.buf.text()[range.clone()];
+        let marker = match how {
+            "numbered" => Some("1. "),
+            "bullets" => Some("- "),
+            _ => None,
+        };
+        // A list has no item for a blank line; a blank line at the caret is where one is about to be written.
+        let new = match marker {
+            Some(marker) if !selected && old.trim().is_empty() => format!("{old}{marker}"),
+            _ => markdown::wrap_lines(old, how),
+        };
+        // Where the caret goes with nothing selected: by its text still, or where an empty block gets its language.
+        // Not worked out with a selection: one that ends at the start of a line has the caret past `range`.
+        let at = (!selected).then(|| {
+            if how == "code" && old.is_empty() {
+                range.start + 3
+            } else if marker.is_some() {
+                cursor + new.len() - old.len()
+            } else if how == "code" {
+                cursor + new.find('\n').map_or(0, |i| i + 1)
+            } else {
+                // An alert adds its title line and "> " before the caret.
+                range.start + new.len() - (range.end - cursor)
+            }
+        });
         self.buf.replace_lines(range, &new);
+        if let Some(at) = at {
+            self.buf.set_cursor(at, false);
+        }
         self.sync();
     }
 
-    /// Makes the selected text a link and leaves the caret where its address goes. Link text cannot span lines.
+    /// Makes the selected text, or the word at the caret, a link and leaves the caret where its address goes; with no
+    /// word there, an empty link with the caret where its text goes. Link text cannot span lines.
     pub fn make_link(&mut self) {
-        let Some(range) = self.buf.selection() else {
+        if self.buf.read_only {
             return;
-        };
+        }
+        let selection = self.buf.selection();
+        let range = selection.clone().unwrap_or_else(|| {
+            let (text, caret) = (self.buf.text(), self.buf.cursor());
+            let start = text[..caret].trim_end_matches(char::is_alphanumeric).len();
+            start..text.len() - text[caret..].trim_start_matches(char::is_alphanumeric).len()
+        });
         let picked = &self.buf.text()[range.clone()];
         let text = picked.trim();
-        if self.buf.read_only || text.is_empty() || text.contains('\n') {
+        if selection.is_none() && text.is_empty() {
+            let at = self.buf.cursor();
+            self.buf.insert("[]()");
+            self.buf.set_cursor(at + 1, false);
+            self.sync();
+            return;
+        }
+        if text.is_empty() || text.contains('\n') {
             return;
         }
         let start = range.start + picked.len() - picked.trim_start().len();
@@ -1117,8 +1240,8 @@ impl Editor {
 
     /// Selects the next (or previous) match of `needle`, wrapping around; `stay` keeps a match that is already selected
     /// (typing refines it). Returns which match is now selected (from 1) and how many there are; (0, 0) when none.
-    /// shortcut: without `match_case`, case is ignored for ASCII only (keeps byte offsets), when someone searches "É"
-    /// by "é".
+    /// shortcut: without `match_case`, a letter whose lowercase has another length in bytes (İ, ẞ) only matches as
+    /// written (offsets must stay), when someone searches for one.
     pub fn find(&mut self, needle: &str, forward: bool, stay: bool) -> (usize, usize) {
         self.single_caret();
         let needle = self.fold(needle, needle);
@@ -1504,6 +1627,54 @@ mod tests {
         assert_eq!(e.buf.text(), "- see docs\n- next");
         e.shortcut('z', false);
         assert_eq!(e.buf.text(), "see docs\nnext");
+    }
+
+    #[test]
+    fn markdown_helpers_work_at_the_caret_without_a_selection() {
+        // (text, caret, action, text after, caret after)
+        let cases = [
+            ("see docs", 6, "link", "see [docs]()", 11),
+            ("a ", 2, "link", "a []()", 3),
+            ("one\ntwo", 5, "bullets", "one\n- two", 7),
+            ("", 0, "numbered", "1. ", 3),
+            ("x", 1, "code", "```\nx\n```", 5),
+            ("", 0, "code", "```\n\n```", 3),
+            ("hi", 1, "note", "> [!NOTE]\n> hi", 13),
+        ];
+        for (before, caret, action, after, then) in cases {
+            let mut e = Editor::new(before, 80);
+            e.buf.set_cursor(caret, false);
+            if action == "link" {
+                e.make_link();
+            } else {
+                e.markdown_lines(action);
+            }
+            assert_eq!((e.buf.text(), e.buf.cursor()), (after, then), "{action} on {before:?}");
+            assert!(e.buf.selection().is_none());
+            e.shortcut('z', false);
+            assert_eq!(e.buf.text(), before, "one undo step");
+        }
+    }
+
+    #[test]
+    fn the_bracket_beside_the_caret_finds_its_partner() {
+        let pair = |text: &str, caret| {
+            let mut e = Editor::new(text, 80);
+            e.buf.set_cursor(caret, false);
+            e.bracket_pair()
+        };
+        assert_eq!(pair("a(é[()])", 1), Some([1, 8]), "nested, over a two-byte letter");
+        assert_eq!(pair("(x)", 3), Some([2, 0]), "before the caret");
+        assert_eq!(pair("((x)", 0), None, "unmatched");
+        assert_eq!(pair("ab", 1), None);
+    }
+
+    #[test]
+    fn an_alert_on_a_selection_that_ends_at_a_line_start_does_not_panic() {
+        let mut e = Editor::new("a\nb", 80);
+        e.buf.select(0..2);
+        e.markdown_lines("note");
+        assert_eq!(e.buf.text(), "> [!NOTE]\n> a\nb");
     }
 
     #[test]

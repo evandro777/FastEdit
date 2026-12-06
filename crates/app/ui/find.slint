@@ -42,6 +42,8 @@ export component FindBar inherits Rectangle {
     callback dismiss();
     // What its controls ask for; the caller caps it to the room there is.
     out property <length> natural-width: max(finder.preferred-width, root.replacing ? replacer.preferred-width : 0px);
+    // With both text fields shrunk as far as they go.
+    out property <length> least-width: max(finder.min-width, root.replacing ? replacer.min-width : 0px);
     height: root.replacing ? 88px : 44px;
     background: Palette.background;
     border-radius: Family.radius;
@@ -80,10 +82,10 @@ export component FindBar inherits Rectangle {
             }
         }
         search := SearchBox {
-            // Gives way first in a narrow window.
+            // Gives way first in a narrow window, but stays wide enough to read what was typed.
             preferred-width: 240px;
             max-width: 240px;
-            min-width: 60px;
+            min-width: 100px;
             horizontal-stretch: 1;
             placeholder: @tr("Find in this file");
             edited(text) => { root.query-changed(text); }
@@ -179,7 +181,7 @@ export component FindBar inherits Rectangle {
             // Sized as the search box above, so the two edges line up.
             preferred-width: 240px;
             max-width: 240px;
-            min-width: 60px;
+            min-width: 100px;
             horizontal-stretch: 1;
             // Captured, because the TextInput would otherwise handle the key first.
             capture-key-pressed(event) => {

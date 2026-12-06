@@ -19,6 +19,22 @@ msgctxt "Main"
 msgid "Convert to UTF-8"
 msgstr "Converter para UTF-8"
 
+msgctxt "BlockView"
+msgid "Page break"
+msgstr "Quebra de página"
+
+msgctxt "BlockView"
+msgid "Copy"
+msgstr "Copiar"
+
+msgctxt "BlockView"
+msgid "Copied"
+msgstr "Copiado"
+
+msgctxt "Tr"
+msgid "{} mixes UTF-8 with other bytes, so some letters look wrong. It is saved back as it was."
+msgstr "{} mistura UTF-8 com outros bytes, por isso algumas letras aparecem erradas. Ele é salvo como estava."
+
 msgctxt "Tr"
 msgid "{} was not saved: Windows-1252 has no “{}”."
 msgstr "{} não foi salvo: o Windows-1252 não tem “{}”."
@@ -36,6 +52,10 @@ msgid "This folder is too big: only the first {} files are listed."
 msgstr "Esta pasta é grande demais: só os primeiros {} arquivos são listados."
 
 msgctxt "Tr"
+msgid "Unsaved text from last time is back in new tabs: save or close them. {}"
+msgstr "O texto não salvo da última vez voltou em novas abas: salve ou feche. {}"
+
+msgctxt "Tr"
 msgid "No heading"
 msgstr "Sem título"
 
@@ -51,9 +71,21 @@ msgctxt "Editor"
 msgid "Export as HTML…"
 msgstr "Exportar como HTML…"
 
-msgctxt "Editor"
-msgid "Export as HTML with images…"
-msgstr "Exportar como HTML com imagens…"
+msgctxt "Tr"
+msgid "Export as HTML"
+msgstr "Exportar como HTML"
+
+msgctxt "Tr"
+msgid "Put the local images inside the page? If you keep links to them, save the page next to your file."
+msgstr "Colocar as imagens locais dentro da página? Se mantiver os links, salve a página ao lado do seu arquivo."
+
+msgctxt "Tr"
+msgid "Keep image links"
+msgstr "Manter links das imagens"
+
+msgctxt "Main"
+msgid "Include images"
+msgstr "Incluir imagens"
 
 msgctxt "Main"
 msgid "Format Markdown"
@@ -98,6 +130,46 @@ msgstr "Lin {}, {}"
 msgctxt "Main"
 msgid "Problems…"
 msgstr "Problemas…"
+
+msgctxt "Main"
+msgid "Export as HTML…"
+msgstr "Exportar como HTML…"
+
+msgctxt "Main"
+msgid "Go to heading…"
+msgstr "Ir para título…"
+
+msgctxt "QuickOpen"
+msgid "Go to heading"
+msgstr "Ir para título"
+
+msgctxt "QuickOpen"
+msgid "No heading matches “{}”"
+msgstr "Nenhum título corresponde a “{}”"
+
+msgctxt "QuickOpen"
+msgid "This text has no headings."
+msgstr "Este texto não tem títulos."
+
+msgctxt "Main"
+msgid "1 word"
+msgstr "1 palavra"
+
+msgctxt "Main"
+msgid "{} words"
+msgstr "{} palavras"
+
+msgctxt "Main"
+msgid "Under 1 min to read"
+msgstr "Menos de 1 min de leitura"
+
+msgctxt "Main"
+msgid "{} min to read"
+msgstr "{} min de leitura"
+
+msgctxt "thousands separator"
+msgid ","
+msgstr "."
 
 msgctxt "Main"
 msgid "Document statistics…"
@@ -380,6 +452,30 @@ msgid "Bold"
 msgstr "Negrito"
 
 msgctxt "Main"
+msgid "Italic"
+msgstr "Itálico"
+
+msgctxt "Main"
+msgid "Alert: Note"
+msgstr "Alerta: Nota"
+
+msgctxt "Main"
+msgid "Alert: Important"
+msgstr "Alerta: Importante"
+
+msgctxt "Main"
+msgid "Alert: Warning"
+msgstr "Alerta: Aviso"
+
+msgctxt "Main"
+msgid "Alert: Tip"
+msgstr "Alerta: Dica"
+
+msgctxt "Editor"
+msgid "Bold"
+msgstr "Negrito"
+
+msgctxt "Editor"
 msgid "Italic"
 msgstr "Itálico"
 

@@ -6,3 +6,5 @@ code,th{background:#2a2e33}
 tr:nth-child(even) td{background:#232427}
 pre{background:#242424}
 pre code{background:none}
+.markdown-alert-note{border-color:#4493f8}.markdown-alert-tip{border-color:#3fb950}.markdown-alert-important{border-color:#ab7df8}
+.markdown-alert-warning{border-color:#d29922}.markdown-alert-caution{border-color:#f85149}

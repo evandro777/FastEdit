@@ -1,9 +1,11 @@
 //! Splits a Markdown text into the blocks the view shows. Slint's `StyledText` draws the inline parts (bold, links,
 //! lists...) but not headings, quotes, rules, code blocks or images, so those are separate blocks here, and every other
 //! block keeps its own source for `StyledText` to parse.
+use std::collections::HashMap;
 use std::ops::Range;
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use crate::html::{Piece, pieces};
+use pulldown_cmark::{Alignment, BlockQuoteKind, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::highlight::Role;
 
@@ -84,8 +86,12 @@ pub enum Kind {
     Rule,
     /// A paragraph that is only an image: `text` is the alt text and `url` the target.
     Image,
-    /// What the view cannot draw (an HTML block), shown as its source.
+    /// What the view cannot draw (an HTML table, `pre`, script or style), shown as its source.
     Raw,
+    /// The title of a `> [!NOTE]` box, drawn like `Text` in the box's color.
+    Alert,
+    /// An HTML element styled to break the page there when printed.
+    PageBreak,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +110,20 @@ pub struct Block {
     pub lang: String,
     /// How many block quotes it sits in.
     pub depth: u8,
+    /// The `> [!NOTE]` box it sits in: 1 note, 2 tip, 3 important, 4 warning, 5 caution; 0 for none.
+    pub alert: u8,
+    /// The next block is in the same quote: its bar runs on without a gap.
+    pub joins: bool,
+    /// An HTML image's `width` in pixels; 0 for none.
+    pub width: u16,
+    /// HTML `align`: 0 left, 1 center, 2 right. shortcut: lists, tables and code stay left, until someone centers one.
+    pub halign: u8,
+    /// Where a linked image goes; empty for none.
+    pub link: String,
+    /// The `#name` that jumps to this block: a heading's anchor or a footnote's.
+    pub anchor: String,
+    /// A heading written as an HTML tag: the export names those apart from the Markdown ones.
+    pub html: bool,
     /// A table's cells, each as its inline Markdown source.
     pub rows: Vec<Vec<String>>,
     pub align: Vec<Align>,
@@ -118,6 +138,33 @@ fn block(kind: Kind, text: impl Into<String>, depth: u8) -> Block {
         depth,
         rows: Vec::new(),
         align: Vec::new(),
+        alert: 0,
+        joins: false,
+        width: 0,
+        halign: 0,
+        link: String::new(),
+        anchor: String::new(),
+        html: false,
+    }
+}
+
+/// Whether a text is only HTML images, with or without links around them: it is drawn as images, not as inline text.
+fn only_images(src: &str) -> bool {
+    let pieces = pieces(src.trim());
+    pieces.iter().all(|p| match p {
+        Piece::Text(t) => t.trim().is_empty(),
+        Piece::Comment => true,
+        Piece::Tag { name, .. } => name == "a" || name == "img",
+    }) && pieces
+        .iter()
+        .any(|p| matches!(p, Piece::Tag { name, .. } if name == "img"))
+}
+
+fn halign(value: &str) -> u8 {
+    match value.to_ascii_lowercase().as_str() {
+        "center" => 1,
+        "right" => 2,
+        _ => 0,
     }
 }
 
@@ -141,9 +188,224 @@ pub(crate) fn options() -> Options {
     Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH
 }
 
+/// What the view and the export read on top of that. Not the lint, which rewrites files.
+pub(crate) fn gfm() -> Options {
+    options() | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES | Options::ENABLE_GFM
+}
+
+/// GitHub's name for a `> [!NOTE]` box. Part of the document, as on GitHub, so not translated.
+pub(crate) fn alert(kind: BlockQuoteKind) -> &'static str {
+    match kind {
+        BlockQuoteKind::Note => "Note",
+        BlockQuoteKind::Tip => "Tip",
+        BlockQuoteKind::Important => "Important",
+        BlockQuoteKind::Warning => "Warning",
+        BlockQuoteKind::Caution => "Caution",
+    }
+}
+
+fn superscript(n: usize) -> String {
+    n.to_string()
+        .bytes()
+        .map(|d| ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][usize::from(d - b'0')])
+        .collect()
+}
+
+/// The footnotes referred to, in the order of their first reference: the position is the number.
+fn footnotes(src: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if src.contains("[^") {
+        for event in Parser::new_ext(src, gfm()) {
+            if let Event::FootnoteReference(label) = event
+                && !out.iter().any(|l| **l == *label)
+            {
+                out.push(label.to_string());
+            }
+        }
+    }
+    out
+}
+
+/// What an HTML tag's pair becomes in Markdown: its marks, or a link for `<a href>`.
+fn pair(name: &str, attrs: &[(String, String)]) -> Option<(String, String)> {
+    if name == "a" {
+        let href = &attrs.iter().find(|a| a.0 == "href")?.1;
+        return (!href.contains(['<', '>', '\n', '\r'])).then(|| ("[".into(), format!("](<{href}>)")));
+    }
+    marks(name).map(|(start, end)| (start.into(), end.into()))
+}
+
+/// HTML the view does not draw, so neither it nor the export renders it: both show the source.
+/// shortcut: HTML tables and `pre`, until someone needs them drawn.
+pub(crate) fn shown_as_source(name: &str) -> bool {
+    ["script", "style", "table", "pre"].contains(&name)
+}
+
+/// The Markdown that opens and closes what an HTML tag does. StyledText refuses every tag but `<u>`.
+/// shortcut: `**` next to a space or punctuation may show as typed, when someone writes `<b> x </b>`.
+fn marks(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "b" | "strong" => Some(("**", "**")),
+        "i" | "em" => Some(("*", "*")),
+        "s" | "del" | "strike" => Some(("~~", "~~")),
+        "code" | "kbd" => Some(("`\u{a0}", "\u{a0}`")),
+        "u" => Some(("<u>", "</u>")),
+        _ => None,
+    }
+}
+
+/// Where a `\` goes so that a line which follows a `<br>` does not start a list, heading, quote or rule.
+fn block_start(text: &str) -> Option<usize> {
+    let line = text.lines().next().unwrap_or("").trim_end();
+    let first = line.chars().next()?;
+    let spaced = |rest: &str| rest.is_empty() || rest.starts_with([' ', '\t']);
+    let rule = "-*_=".contains(first) && line.chars().all(|c| c == first || c == ' ');
+    if "#>".contains(first) || rule || ("-+*".contains(first) && spaced(&line[1..])) {
+        return Some(0);
+    }
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    (digits > 0 && line[digits..].starts_with(['.', ')']) && spaced(&line[digits + 1..])).then_some(digits)
+}
+
+/// `block_start` for every hard break of a text put together here.
+fn defuse_breaks(text: &str) -> String {
+    let mut parts = text.split("\\\n");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        let part = part.trim_start_matches([' ', '\t']);
+        out.push_str("\\\n");
+        match block_start(part) {
+            Some(at) => out.extend([&part[..at], "\\", &part[at..]]),
+            None => out.push_str(part),
+        }
+    }
+    out
+}
+
+/// An HTML block as the view can draw it: its text, headings, images and rules (page breaks included).
+/// `aligns` holds the open elements that can align what is inside them: a `div` may span several Markdown blocks.
+fn html_blocks(src: &str, depth: u8, aligns: &mut Vec<(String, u8)>) -> Vec<Block> {
+    let pieces = pieces(src);
+    // The address of the open `<a>`, for an image inside it.
+    let mut href: Option<String> = None;
+    if pieces
+        .iter()
+        .any(|p| matches!(p, Piece::Tag { name, .. } if shown_as_source(name)))
+    {
+        return vec![block(Kind::Raw, src.trim_end(), depth)];
+    }
+    let mut out = Vec::new();
+    let mut text = String::new();
+    let mut kind = Kind::Text;
+    // The tags still open, where they began and what their pair becomes: a mark is written only for a pair.
+    let mut open: Vec<(String, usize, (String, String))> = Vec::new();
+    let flush = |out: &mut Vec<Block>, text: &mut String, kind: Kind, aligns: &[(String, u8)]| {
+        let t = text.trim().trim_end_matches('\\').trim_end();
+        if !t.is_empty() {
+            out.push(Block {
+                halign: aligns.last().map_or(0, |a| a.1),
+                html: true,
+                ..block(kind, defuse_breaks(t), depth)
+            });
+        }
+        text.clear();
+    };
+    for piece in pieces {
+        match piece {
+            Piece::Comment => {}
+            Piece::Text(t) => {
+                for c in t.chars() {
+                    if !c.is_ascii_whitespace() {
+                        text.push(c);
+                    } else if !text.is_empty() && !text.ends_with([' ', '\n']) {
+                        text.push(' ');
+                    }
+                }
+            }
+            Piece::Tag {
+                name, closing, attrs, ..
+            } => {
+                let attr = |key: &str| attrs.iter().find(|a| a.0 == key).map(|a| a.1.as_str());
+                let page_break = attr("style").is_some_and(|s| s.contains("break-before") || s.contains("break-after"));
+                let level = name.strip_prefix('h').and_then(|n| n.parse::<u8>().ok());
+                if name == "a" {
+                    href = attr("href").filter(|_| !closing).map(|h| h.replace("&amp;", "&"));
+                }
+                let aligning = level.is_some() || ["p", "div", "center"].contains(&name.as_str());
+                if aligning {
+                    // What came before keeps the alignment it was written under.
+                    flush(&mut out, &mut text, kind, aligns);
+                    if !closing {
+                        let inherited = aligns.last().map_or(0, |a| a.1);
+                        let own = if name == "center" {
+                            1
+                        } else {
+                            attr("align").map_or(inherited, halign)
+                        };
+                        aligns.push((name.clone(), own));
+                    } else if let Some(i) = aligns.iter().rposition(|a| a.0 == name) {
+                        aligns.truncate(i);
+                    }
+                }
+                if name == "hr" || (page_break && !closing) {
+                    flush(&mut out, &mut text, kind, aligns);
+                    open.clear();
+                    let kind = if name == "hr" { Kind::Rule } else { Kind::PageBreak };
+                    out.push(block(kind, "", depth));
+                } else if name == "img" {
+                    flush(&mut out, &mut text, kind, aligns);
+                    open.clear();
+                    out.push(Block {
+                        halign: aligns.last().map_or(0, |a| a.1),
+                        link: href.clone().unwrap_or_default(),
+                        url: attr("src").unwrap_or_default().replace("&amp;", "&"),
+                        // A percentage does not parse and the image keeps its own size.
+                        width: attr("width").and_then(|w| w.parse().ok()).unwrap_or(0),
+                        ..block(Kind::Image, attr("alt").unwrap_or_default(), depth)
+                    });
+                } else if level.is_some() || ["p", "div", "center", "summary", "details", "li"].contains(&name.as_str())
+                {
+                    flush(&mut out, &mut text, kind, aligns);
+                    open.clear();
+                    kind = match level {
+                        Some(level) if !closing => Kind::Heading(level),
+                        _ => Kind::Text,
+                    };
+                } else if name == "br" {
+                    if !text.trim().is_empty() {
+                        text.push_str("\\\n");
+                    }
+                } else if !closing {
+                    if let Some(becomes) = pair(&name, &attrs) {
+                        open.push((name, text.len(), becomes));
+                    }
+                } else if let Some(i) = open.iter().rposition(|o| o.0 == name) {
+                    let (_, from, (start, end)) = open.swap_remove(i);
+                    open.truncate(i);
+                    text.insert_str(from, &start);
+                    text.push_str(&end);
+                }
+            }
+        }
+    }
+    flush(&mut out, &mut text, kind, aligns);
+    // A paragraph or heading cannot hold the Markdown that follows, closed or not.
+    aligns.retain(|a| a.0 == "div" || a.0 == "center");
+    out
+}
+
+/// Whether an image is all its paragraph has, or all but a link around it.
+fn stands_alone(paragraph: &str, image: &str) -> bool {
+    paragraph == image
+        || paragraph
+            .strip_prefix('[')
+            .and_then(|p| p.strip_prefix(image))
+            .is_some_and(|rest| rest.starts_with("](") && rest.ends_with(')') && rest.matches("](").count() == 1)
+}
+
 /// Rewrites what only works with the whole document in view, before it is cut into blocks that are drawn one by one:
 /// `[text][label]` links get their address in place, and an image inside other text (StyledText has none) becomes its
-/// description. An image that is a paragraph of its own stays.
+/// description. An image that is a paragraph of its own stays. Inline HTML becomes Markdown or goes.
 fn prepare(src: &str) -> String {
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let mut paragraph = 0..0;
@@ -152,13 +414,111 @@ fn prepare(src: &str) -> String {
     // The open image that goes: its source range and its description.
     let mut image: Option<(std::ops::Range<usize>, String)> = None;
     let mut in_heading = false;
-    for (event, range) in Parser::new_ext(src, options()).into_offset_iter() {
+    let mut in_table = false;
+    // The opening tags not yet closed, with the index of their edit, and the `<br>`s with nothing after them yet.
+    let mut open: Vec<(String, usize, (String, String))> = Vec::new();
+    let mut breaks: Vec<usize> = Vec::new();
+    // Where the last tag that went from the start of a line ended: one right after it is at the start too.
+    let mut gone_to: Option<usize> = None;
+    // StyledText has no footnotes: each reference, and the label of its definition, becomes a raised number.
+    let notes = footnotes(src);
+    let number = |label: &str| notes.iter().position(|l| l == label).map(|i| superscript(i + 1));
+    for (event, range) in Parser::new_ext(src, gfm()).into_offset_iter() {
         if let Some((_, end)) = &mut link
             && !matches!(event, Event::End(TagEnd::Link))
         {
             *end = (*end).max(range.end);
         }
+        if matches!(
+            event,
+            Event::Start(Tag::Paragraph | Tag::Item | Tag::List(_) | Tag::TableCell | Tag::Heading { .. })
+                | Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::TableCell | TagEnd::Heading(_))
+        ) {
+            open.clear();
+            breaks.clear();
+        }
+        // A `<br>` breaks only when text follows: a `\` at the end of a block would show.
+        if matches!(event, Event::Text(_) | Event::Code(_)) {
+            for i in breaks.drain(..) {
+                let (range, with): &mut (std::ops::Range<usize>, String) = &mut edits[i];
+                let rest = src[range.end..].trim_start_matches([' ', '\t']);
+                if rest.starts_with(['\r', '\n']) {
+                    range.end = src.len() - rest.len();
+                    *with = "\\".into();
+                } else {
+                    *with = "\\\n".into();
+                    let from = src.len() - rest.len();
+                    range.end = from;
+                    if let Some(at) = block_start(rest) {
+                        edits.push((from + at..from + at, "\\".into()));
+                    }
+                }
+            }
+        }
         match event {
+            Event::FootnoteReference(label) => {
+                if let Some(n) = number(&label) {
+                    edits.push((range, format!("[{n}](#fn-{n})")));
+                }
+            }
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                if let Some(n) = number(&label)
+                    && let Some(at) = src[range.clone()].find("[^")
+                {
+                    let from = range.start + at + 2;
+                    edits.push((from..from + label.len(), n));
+                }
+            }
+            Event::Start(Tag::Table(_)) => in_table = true,
+            Event::End(TagEnd::Table) => in_table = false,
+            Event::InlineHtml(_) if only_images(&src[paragraph.clone()]) => {}
+            Event::InlineHtml(html) => match pieces(&html).first() {
+                Some(Piece::Tag { name, closing, .. }) if name == "br" => {
+                    // In a table or heading a newline would cut the line: a cell does its own.
+                    if !in_table && !in_heading && !closing {
+                        breaks.push(edits.len());
+                        edits.push((range, String::new()));
+                    }
+                }
+                Some(Piece::Tag {
+                    name, closing, attrs, ..
+                }) => {
+                    let mut with = String::new();
+                    if name == "img" {
+                        // As a Markdown image inside text: its description.
+                        with = attrs
+                            .iter()
+                            .find(|a| a.0 == "alt")
+                            .map_or_else(String::new, |a| a.1.clone());
+                    } else if !closing {
+                        if let Some(becomes) = pair(name, attrs) {
+                            open.push((name.clone(), edits.len(), becomes));
+                        }
+                    } else if let Some(i) = open.iter().rposition(|o| &o.0 == name) {
+                        let (_, at, (start, end)) = open.swap_remove(i);
+                        open.truncate(i);
+                        edits[at].1 = start;
+                        with = end;
+                    }
+                    // Gone from the start of a line, it must not leave a heading or list the source does not have.
+                    let line = &src[..range.start];
+                    let line = &line[line.rfind('\n').map_or(0, |i| i + 1)..];
+                    let after_gone = gone_to
+                        .and_then(|end| src.get(end..range.start))
+                        .is_some_and(|between| between.trim_matches([' ', '\t']).is_empty());
+                    if with.is_empty() && (line.trim_start_matches([' ', '>']).is_empty() || after_gone) {
+                        gone_to = Some(range.end);
+                        let rest = src[range.end..].trim_start_matches([' ', '\t']);
+                        if let Some(at) = block_start(rest) {
+                            let at = src.len() - rest.len() + at;
+                            edits.push((at..at, "\\".into()));
+                        }
+                    }
+                    edits.push((range, with));
+                }
+                Some(Piece::Comment) => edits.push((range, String::new())),
+                _ => {}
+            },
             Event::Start(Tag::Paragraph) => paragraph = range,
             Event::Start(Tag::Link {
                 link_type: LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut,
@@ -174,7 +534,7 @@ fn prepare(src: &str) -> String {
                     edits.push((end..range.end + rest, format!("](<{url}>)")));
                 }
             }
-            Event::Start(Tag::Image { .. }) if src[paragraph.clone()].trim() != &src[range.clone()] => {
+            Event::Start(Tag::Image { .. }) if !stands_alone(src[paragraph.clone()].trim(), &src[range.clone()]) => {
                 image = Some((range, String::new()));
             }
             Event::End(TagEnd::Image) => edits.extend(image.take()),
@@ -215,7 +575,7 @@ fn prepare(src: &str) -> String {
 /// paragraph or list about to be drawn: the newline goes with the next line's indent. Hard breaks stay.
 pub fn join_soft_breaks(src: &str) -> String {
     let (mut out, mut at) = (String::with_capacity(src.len()), 0);
-    for (event, range) in Parser::new_ext(src, options()).into_offset_iter() {
+    for (event, range) in Parser::new_ext(src, gfm()).into_offset_iter() {
         if matches!(event, Event::SoftBreak) && range.start >= at {
             out.push_str(src[at..range.start].trim_end_matches([' ', '\t']));
             out.push(' ');
@@ -246,7 +606,7 @@ pub fn list_items(list: &str) -> Vec<ListItem> {
     let mut span: Option<std::ops::Range<usize>> = None;
     // The next text starts a paragraph of its own.
     let mut broke = false;
-    for (event, range) in Parser::new_ext(list, options()).into_offset_iter() {
+    for (event, range) in Parser::new_ext(list, gfm()).into_offset_iter() {
         let boundary = matches!(
             event,
             Event::Start(Tag::List(_) | Tag::Item | Tag::Paragraph)
@@ -290,6 +650,16 @@ pub fn list_items(list: &str) -> Vec<ListItem> {
                 broke = false;
             }
             _ if boundary => {}
+            Event::TaskListMarker(done) => {
+                if let Some(item) = out.last_mut() {
+                    let check = if done { "☑" } else { "☐" };
+                    // A numbered item keeps its number.
+                    item.marker = match item.marker.ends_with('.') {
+                        true => format!("{} {check}", item.marker),
+                        false => check.into(),
+                    };
+                }
+            }
             _ => {
                 let s = span.get_or_insert_with(|| range.clone());
                 s.end = s.end.max(range.end);
@@ -336,31 +706,68 @@ fn push_list_piece(out: &mut Vec<Block>, piece: &str, depth: u8) {
 const MAX_NESTED: u8 = 4;
 
 pub fn blocks(src: &str) -> Vec<Block> {
-    blocks_at(src, 0)
+    let mut out = blocks_at(src, 0);
+    let mut used = Anchors::new();
+    for b in out.iter_mut().filter(|b| matches!(b.kind, Kind::Heading(_))) {
+        b.anchor = anchor(&plain(&b.text), &mut used);
+    }
+    out
 }
 
 fn blocks_at(src: &str, level: u8) -> Vec<Block> {
     let src = &*prepare(src);
-    let options = options();
-    let mut events = Parser::new_ext(src, options).into_offset_iter().peekable();
+    let mut events = Parser::new_ext(src, gfm()).into_offset_iter().peekable();
     let mut out = Vec::new();
     let mut depth: u8 = 0;
+    // The number of the footnote definition whose first paragraph is still to come.
+    let mut note: Option<String> = None;
+    // Where each open quote's blocks begin.
+    let mut quotes: Vec<usize> = Vec::new();
+    // The open HTML elements that align what is inside them.
+    let mut aligns: Vec<(String, u8)> = Vec::new();
     while let Some((event, range)) = events.next() {
         let slice = |r: std::ops::Range<usize>| {
             let s = &src[r];
             if depth > 0 { unquote(s, depth) } else { s.to_string() }
         };
+        // An HTML block aligns its own; what Markdown adds takes the element around it.
+        let first = out.len();
+        let html = matches!(event, Event::Start(Tag::HtmlBlock));
         match event {
-            Event::Start(Tag::BlockQuote(_)) => depth = depth.saturating_add(1),
-            Event::End(TagEnd::BlockQuote(_)) => depth = depth.saturating_sub(1),
+            Event::Start(Tag::BlockQuote(kind)) => {
+                depth = depth.saturating_add(1);
+                quotes.push(out.len());
+                if let Some(kind) = kind {
+                    out.push(block(Kind::Alert, format!("**{}**", alert(kind)), depth));
+                }
+            }
+            Event::Start(Tag::FootnoteDefinition(label)) => note = Some(label.into_string()),
+            Event::End(TagEnd::BlockQuote(kind)) => {
+                depth = depth.saturating_sub(1);
+                if let Some(from) = quotes.pop() {
+                    let inside = &mut out[from..];
+                    let last = inside.len().saturating_sub(1);
+                    inside[..last].iter_mut().for_each(|b| b.joins = true);
+                    if let Some(kind) = kind {
+                        // An inner box closed first and keeps its own color.
+                        for b in inside.iter_mut().filter(|b| b.alert == 0) {
+                            b.alert = kind as u8 + 1;
+                        }
+                    }
+                }
+            }
             Event::Start(Tag::Paragraph) => {
                 let mut image = None;
                 let mut other = false;
                 let mut alt = String::new();
                 // Formatting inside the description does not make the paragraph more than an image.
                 let mut inside = false;
+                // Where the link around the image goes.
+                let mut link = String::new();
                 while let Some((e, _)) = events.next_if(|(e, _)| !matches!(e, Event::End(TagEnd::Paragraph))) {
                     match e {
+                        Event::Start(Tag::Link { dest_url, .. }) if image.is_none() => link = dest_url.to_string(),
+                        Event::End(TagEnd::Link) if !inside => {}
                         Event::Start(Tag::Image { dest_url, .. }) if image.is_none() => {
                             image = Some(dest_url.to_string());
                             inside = true;
@@ -375,9 +782,23 @@ fn blocks_at(src: &str, level: u8) -> Vec<Block> {
                 match image {
                     Some(url) if !other => out.push(Block {
                         url,
+                        link,
                         ..block(Kind::Image, alt, depth)
                     }),
-                    _ => out.push(block(Kind::Text, slice(range).trim_end(), depth)),
+                    _ if only_images(&slice(range.clone())) => {
+                        out.extend(html_blocks(&slice(range), depth, &mut aligns.clone()));
+                    }
+                    _ => {
+                        let text = slice(range);
+                        let (text, anchor) = match note.take() {
+                            Some(n) => (format!("{n} {}", text.trim_end()), format!("fn-{n}")),
+                            None => (text.trim_end().to_string(), String::new()),
+                        };
+                        out.push(Block {
+                            anchor,
+                            ..block(Kind::Text, text, depth)
+                        });
+                    }
                 }
             }
             Event::Start(Tag::List(_)) => {
@@ -471,18 +892,35 @@ fn blocks_at(src: &str, level: u8) -> Vec<Block> {
                 let mut rows: Vec<Vec<String>> = Vec::new();
                 // Where the inline content of the open cell starts and ends in the source.
                 let mut cell: Option<(usize, usize)> = None;
+                // The `<br>`s of the open cell.
+                let mut brs: Vec<std::ops::Range<usize>> = Vec::new();
                 for (e, r) in events.by_ref() {
+                    if let Event::InlineHtml(html) = &e
+                        && matches!(pieces(html).first(), Some(Piece::Tag { name, .. }) if name == "br")
+                    {
+                        brs.push(r.clone());
+                    }
                     match e {
                         Event::End(TagEnd::Table) => break,
                         Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
                         Event::Start(Tag::TableCell) => cell = Some((usize::MAX, 0)),
                         Event::End(TagEnd::TableCell) => {
                             let (from, to) = cell.take().unwrap_or((0, 0));
-                            let text = if from < to {
-                                src[from..to].to_string()
-                            } else {
-                                String::new()
-                            };
+                            let mut text = String::new();
+                            if from < to {
+                                let mut at = from;
+                                for br in brs.drain(..) {
+                                    text.push_str(&src[at..br.start]);
+                                    text.push_str("\\\n");
+                                    at = br.end;
+                                }
+                                text.push_str(&src[at..to]);
+                                // A break with nothing after it would show its `\`.
+                                while let Some(t) = text.trim_end().strip_suffix('\\') {
+                                    text.truncate(t.len());
+                                }
+                                text = defuse_breaks(&text);
+                            }
                             if let Some(row) = rows.last_mut() {
                                 row.push(text);
                             }
@@ -514,9 +952,16 @@ fn blocks_at(src: &str, level: u8) -> Vec<Block> {
                         break;
                     }
                 }
-                out.push(block(Kind::Raw, slice(range).trim_end(), depth));
+                out.extend(html_blocks(&slice(range), depth, &mut aligns));
             }
             _ => {}
+        }
+        if !html && let Some(&(_, halign)) = aligns.last() {
+            for b in &mut out[first..] {
+                if matches!(b.kind, Kind::Text | Kind::Heading(_) | Kind::Image) {
+                    b.halign = halign;
+                }
+            }
         }
     }
     out
@@ -689,30 +1134,102 @@ pub fn plain(inline: &str) -> String {
         .collect()
 }
 
+/// The Markdown for a heading that has a link or code, all of it bold; None when plain text draws it as well.
+pub fn rich_heading(inline: &str) -> Option<String> {
+    let marked = Parser::new_ext(inline, gfm()).any(|e| matches!(e, Event::Code(_) | Event::Start(Tag::Link { .. })));
+    marked.then(|| format!("**{}**", join_soft_breaks(inline.trim())))
+}
+
 /// Each heading as (plain text, GitHub's anchor for it).
 pub fn headings(src: &str) -> Vec<(String, String)> {
-    let mut used = std::collections::HashSet::new();
+    let mut used = Anchors::new();
     blocks(src)
         .into_iter()
         .filter(|b| matches!(b.kind, Kind::Heading(_)))
         .map(|b| {
             let title = plain(&b.text);
-            let base: String = title
-                .to_lowercase()
-                .chars()
-                .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
-                .map(|c| if c == ' ' { '-' } else { c })
-                .collect();
-            let mut slug = base.clone();
-            let mut n = 0;
-            while !used.insert(slug.clone()) {
-                n += 1;
-                slug = format!("{base}-{n}");
-            }
+            let slug = anchor(&title, &mut used);
             (title, slug)
         })
         .collect()
 }
+
+/// Each heading of the source as (level 1 to 6, plain text, byte offset), for "Go to heading".
+pub fn outline(src: &str) -> Vec<(u8, String, usize)> {
+    let mut out = Vec::new();
+    let mut open: Option<(u8, String, usize)> = None;
+    for (event, range) in Parser::new_ext(src, gfm()).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => open = Some((level as u8, String::new(), range.start)),
+            Event::End(TagEnd::Heading(_)) => out.extend(open.take()),
+            Event::Text(t) | Event::Code(t) => {
+                if let Some(h) = &mut open {
+                    h.1.push_str(&t);
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The lines (from 0) of each fenced code block, fences included, for the editor's background. A plain line scan, as it
+/// runs on every edit.
+/// shortcut: no fences inside quotes, and an indented block holding ``` counts, until someone meets either.
+pub fn fenced_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut open: Option<(char, usize, usize)> = None;
+    let mut count = 0;
+    for (i, line) in lines.enumerate() {
+        count = i + 1;
+        let line = line.trim_start();
+        let Some(mark @ ('`' | '~')) = line.chars().next() else {
+            continue;
+        };
+        let line = line.trim_end();
+        let len = line.chars().take_while(|&c| c == mark).count();
+        let rest = &line[len..];
+        match open {
+            None if len >= 3 && !(mark == '`' && rest.contains('`')) => open = Some((mark, len, i)),
+            Some((m, n, from)) if m == mark && len >= n && rest.is_empty() => {
+                out.push(from..i + 1);
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    // A fence left open runs to the end.
+    out.extend(open.map(|(_, _, from)| from..count));
+    out
+}
+
+/// GitHub's anchor for a heading's plain text, numbered when an earlier one took it.
+pub(crate) fn anchor(title: &str, used: &mut Anchors) -> String {
+    let base: String = title
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ' '))
+        .map(|c| if c == ' ' { '-' } else { c })
+        .collect();
+    let Some(&last) = used.get(&base) else {
+        used.insert(base.clone(), 0);
+        return base;
+    };
+    // From the number given last: counting from 1 each time is quadratic in a changelog of equal titles.
+    let mut n = last;
+    loop {
+        n += 1;
+        let slug = format!("{base}-{n}");
+        if !used.contains_key(&slug) {
+            used.insert(slug.clone(), 0);
+            used.insert(base, n);
+            return slug;
+        }
+    }
+}
+
+/// The anchors taken, each with the last number it was given as a base.
+pub(crate) type Anchors = HashMap<String, usize>;
 
 /// The link targets written in one line of text,with the bytes each takes: bare `http(s)://` addresses (also inside
 /// `<>`) and, with `markdown`, the target of `[text](target)` and `![alt](target)`.
@@ -782,6 +1299,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn headings_and_fences_are_found() {
+        let src = "# A `b`\n\n````\n```\n# no\n````\n\n## C\n~~~\nopen";
+        let found: Vec<_> = outline(src);
+        assert_eq!(found[0], (1, "A b".to_string(), 0));
+        assert_eq!(found[1].1, "C");
+        assert_eq!(found.len(), 2);
+        assert_eq!(fenced_lines(src.split('\n')), [2..6, 8..10]);
+        assert!(fenced_lines(["``` a ` b"].into_iter()).is_empty());
+    }
+
+    #[test]
     fn a_pipe_after_two_backslashes_does_not_split_the_cell() {
         assert_eq!(cells(r"| a \\| b | c |"), [r"a \\| b", "c"]);
     }
@@ -791,6 +1319,25 @@ mod tests {
         // A test thread has a smaller stack than the window's.
         let found = blocks(&format!("{}x\n", "- > ".repeat(10_000)));
         assert!(found.iter().any(|b| b.kind == Kind::Raw && b.text.ends_with('x')));
+    }
+
+    #[test]
+    fn a_number_already_taken_is_skipped() {
+        let mut used = Anchors::new();
+        let got: Vec<_> = ["a", "a", "a-1", "a"].map(|t| anchor(t, &mut used)).into();
+        assert_eq!(got, ["a", "a-1", "a-1-1", "a-2"]);
+    }
+
+    #[test]
+    fn tags_that_go_leave_no_heading_or_list_behind() {
+        for src in [
+            "<a name=\"x\"></a># Title",
+            "<span></span> # x",
+            "<a id=\"t\"></a>- item",
+        ] {
+            let got = blocks(src);
+            assert!(got.len() == 1 && got[0].kind == Kind::Text, "{src}: {:?}", got[0].text);
+        }
     }
 
     #[test]
@@ -904,7 +1451,13 @@ mod tests {
     #[test]
     fn heading_text_has_no_hashes() {
         let b = blocks("## Hello *you*\n");
-        assert_eq!(b, vec![block(Kind::Heading(2), "Hello *you*", 0)]);
+        assert_eq!(
+            b,
+            vec![Block {
+                anchor: "hello-you".into(),
+                ..block(Kind::Heading(2), "Hello *you*", 0)
+            }]
+        );
         assert_eq!(blocks("Title\n=====\n")[0].text, "Title");
     }
 
@@ -959,7 +1512,7 @@ mod tests {
 
     #[test]
     fn code_rule_table_html() {
-        let b = blocks("```rust\nfn main() {}\n```\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<div>x</div>\n");
+        let b = blocks("```rust\nfn main() {}\n```\n\n---\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n<pre>x</pre>\n");
         let code = block(Kind::Code, "fn main() {}", 0);
         assert_eq!(
             b[0],
@@ -975,6 +1528,125 @@ mod tests {
     }
 
     #[test]
+    fn inline_html_becomes_markdown() {
+        let text = |src| blocks(src)[0].text.clone();
+        assert_eq!(
+            text("a<br>b <strong>c</strong> <kbd>K</kbd> <u>u</u> <span>s</span><!-- no -->"),
+            "a\\\nb **c** `\u{a0}K\u{a0}` <u>u</u> s"
+        );
+        assert_eq!(text("line<br>  \nnext"), "line\\\nnext");
+        assert_eq!(text("a <b>lone<br>"), "a lone");
+        for (src, out) in [
+            ("a<br>- b", "a\\\n\\- b"),
+            ("a<br> # b", "a\\\n\\# b"),
+            ("a<br>---", "a\\\n\\---"),
+            ("a<br>2. b", "a\\\n2\\. b"),
+            ("a<br>**b**", "a\\\n**b**"),
+        ] {
+            assert_eq!((kinds(src), text(src)), (vec![Kind::Text], out.to_string()), "{src}");
+        }
+        assert_eq!(blocks("| - a<br>- b |\n|---|\n")[0].rows[0], vec!["- a\\\n\\- b"]);
+        let table = blocks("| a<br>b | c<br> |\n|---|---|\n| 1 | 2 |\n");
+        assert_eq!(table[0].rows, vec![vec!["a\\\nb", "c"], vec!["1", "2"]]);
+    }
+
+    #[test]
+    fn github_extras_are_drawn() {
+        let items = list_items("- [ ] a\n- [x] b\n\n1. [x] c");
+        let rows: Vec<_> = items.iter().map(|i| (&*i.marker, &*i.text)).collect();
+        assert_eq!(rows[..2], [("☐", "a"), ("☑", "b")]);
+        assert_eq!(list_items("1. [x] c")[0].marker, "1. ☑");
+        assert_eq!(
+            blocks("> [!NOTE]\n> read me\n"),
+            [
+                Block {
+                    alert: 1,
+                    joins: true,
+                    ..block(Kind::Alert, "**Note**", 1)
+                },
+                Block {
+                    alert: 1,
+                    ..block(Kind::Text, "read me", 1)
+                }
+            ]
+        );
+        let alerts: Vec<_> = blocks("> [!CAUTION]\n> a\n\n> plain\n")
+            .iter()
+            .map(|b| b.alert)
+            .collect();
+        assert_eq!(alerts, [5, 5, 0]);
+        let b = blocks("[^b]: second\n\nx[^a] y[^b]\n\n[^a]: first\n");
+        let texts: Vec<_> = b.iter().map(|b| &*b.text).collect();
+        assert_eq!(texts, ["² second", "x[¹](#fn-¹) y[²](#fn-²)", "¹ first"]);
+        let anchors: Vec<_> = b.iter().map(|b| &*b.anchor).collect();
+        assert_eq!(anchors, ["fn-²", "", "fn-¹"]);
+    }
+
+    #[test]
+    fn an_html_link_is_a_markdown_link() {
+        let src = "<a href=\"b.md\">go <b>now</b></a> <a name=\"x\">here</a>";
+        assert_eq!(blocks(src)[0].text, "[go **now**](<b.md>) here");
+        assert_eq!(
+            blocks("<p><a href='https://x.org'>x</a></p>")[0].text,
+            "[x](<https://x.org>)"
+        );
+    }
+
+    #[test]
+    fn anchors_alignment_and_linked_images() {
+        let b = blocks("# A [b](c.md)\n\n## A b\n");
+        assert_eq!([&*b[0].anchor, &*b[1].anchor], ["a-b", "a-b-1"]);
+        assert_eq!(blocks("# <a href=\"x.md\">T</a>\n")[0].text, "[T](<x.md>)");
+
+        let src = "<div align=\"center\">\n\n# T\n\ntext\n\n<p align=\"right\">r</p>\n\nstill\n\n</div>\n\nafter\n";
+        let aligned: Vec<_> = blocks(src).iter().map(|b| b.halign).collect();
+        assert_eq!(aligned, [1, 1, 2, 1, 0]);
+
+        for src in [
+            "[![alt](i.png)](go.md)\n",
+            "<a href=\"go.md\"><img src=\"i.png\" alt=\"alt\"></a>\n",
+            "<p><a href=\"go.md\"><img src=\"i.png\" alt=\"alt\"></a></p>\n",
+        ] {
+            let b = blocks(src);
+            assert_eq!(
+                (b.len(), b[0].kind, &*b[0].url, &*b[0].link, &*b[0].text),
+                (1, Kind::Image, "i.png", "go.md", "alt"),
+                "{src}"
+            );
+        }
+        // Beside text they stay links.
+        assert_eq!(blocks("see [![alt](i.png)](go.md)\n")[0].text, "see [alt](go.md)");
+    }
+
+    #[test]
+    fn html_blocks_are_drawn() {
+        assert_eq!(
+            kinds("<div style=\"page-break-before: always; break-before: page;\"></div>\n"),
+            [Kind::PageBreak]
+        );
+        assert_eq!(kinds("<hr>\n"), [Kind::Rule]);
+        assert_eq!(blocks("<img src=\"a.png\" width=\"200\">\n")[0].width, 200);
+        assert!(blocks("<!-- note -->\n\n<div align=\"center\">\n\n</div>\n").is_empty());
+        let b = blocks("<p align=\"center\"><img src=\"a.png\" alt=\"x\"></p>\n");
+        assert_eq!((b[0].kind, &*b[0].url, &*b[0].text), (Kind::Image, "a.png", "x"));
+        let b = blocks("<h2>Title</h2>\n<details>\n<summary>More <b>here</b></summary>\n");
+        assert_eq!(
+            b,
+            [
+                Block {
+                    anchor: "title".into(),
+                    html: true,
+                    ..block(Kind::Heading(2), "Title", 0)
+                },
+                Block {
+                    html: true,
+                    ..block(Kind::Text, "More **here**", 0)
+                }
+            ]
+        );
+    }
+
+    #[test]
     fn table_cells_keep_inline_markdown_and_alignment() {
         let b = blocks("> | **a** | n | c |\n> |:--|--:|:-:|\n> | `x\\|y` | 2 |\n");
         assert_eq!(b[0].align, vec![Align::Left, Align::Right, Align::Center]);
@@ -987,9 +1659,18 @@ mod tests {
     #[test]
     fn quotes_count_their_depth_and_lose_their_markers() {
         let b = blocks("> one\n> two\n>\n> > deep\n");
-        assert_eq!(b[0], block(Kind::Text, "one\ntwo", 1));
+        // The quote goes on under the first block, so its bar does.
+        assert_eq!(
+            b[0],
+            Block {
+                joins: true,
+                ..block(Kind::Text, "one\ntwo", 1)
+            }
+        );
         assert_eq!(b[1], block(Kind::Text, "deep", 2));
         assert_eq!(blocks("after\n")[0].depth, 0);
+        let apart: Vec<_> = blocks("> a\n\n\n<!-- -->\n\n> b\n").iter().map(|b| b.joins).collect();
+        assert_eq!(apart, [false, false]);
     }
 
     #[test]
@@ -1003,6 +1684,13 @@ mod tests {
                 url: "img/cat.png".into(),
                 lang: String::new(),
                 depth: 0,
+                alert: 0,
+                joins: false,
+                width: 0,
+                halign: 0,
+                link: String::new(),
+                anchor: String::new(),
+                html: false,
                 rows: Vec::new(),
                 align: Vec::new(),
             }
@@ -1024,10 +1712,10 @@ mod tests {
                 "A [one](<https://a.org>), a [Two](<b.md>) and a small icon here.".into()
             )]
         );
-        // A linked badge becomes a link on its description; a picture of its own stays a picture.
+        // Badges in a row become links on their descriptions; a picture of its own stays a picture.
         assert_eq!(
-            texts("[![badge](b.png)](https://c.org)\n")[0].1,
-            "[badge](https://c.org)"
+            texts("[![a](a.png)](https://a.org) [![b](b.png)](https://b.org)\n")[0].1,
+            "[a](https://a.org) [b](https://b.org)"
         );
         assert_eq!(kinds("![a][p]\n\n[p]: cat.png\n"), [Kind::Image]);
     }

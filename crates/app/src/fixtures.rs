@@ -6,11 +6,14 @@ use super::*;
 /// Opens the dialog or state `FASTEDIT_PAGE` names, for the same script.
 pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
     match std::env::var("FASTEDIT_PAGE").as_deref() {
-        Ok(page @ ("settings" | "settings-editor" | "settings-files" | "settings-whitespace")) => {
+        Ok(
+            page @ ("settings" | "settings-editor" | "settings-markdown" | "settings-files" | "settings-whitespace"),
+        ) => {
             ui.set_settings_tab(match page {
                 "settings-editor" => 1,
-                "settings-files" => 2,
-                "settings-whitespace" => 3,
+                "settings-markdown" => 2,
+                "settings-files" => 3,
+                "settings-whitespace" => 4,
                 _ => 0,
             });
             ui.set_settings_open(true);
@@ -125,10 +128,26 @@ pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
         // The notices for a file with both line endings and for a folder too big to list.
         Ok("mixed-eol") => {
             if let Some(doc) = app.borrow().tabs.docs().get(app.borrow().tabs.active_index()) {
-                notice(ui, ui.global::<Tr>().invoke_mixed_eol(doc.title().into()));
+                warn(ui, ui.global::<Tr>().invoke_mixed_eol(doc.title().into()));
             }
         }
-        Ok("too-many-files") => notice(ui, ui.global::<Tr>().invoke_too_many_files(project::MAX_FILES as i32)),
+        Ok("too-many-files") => warn_too_many(ui),
+        Ok("export") => ask_export(&mut app.borrow_mut(), ui),
+        Ok("headings") => {
+            let mut a = app.borrow_mut();
+            // A long one, to see it cut.
+            if let Some(doc) = a.tabs.active() {
+                let end = doc.editor.buf.text().len();
+                doc.editor.buf.set_cursor(end, false);
+                doc.editor.insert(
+                    "\n## A heading long enough that it cannot fit in the card and has to be cut short at its end\n",
+                );
+            }
+            headings_open(&mut a, ui);
+            if let Ok(q) = std::env::var("FASTEDIT_QUERY") {
+                headings_list(&mut a, ui, &q);
+            }
+        }
         _ => {}
     }
 }
@@ -183,7 +202,16 @@ Some **bold**, *italic*, ~~struck~~ and `inline code`, then a [web link](https:/
 ![The app icon](",
     env!("CARGO_MANIFEST_DIR"),
     "/../../packaging/io.github.evandro777.FastEdit.png)\n\n\
-![A remote picture](https://example.com/none.png)\n"
+![A remote picture](https://example.com/none.png)\n\n\
+<div align=\"center\">\n\n### Centered, with a [link](docs/soil.md) and `code`\n\n[![Back to the plants](none.png)](#-plants)\n\n</div>\n\n\
+> [!TIP]\n> Mulch early.\n>\n> It keeps the soil damp.\n\n\
+- [x] Sown\n- [ ] Repotted\n\n\
+> [!WARNING]\n> Frost tonight.\n\n\
+See the almanac[^1] and <a href=\"docs/soil.md\">the soil page</a>.\n\n[^1]: The 2026 edition.\n\n\
+Press <kbd>Ctrl</kbd>+<kbd>S</kbd><br>on a new line, <b>bold</b> from HTML.<!-- hidden -->\n\n\
+| Pot | Notes |\n|---|---|\n| small | one<br>two |\n\n\
+<div style=\"page-break-before: always; break-before: page;\"></div>\n\n\
+<p align=\"center\">After the <em>page break</em></p>\n"
 );
 
 // A raw string: a `\` continuation would eat the indentation.

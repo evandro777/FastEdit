@@ -1,6 +1,7 @@
 //! What the window does about open files that change on disk; `watch.rs` is the thread that notices.
 
 use super::*;
+use fastedit_core::doc::Reload;
 
 #[derive(PartialEq, Eq)]
 pub(super) enum DiskIssue {
@@ -58,40 +59,49 @@ pub(super) fn probe_disk(app: &App, ui: &Main, id: u64, manual: bool) {
     });
 }
 
-pub(super) fn apply_disk_probe(app: &mut App, ui: &Main, request: watch::Request, outcome: watch::Outcome) {
+/// What a probe's answer asks of the window.
+enum Next {
+    /// The tab moved on since it was asked.
+    Ignore,
+    /// Ask again; `true` for a reload the person asked for.
+    Probe(bool),
+    Reload(Reload),
+    /// What the notice says now; None when all is well.
+    Issue(Option<DiskIssue>),
+}
+
+/// Apart from the window so a test can hold it: this decides when the disk replaces the text.
+fn next_step(request: &watch::Request, doc: &Doc, outcome: watch::Outcome, limit: u64, auto_reload: bool) -> Next {
     use watch::Outcome;
 
+    if !request.targets(doc) {
+        return Next::Ignore;
+    }
+    match outcome {
+        Outcome::Unchanged => Next::Issue(None),
+        Outcome::Changed(_) if auto_reload && !doc.is_dirty() => Next::Probe(false),
+        Outcome::Changed(version) => Next::Issue(Some(DiskIssue::Changed(version))),
+        Outcome::Missing => Next::Issue(Some(DiskIssue::Missing)),
+        Outcome::Failed(version, error) => Next::Issue(Some(DiskIssue::Failed(version, error))),
+        // The file changed under the read: that change brings its own event. Only an asked-for reload tries at once.
+        Outcome::Retry if request.manual => Next::Probe(true),
+        Outcome::Retry => Next::Ignore,
+        Outcome::Read(reload) if request.can_reload(doc, limit, auto_reload) => Next::Reload(reload),
+        Outcome::Read(_) => Next::Probe(false),
+    }
+}
+
+pub(super) fn apply_disk_probe(app: &mut App, ui: &Main, request: watch::Request, outcome: watch::Outcome) {
     let Some(index) = app.tabs.index_of(request.id) else {
         return;
     };
     let Some(doc) = app.tabs.docs().get(index) else { return };
-    if !request.targets(doc) {
-        return;
-    }
     let mut restore = false;
-    let issue = match outcome {
-        Outcome::Unchanged => None,
-        Outcome::Changed(version) => {
-            if ui.get_auto_reload() && !doc.is_dirty() {
-                probe_disk(app, ui, request.id, false);
-                return;
-            }
-            Some(DiskIssue::Changed(version))
-        }
-        Outcome::Missing => Some(DiskIssue::Missing),
-        Outcome::Failed(version, error) => Some(DiskIssue::Failed(version, error)),
-        // The file changed under the read: that change brings its own event. Only an asked-for reload tries at once.
-        Outcome::Retry => {
-            if request.manual {
-                probe_disk(app, ui, request.id, true);
-            }
-            return;
-        }
-        Outcome::Read(reload) => {
-            if !request.can_reload(doc, app.tabs.limit(), ui.get_auto_reload()) {
-                probe_disk(app, ui, request.id, false);
-                return;
-            }
+    let issue = match next_step(&request, doc, outcome, app.tabs.limit(), ui.get_auto_reload()) {
+        Next::Ignore => return,
+        Next::Probe(manual) => return probe_disk(app, ui, request.id, manual),
+        Next::Issue(issue) => issue,
+        Next::Reload(reload) => {
             let active = index == app.tabs.active_index();
             if active {
                 remember_scroll(app, ui);
@@ -134,5 +144,42 @@ pub(super) fn apply_disk_probe(app: &mut App, ui: &Main, request: watch::Request
     update_disk_notice(app, ui);
     if restore {
         restore_scroll(app, ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use watch::Outcome;
+
+    #[test]
+    fn a_change_on_disk_never_replaces_unsaved_text_by_itself() {
+        let path = std::env::temp_dir().join(format!("fastedit-next-{}", std::process::id()));
+        std::fs::write(&path, "disk").unwrap();
+        let mut doc = Doc::open_within(&path, 80, 100).unwrap();
+        let version = doc.disk_version.unwrap();
+        let request = |doc: &Doc, manual| watch::Request {
+            id: doc.id,
+            path: path.clone(),
+            revision: doc.editor.buf.revision(),
+            loaded: doc.disk_version,
+            limit: 100,
+            tail: None,
+            read: true,
+            manual,
+        };
+        let read = || Outcome::Read(Reload::read(&path, version, 100, None).unwrap().unwrap());
+        let step = |doc: &Doc, manual, outcome| next_step(&request(doc, manual), doc, outcome, 100, true);
+        assert!(matches!(step(&doc, false, read()), Next::Reload(_)));
+        assert!(matches!(
+            step(&doc, false, Outcome::Changed(version)),
+            Next::Probe(false)
+        ));
+        doc.editor.insert("mine");
+        assert!(matches!(step(&doc, false, read()), Next::Probe(false)));
+        let changed = step(&doc, false, Outcome::Changed(version));
+        assert!(matches!(changed, Next::Issue(Some(DiskIssue::Changed(_)))));
+        assert!(matches!(step(&doc, true, read()), Next::Reload(_)), "asked for");
+        std::fs::remove_file(&path).unwrap();
     }
 }

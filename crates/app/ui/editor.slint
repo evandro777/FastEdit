@@ -150,6 +150,14 @@ export component Editor inherits Rectangle {
     }
     // The link targets in view that name a file that is not there.
     in property <[SelRect]> broken;
+    // The fenced code blocks in view: `len` rows from `row`; `col` is not used.
+    in property <[SelRect]> fences;
+    // What the lint says about the mark under the pointer, and where that is; empty for nothing.
+    in property <string> lint-tip;
+    in property <int> lint-tip-row;
+    in property <int> lint-tip-col;
+    // The bracket beside the caret and its partner.
+    in property <[SelRect]> brackets;
     // What the Markdown lint found in view.
     in property <[SelRect]> lints;
     // The other matches of the find bar; the current one is the selection.
@@ -191,6 +199,8 @@ export component Editor inherits Rectangle {
     }
     // Scrolls so the caret is in view. Called after what the person does, not after every layout: it would fight the wheel.
     public function reveal() {
+        // A view just switched to is still held at the other side's place: the caret wins.
+        root.pending = -1;
         root.settle();
         if root.caret-y < -flick.content-y {
             flick.content-y = -root.caret-y;
@@ -244,13 +254,15 @@ export component Editor inherits Rectangle {
     }
 
     // A menu that closes after its item ran takes the keyboard with it (seen from a submenu): ask for it again.
+    // Not when the pick opened a dialog (export): it has the keyboard.
+    in property <bool> covered;
     property <bool> refocus;
     Timer {
         interval: 30ms;
         running: root.refocus;
         triggered => {
             root.refocus = false;
-            root.focus-editor();
+            if !root.covered { root.focus-editor(); }
         }
     }
 
@@ -298,6 +310,14 @@ export component Editor inherits Rectangle {
         content-height: max(self.height, 2 * root.pad + root.total-rows * root.line-height) + root.cover;
         content-width: root.wrap ? self.width : max(self.width, 2 * root.pad + (root.max-cols + 1) * root.char-width);
 
+        // Behind everything: code blocks stand out when scanning.
+        for f in root.fences: Rectangle {
+            x: max(0px, root.left - root.pad / 2);
+            y: root.origin + f.row * root.line-height;
+            width: flick.content-width - self.x;
+            height: f.len * root.line-height;
+            background: Palette.foreground.with-alpha(0.035);
+        }
         // The row the caret is on, to find it again at a glance. Not while text is selected: two highlights would fight.
         if sink.has-focus && root.selection.length == 0: Rectangle {
             // From under the line number, also when the text is centered.
@@ -388,6 +408,14 @@ export component Editor inherits Rectangle {
             height: 1px;
             background: Family.danger;
         }
+        for b in root.brackets: Rectangle {
+            x: root.left + b.col * root.char-width;
+            y: root.origin + b.row * root.line-height;
+            width: root.char-width;
+            height: root.line-height;
+            border-width: 1px;
+            border-color: Syntax.match-edge;
+        }
         for h in root.hovered: Rectangle {
             visible: pointer.has-hover;
             x: root.left + h.col * root.char-width;
@@ -411,6 +439,29 @@ export component Editor inherits Rectangle {
             width: 2px;
             height: root.line-height;
             background: Palette.foreground;
+        }
+        // Below the row the pointer is on; no pointer events of its own.
+        if root.lint-tip != "" && pointer.has-hover: Rectangle {
+            x: max(0px, min(root.left + root.lint-tip-col * root.char-width, flick.width - flick.content-x - self.width - 4px));
+            // Above the row when there is no room below it, as the completion list.
+            private property <length> below: root.origin + (root.lint-tip-row + 1) * root.line-height + 2px;
+            y: self.below + self.height > flick.height - flick.content-y
+                ? root.origin + root.lint-tip-row * root.line-height - self.height - 2px : self.below;
+            width: min(tip.preferred-width + 16px, flick.width - 8px);
+            height: 24px;
+            background: Palette.background;
+            border-radius: Family.control-radius;
+            border-width: 1px;
+            border-color: Family.warning;
+            tip := Text {
+                x: 8px;
+                width: parent.width - 16px;
+                height: parent.height;
+                text: root.lint-tip;
+                font-size: Family.caption;
+                vertical-alignment: center;
+                overflow: elide;
+            }
         }
         pointer := TouchArea {
             width: flick.content-width;
@@ -613,29 +664,29 @@ export component Editor inherits Rectangle {
             MenuItem { title: @tr("Sort lines"); enabled: root.has-selection; activated => { root.run("sort"); } }
             if root.markdown: Menu {
                 title: @tr("Markdown");
-                // Ctrl+Shift+I: what a save does with the preference on, asked for by hand.
-                MenuItem { title: @tr("Format Markdown"); activated => { root.shortcut("i", true); } }
-                MenuSeparator { }
-                MenuItem { title: @tr("Compact table"); activated => { root.run("compact"); } }
-                MenuItem { title: @tr("Align table"); activated => { root.run("align"); } }
-                MenuItem { title: @tr("CSV/TSV to table"); enabled: root.has-selection; activated => { root.run("convert"); } }
-                MenuSeparator { }
-                MenuItem { title: @tr("Link"); enabled: root.has-selection; activated => { root.run("link"); } }
-                MenuItem { title: @tr("Code block"); enabled: root.has-selection; activated => { root.run("code"); } }
+                // The menu bar's Markdown menu has the same entries in this order.
+                MenuItem { title: @tr("Bold"); activated => { root.shortcut("b", false); } }
+                MenuItem { title: @tr("Italic"); activated => { root.shortcut("i", false); } }
+                MenuItem { title: @tr("Link"); activated => { root.run("link"); } }
+                MenuItem { title: @tr("Code block"); activated => { root.run("code"); } }
                 Menu {
                     title: @tr("Alert");
-                    enabled: root.has-selection;
                     MenuItem { title: @tr("Note"); activated => { root.run("note"); } }
                     MenuItem { title: @tr("Important"); activated => { root.run("important"); } }
                     MenuItem { title: @tr("Warning"); activated => { root.run("warning"); } }
                     MenuItem { title: @tr("Tip"); activated => { root.run("tip"); } }
                 }
-                MenuItem { title: @tr("Numbered list"); enabled: root.has-selection; activated => { root.run("numbered"); } }
-                MenuItem { title: @tr("Bulleted list"); enabled: root.has-selection; activated => { root.run("bullets"); } }
+                MenuItem { title: @tr("Numbered list"); activated => { root.run("numbered"); } }
+                MenuItem { title: @tr("Bulleted list"); activated => { root.run("bullets"); } }
                 MenuSeparator { }
-                MenuItem { title: @tr("Export as HTML…"); activated => { root.run("export-html"); } }
-                MenuItem { title: @tr("Export as HTML with images…"); activated => { root.run("export-html-embed"); } }
-            }
+                MenuItem { title: @tr("Align table"); activated => { root.run("align"); } }
+                MenuItem { title: @tr("Compact table"); activated => { root.run("compact"); } }
+                MenuItem { title: @tr("CSV/TSV to table"); enabled: root.has-selection; activated => { root.run("convert"); } }
+                MenuSeparator { }
+                // Ctrl+Shift+I: what a save does with the preference on, asked for by hand.
+                MenuItem { title: @tr("Format Markdown"); activated => { root.shortcut("i", true); } }
+                MenuSeparator { }
+                MenuItem { title: @tr("Export as HTML…"); activated => { root.run("export-html"); } }            }
         }
     }
 

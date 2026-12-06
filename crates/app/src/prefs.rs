@@ -48,31 +48,18 @@ pub(super) fn wire(
         let (weak, settings, saved, app) = (weak.clone(), settings.clone(), saved.clone(), app.clone());
         move || {
             let (ui, mut s) = (weak.unwrap(), settings.borrow_mut());
-            if s.menu_bar != ui.get_menu_bar() {
-                s.menu_bar = ui.get_menu_bar();
-                s.save_changes(&mut saved.borrow_mut());
-            }
+            let before = s.clone();
+            s.menu_bar = ui.get_menu_bar();
             if s.markdown_lint != ui.get_markdown_lint() {
                 s.markdown_lint = ui.get_markdown_lint();
-                s.save_changes(&mut saved.borrow_mut());
                 refresh_editor(&mut app.borrow_mut(), &ui);
             }
-            if s.start_empty != ui.get_start_empty() {
-                s.start_empty = ui.get_start_empty();
-                s.save_changes(&mut saved.borrow_mut());
-            }
-            if s.limit_editor_width != ui.get_limit_editor_width() {
-                s.limit_editor_width = ui.get_limit_editor_width();
-                s.save_changes(&mut saved.borrow_mut());
-            }
-            let markdown_width = ui.get_markdown_width().max(1) as u32;
-            if (s.limit_width, s.markdown_width) != (ui.get_limit_width(), markdown_width) {
-                (s.limit_width, s.markdown_width) = (ui.get_limit_width(), markdown_width);
-                s.save_changes(&mut saved.borrow_mut());
-            }
+            s.start_empty = ui.get_start_empty();
+            s.limit_editor_width = ui.get_limit_editor_width();
+            s.limit_width = ui.get_limit_width();
+            s.markdown_width = ui.get_markdown_width().max(1) as u32;
             if s.show_recent != ui.get_show_recent() {
                 s.show_recent = ui.get_show_recent();
-                s.save_changes(&mut saved.borrow_mut());
                 let mut a = app.borrow_mut();
                 a.keep_recent = s.show_recent && !fixture_run;
                 if !s.show_recent && !fixture_run {
@@ -82,7 +69,6 @@ pub(super) fn wire(
             }
             if s.editorconfig != ui.get_use_editorconfig() {
                 s.editorconfig = ui.get_use_editorconfig();
-                s.save_changes(&mut saved.borrow_mut());
                 editorconfig::set_enabled(s.editorconfig);
                 let mut a = app.borrow_mut();
                 for i in 0..a.tabs.len() {
@@ -95,7 +81,6 @@ pub(super) fn wire(
             }
             if s.auto_reload != ui.get_auto_reload() {
                 s.auto_reload = ui.get_auto_reload();
-                s.save_changes(&mut saved.borrow_mut());
                 if s.auto_reload {
                     let app = app.borrow();
                     for &id in app.disk_issues.keys() {
@@ -126,7 +111,6 @@ pub(super) fn wire(
                     s.show_trailing,
                     s.show_newlines,
                 ) = drawn;
-                s.save_changes(&mut saved.borrow_mut());
                 refresh_editor(&mut app.borrow_mut(), &ui);
             }
             // Before the list is built (it waits for Preferences to open) the index means nothing.
@@ -140,7 +124,6 @@ pub(super) fn wire(
                 };
                 if s.font_family != pick {
                     s.font_family = pick;
-                    s.save_changes(&mut saved.borrow_mut());
                     ui.set_font_family(
                         if s.font_family.is_empty() {
                             monospace_family()
@@ -153,23 +136,24 @@ pub(super) fn wire(
             }
             if s.indent_tabs != (ui.get_indent_index() == 1) {
                 s.indent_tabs = ui.get_indent_index() == 1;
-                s.save_changes(&mut saved.borrow_mut());
                 refresh_editor(&mut app.borrow_mut(), &ui);
             }
             let max_file_mb = ui.get_max_file_mb().max(1) as u32;
             if s.max_file_mb != max_file_mb {
                 s.max_file_mb = max_file_mb;
-                s.save_changes(&mut saved.borrow_mut());
                 app.borrow_mut().tabs.max_bytes = u64::from(max_file_mb) << 20;
             }
             if s.restore_tabs != ui.get_restore_tabs() {
                 s.restore_tabs = ui.get_restore_tabs();
-                s.save_changes(&mut saved.borrow_mut());
                 let mut a = app.borrow_mut();
                 a.restore = s.restore_tabs && !fixture_run;
                 // Turned on: what is open now is what to remember, not what was there when it was turned off.
                 a.session = Session::default();
                 keep_session(&mut a);
+            }
+            // One write for all of the above; the ones below wait for the divider to stop.
+            if *s != before {
+                s.save_changes(&mut saved.borrow_mut());
             }
             let now = (
                 ui.get_wrap(),

@@ -1,10 +1,12 @@
 // The rendered Markdown. Rust splits the text into blocks (crates/core/src/markdown.rs); paragraphs and lists are Slint's
 // `StyledText` (bold, italic, code, links, lists), everything it cannot draw is its own item here.
 import { Palette, ScrollView } from "std-widgets.slint";
+import { IconButton } from "controls.slint";
 import { Syntax } from "editor.slint";
 import { Family } from "family.slint";
 
-// kind: 0 paragraph, 1 heading (level 1 to 6), 2 code, 3 rule, 4 image, 5 raw source (HTML), 6 list, 7 table.
+// kind: 0 paragraph, 1 heading (level 1 to 6), 2 code, 3 rule, 4 image (level: its width, 0 for its own), 5 raw source
+// (HTML), 6 list, 7 table, 8 page break. `joins`: the next block is in the same quote.
 // `plain` is the source or the alt text; `image` is empty when it could not be loaded. A code block's colors are in its
 // text: `text` for the light theme, `dark` for the dark one.
 // A table cell; `align` 0 left, 1 center, 2 right; `width` is its column's share of the table (the shares add up to 1).
@@ -12,7 +14,7 @@ import { Family } from "family.slint";
 export struct TableCell { text: styled-text, align: int, width: float }
 // A list uses the rows too: one per item, its text the single cell, `level` its nesting.
 export struct TableRow { cells: [TableCell], marker: string, level: int }
-export struct ViewBlock { lead: string, kind: int, level: int, text: styled-text, dark: styled-text, plain: string, image: image, depth: int, rows: [TableRow] }
+export struct ViewBlock { lead: string, kind: int, level: int, text: styled-text, dark: styled-text, plain: string, image: image, depth: int, alert: int, joins: bool, rich: bool, halign: int, link: string, rows: [TableRow] }
 
 component BlockView inherits HorizontalLayout {
     in property <ViewBlock> b;
@@ -22,25 +24,43 @@ component BlockView inherits HorizontalLayout {
     // The width of the column the blocks are in.
     in property <length> column-width;
     callback link-clicked(string);
+    callback copy-code(string);
+    // This block's place, and the one the view was asked to show.
+    in property <int> index;
+    in property <int> reveal;
+    callback revealed(length);
+    private property <bool> wanted: root.index == root.reveal;
+    changed wanted => { if self.wanted { root.revealed(self.y); } }
     // Not Syntax.color(3): in light it is nearly the text color, so only the underline marked a link.
     private property <color> link: Family.dark ? Syntax.color(3) : #0550ae;
     // Pure white on a long note glares; the VS Code preview uses a soft gray in dark.
     private property <color> ink: Family.dark ? #cccccc : Palette.foreground;
+    // GitHub's color for each kind of `> [!NOTE]` box, as `export.css` and `export-dark.css` have them.
+    private property <color> box-color: (Family.dark
+        ? [#4493f8, #3fb950, #ab7df8, #d29922, #f85149]
+        : [#0969da, #1a7f37, #8250df, #9a6700, #cf222e])[clamp(root.b.alert - 1, 0, 4)];
     spacing: Family.gap-l;
     padding-left: max(0, root.b.depth - 1) * Family.gap-l;
-    if root.b.depth > 0: Rectangle { width: 3px; background: Syntax.color(5).with-alpha(0.6); }
+    // The gap under a block is its own, so that a quote's bar can run through it to the next block.
+    if root.b.depth > 0: VerticalLayout {
+        width: 3px;
+        padding-bottom: root.b.joins ? 0px : 12px;
+        Rectangle { background: root.b.alert > 0 ? root.box-color : Palette.foreground.with-alpha(0.25); }
+    }
     content := VerticalLayout {
         horizontal-stretch: 1;
         alignment: start;
         spacing: Family.gap-s;
         // A heading belongs to what follows it: more air above than between paragraphs.
         padding-top: root.b.kind == 1 ? 12px : 0px;
+        padding-bottom: 12px;
         padding-left: root.b.kind == 6 ? 12px : 0px;
         if root.b.kind == 0: StyledText {
             text: root.b.text;
-            default-color: root.ink;
+            default-color: root.b.alert > 0 && root.b.level == 1 ? root.box-color : root.ink;
             link-color: root.link;
             default-font-size: root.font-size;
+            horizontal-alignment: root.b.halign == 1 ? center : root.b.halign == 2 ? right : left;
             selectable: true;
             link-clicked(url) => { root.link-clicked(url); }
         }
@@ -70,7 +90,15 @@ component BlockView inherits HorizontalLayout {
             }
         }
         // Sizes and weight like the VS Code preview.
-        if root.b.kind == 1: HorizontalLayout {
+        if root.b.kind == 1 && root.b.rich: StyledText {
+            text: root.b.text;
+            default-color: root.ink;
+            link-color: root.link;
+            default-font-size: root.font-size * [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][clamp(root.b.level - 1, 0, 5)];
+            horizontal-alignment: root.b.halign == 1 ? center : root.b.halign == 2 ? right : left;
+            link-clicked(url) => { root.link-clicked(url); }
+        }
+        if root.b.kind == 1 && !root.b.rich: HorizontalLayout {
             private property <length> size: root.font-size * [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][clamp(root.b.level - 1, 0, 5)];
             spacing: self.size * 0.3;
             if root.b.lead != "": Text {
@@ -85,6 +113,7 @@ component BlockView inherits HorizontalLayout {
                 color: root.ink;
                 font-size: parent.size;
                 font-weight: 600;
+                horizontal-alignment: root.b.halign == 1 ? center : root.b.halign == 2 ? right : left;
                 wrap: word-wrap;
             }
         }
@@ -96,11 +125,39 @@ component BlockView inherits HorizontalLayout {
             // A layout child gives the rectangle its height; a bare Text with a hand-made preferred-height collapsed to 0.
             VerticalLayout {
                 padding: 8px;
-                if root.b.kind == 2: StyledText {
-                    text: Family.dark ? root.b.dark : root.b.text;
-                    default-font-family: root.font-family;
-                    default-font-size: root.font-size * 0.95;
-                    default-color: Syntax.color(4);
+                // The button has its own column, so it never covers the code.
+                if root.b.kind == 2: HorizontalLayout {
+                    spacing: Family.gap-s;
+                    // A single line sits level with the button.
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        StyledText {
+                            text: Family.dark ? root.b.dark : root.b.text;
+                            default-font-family: root.font-family;
+                            default-font-size: root.font-size * 0.95;
+                            default-color: Syntax.color(4);
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: start;
+                        IconButton {
+                            width: 28px;
+                            height: 28px;
+                            private property <bool> copied;
+                            glyph: self.copied ? @image-url("icons/circle-check.svg") : @image-url("icons/copy.svg");
+                            label: self.copied ? @tr("Copied") : @tr("Copy");
+                            clicked => {
+                                root.copy-code(root.b.plain);
+                                self.copied = true;
+                            }
+                            Timer {
+                                running: parent.copied;
+                                interval: 1500ms;
+                                triggered => { parent.copied = false; }
+                            }
+                        }
+                    }
                 }
                 if root.b.kind == 5: Text {
                     text: root.b.plain;
@@ -151,17 +208,64 @@ component BlockView inherits HorizontalLayout {
             padding-bottom: 6px;
             Rectangle { height: 1px; background: Palette.foreground.with-alpha(0.2); }
         }
-        if root.b.kind == 4 && root.b.image.width > 0: Image {
-            source: root.b.image;
-            image-fit: contain;
-            horizontal-alignment: left;
-            height: min(root.b.image.height * 1px, 480px);
+        // Dashed, so it does not read as a rule.
+        if root.b.kind == 8: Rectangle {
+            height: label.preferred-height;
+            for i in floor(self.width / 10px): Rectangle {
+                x: i * 10px;
+                y: parent.height / 2;
+                width: 5px;
+                height: 1px;
+                background: Family.muted;
+            }
+            Rectangle {
+                width: label.preferred-width + 16px;
+                background: Palette.background;
+                label := Text {
+                    text: @tr("Page break");
+                    color: Family.muted;
+                    font-size: root.font-size * 0.85;
+                }
+            }
         }
-        if root.b.kind == 4 && root.b.image.width == 0: Text {
-            text: "[" + root.b.plain + "]";
-            color: Family.muted;
-            font-size: root.font-size;
-            wrap: word-wrap;
+        // An image, or its description when it did not load; with a `link` it opens on a click or Enter.
+        if root.b.kind == 4: HorizontalLayout {
+            alignment: root.b.halign == 1 ? center : root.b.halign == 2 ? end : start;
+            Rectangle {
+                border-width: focus.has-focus ? 2px : 0px;
+                border-color: root.link;
+                VerticalLayout {
+                    if root.b.image.width > 0: Image {
+                        source: root.b.image;
+                        // The asked-for width, else its own, no taller than 480 px.
+                        width: min(root.column-width, root.b.level > 0 ? root.b.level * 1px
+                            : min(root.b.image.width * 1px, 480px * root.b.image.width / root.b.image.height));
+                        height: self.width * root.b.image.height / root.b.image.width;
+                    }
+                    if root.b.image.width == 0: Text {
+                        text: "[" + root.b.plain + "]";
+                        color: root.b.link != "" ? root.link : Family.muted;
+                        font-size: root.font-size;
+                        wrap: word-wrap;
+                        max-width: root.column-width;
+                    }
+                }
+                if root.b.link != "": TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.link-clicked(root.b.link); }
+                }
+                focus := FocusScope {
+                    enabled: root.b.link != "";
+                    width: 1px;
+                    key-pressed(e) => {
+                        if e.text == Key.Return || e.text == " " {
+                            root.link-clicked(root.b.link);
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+            }
         }
     }
 }
@@ -174,6 +278,13 @@ export component MarkdownView inherits Rectangle {
     // The preference: stop at about this many characters; 0 for the whole width.
     in property <int> max-characters;
     callback link-clicked(string);
+    callback copy-code(string);
+    // The block to scroll to; -1 once there, so the same one can be asked for again.
+    private property <int> reveal: -1;
+    public function reveal-block(i: int) {
+        root.pending = -1;
+        root.reveal = i;
+    }
     public function focus-view() { scope.focus(); }
     out property <length> scroll: view.content-y;
     public function scroll-to(y: length) {
@@ -226,11 +337,18 @@ export component MarkdownView inherits Rectangle {
                 padding-right: 16px;
                 padding-top: 16px;
                 padding-bottom: 24px;
-                spacing: 12px;
+                // No spacing: each block carries the gap under it.
                 // Without this a short text is stretched to fill the window, with gaps between the blocks.
                 alignment: start;
-                for b in root.blocks: BlockView {
+                for b[i] in root.blocks: BlockView {
                     b: b;
+                    index: i;
+                    reveal: root.reveal;
+                    revealed(y) => {
+                        root.scroll-to(-y);
+                        root.reveal = -1;
+                    }
+                    copy-code(code) => { root.copy-code(code); }
                     column-width: parent.measure - 32px;
                     font-size: root.font-size;
                     font-family: root.font-family;

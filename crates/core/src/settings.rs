@@ -1,10 +1,14 @@
 //! User settings in one TOML file under the XDG data dir (`~/.local/share/FastEdit`).
-use std::path::{Path, PathBuf};
+use std::{
+    collections::{HashMap, HashSet, hash_map::Entry},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    doc::Tabs,
+    doc::{Doc, Format, Tabs},
     files::{create_private_dir, read_or_backup, write_atomic},
 };
 
@@ -26,7 +30,7 @@ pub const DEFAULT_FILE_MB: u32 = 10;
 /// The Markdown widths, in characters, that Preferences offers.
 pub const MARKDOWN_WIDTHS: (u32, u32) = (20, 400);
 
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(default)] // older files keep loading when a field is added
 pub struct Settings {
     /// "" follows the system locale; otherwise a gettext code such as "pt_BR".
@@ -183,6 +187,8 @@ impl Settings {
     }
 
     fn save_changes_in(&self, dir: &Path, base: &mut Self) -> std::io::Result<()> {
+        // Windows share the file: without this, two saving at once drop one's change.
+        let _lock = lock(dir, "settings.lock");
         let mut disk = Self::load_from(dir);
         // Every field is named, so a new one cannot be forgotten here.
         let Self {
@@ -269,6 +275,15 @@ impl Settings {
     }
 }
 
+/// Held while a shared file is read and written back, so two processes cannot drop each other's change. Without it
+/// (the folder cannot be made) the change still goes ahead.
+fn lock(dir: &Path, name: &str) -> Option<std::fs::File> {
+    create_private_dir(dir).ok()?;
+    let file = std::fs::File::create(dir.join(name)).ok()?;
+    file.lock().ok()?;
+    Some(file)
+}
+
 /// How many files, and how many folders, the recent lists keep.
 pub const RECENT: usize = 5;
 
@@ -305,7 +320,7 @@ impl Recent {
         if path.to_str().is_none() {
             return;
         }
-        let _lock = Self::lock(dir);
+        let _lock = lock(dir, "recent.lock");
         let mut recent = Self::load_from(dir);
         let list = if folder { &mut recent.folders } else { &mut recent.files };
         if list.first().is_some_and(|first| first == path) {
@@ -324,17 +339,8 @@ impl Recent {
         }
     }
 
-    /// Held while the list is read and written back, so two processes cannot drop each other's entry. Without it (the
-    /// folder cannot be made) the change still goes ahead.
-    fn lock(dir: &Path) -> Option<std::fs::File> {
-        create_private_dir(dir).ok()?;
-        let file = std::fs::File::create(dir.join("recent.lock")).ok()?;
-        file.lock().ok()?;
-        Some(file)
-    }
-
     fn remove_in(dir: &Path, path: &Path, folder: bool) {
-        let _lock = Self::lock(dir);
+        let _lock = lock(dir, "recent.lock");
         let mut recent = Self::load_from(dir);
         let list = if folder { &mut recent.folders } else { &mut recent.files };
         let before = list.len();
@@ -358,6 +364,176 @@ impl Recent {
         if let Some(dir) = data_dir() {
             let _ = std::fs::remove_file(dir.join("recent.toml"));
         }
+    }
+}
+
+/// A tab's unsaved text, as kept in case the window never gets to ask about it.
+#[derive(Serialize, Deserialize)]
+struct Unsaved {
+    path: Option<PathBuf>,
+    text: String,
+    #[serde(default)]
+    format: Format,
+}
+
+/// This window's copies of its unsaved texts, in `recovery/`: `<name>.<document>.toml`, and `<name>.lock`, which stays
+/// locked while the window lives. Copies whose lock is free were left by a window that crashed or was killed.
+/// shortcut: a changed text is written whole, on the window's thread; use a thread when big files make typing stutter.
+pub struct Recovery {
+    dir: PathBuf,
+    name: String,
+    lock: Option<std::fs::File>,
+    /// What the copy of each document holds: its revision, file and format (a status bar pick changes only the last).
+    written: HashMap<u64, (u64, Option<PathBuf>, Format)>,
+}
+
+impl Recovery {
+    pub fn new() -> Option<Self> {
+        data_dir().map(|dir| Self::in_dir(&dir))
+    }
+
+    fn in_dir(dir: &Path) -> Self {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        Self {
+            dir: dir.join("recovery"),
+            name: format!("{}-{now}", std::process::id()),
+            lock: None,
+            written: HashMap::new(),
+        }
+    }
+
+    fn copy_path(&self, id: u64) -> PathBuf {
+        self.dir.join(format!("{}.{id}.toml", self.name))
+    }
+
+    /// Writes the unsaved texts that changed since the last call and drops the copies of the others.
+    pub fn sync(&mut self, docs: &[Doc]) {
+        let mut keep = HashSet::new();
+        for doc in docs {
+            let text = doc.editor.buf.text();
+            let origin = doc.path.as_ref().or(doc.recovered_from.as_ref());
+            if !doc.is_dirty() || (origin.is_none() && text.is_empty()) {
+                continue;
+            }
+            keep.insert(doc.id);
+            let now = (doc.editor.buf.revision(), origin.cloned(), doc.format());
+            if self.written.get(&doc.id) == Some(&now) {
+                continue;
+            }
+            match self.write(doc.id, &now, text) {
+                Ok(()) => {
+                    self.written.insert(doc.id, now);
+                }
+                Err(e) => eprintln!("cannot keep a recovery copy in {}: {e}", self.dir.display()),
+            }
+        }
+        let gone: Vec<u64> = self.written.keys().copied().filter(|id| !keep.contains(id)).collect();
+        for id in gone {
+            let _ = std::fs::remove_file(self.copy_path(id));
+            self.written.remove(&id);
+        }
+        if self.written.is_empty() {
+            self.unlock();
+        }
+    }
+
+    fn write(
+        &mut self,
+        id: u64,
+        (_, path, format): &(u64, Option<PathBuf>, Format),
+        text: &str,
+    ) -> std::io::Result<()> {
+        self.hold_lock()?;
+        let copy = Unsaved {
+            // TOML holds only UTF-8.
+            path: path.clone().filter(|p| p.to_str().is_some()),
+            text: text.to_string(),
+            format: format.clone(),
+        };
+        let toml = toml::to_string(&copy).map_err(std::io::Error::other)?;
+        write_atomic(&self.copy_path(id), toml)
+    }
+
+    fn hold_lock(&mut self) -> std::io::Result<()> {
+        if self.lock.is_none() {
+            create_private_dir(&self.dir)?;
+            let file = std::fs::File::create(self.dir.join(format!("{}.lock", self.name)))?;
+            file.lock()?;
+            self.lock = Some(file);
+        }
+        Ok(())
+    }
+
+    fn unlock(&mut self) {
+        if self.lock.take().is_some() {
+            let _ = std::fs::remove_file(self.dir.join(format!("{}.lock", self.name)));
+        }
+    }
+
+    /// The texts left by windows that are gone, each as a new tab with the path it had. A new tab, so nothing is
+    /// written over the file unasked. The copy becomes this window's by a rename, so there is no moment without one.
+    /// One that cannot be read stays where it is.
+    pub fn claim(&mut self, cols: usize) -> Vec<(Doc, Option<PathBuf>)> {
+        let mut found = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return found;
+        };
+        let mut copies: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        copies.retain(|p| p.extension().is_some_and(|e| e == "toml"));
+        copies.sort();
+        // Held until the end, so another window starting now leaves these alone.
+        let mut dead: HashMap<PathBuf, std::fs::File> = HashMap::new();
+        for from in copies {
+            let Some(owner) = from.file_name().and_then(|n| n.to_str()?.split('.').next()) else {
+                continue;
+            };
+            let lock = self.dir.join(format!("{owner}.lock"));
+            if owner == self.name {
+                continue;
+            }
+            if let Entry::Vacant(free) = dead.entry(lock) {
+                // Never made here: a window that just dropped its last copy must not find its lock taken.
+                let Ok(file) = std::fs::File::open(free.key()) else {
+                    continue;
+                };
+                if file.try_lock().is_err() {
+                    continue;
+                }
+                free.insert(file);
+            }
+            let Some(copy) = std::fs::read_to_string(&from)
+                .ok()
+                .and_then(|t| toml::from_str::<Unsaved>(&t).ok())
+            else {
+                continue;
+            };
+            let doc = Doc::recovered(&copy.text, &copy.format, copy.path.clone(), cols);
+            if self.hold_lock().is_err() || std::fs::rename(&from, self.copy_path(doc.id)).is_err() {
+                continue;
+            }
+            let held = (doc.editor.buf.revision(), copy.path.clone(), doc.format());
+            self.written.insert(doc.id, held);
+            found.push((doc, copy.path));
+        }
+        let left: Vec<String> = std::fs::read_dir(&self.dir)
+            .map(|d| d.flatten().filter_map(|e| e.file_name().into_string().ok()).collect())
+            .unwrap_or_default();
+        for lock in dead.keys() {
+            let owner = lock.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            // A copy that stayed (unreadable) keeps its lock, or no later start would look at it.
+            if !left.iter().any(|n| n.starts_with(owner) && n.ends_with(".toml")) {
+                let _ = std::fs::remove_file(lock);
+            }
+        }
+        found
+    }
+
+    /// The window closed normally: whatever was unsaved, the person said to drop it.
+    pub fn finish(mut self) {
+        for &id in self.written.keys() {
+            let _ = std::fs::remove_file(self.copy_path(id));
+        }
+        self.unlock();
     }
 }
 
@@ -460,6 +636,127 @@ mod tests {
     use std::fs;
 
     use super::*;
+
+    #[test]
+    fn unsaved_text_comes_back_once_and_only_from_a_window_that_is_gone() {
+        let dir = std::env::temp_dir().join(format!("fastedit-recovery-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut typed = Doc::untitled(80);
+        typed.editor.insert("not saved");
+        let mut named = Doc::new_file(&dir.join("a.rs"), 80);
+        named.editor.insert("fn a() {}");
+        let docs = [typed, named, Doc::untitled(80)];
+
+        let mut gone = Recovery::in_dir(&dir);
+        gone.sync(&docs);
+        let mut next = Recovery::in_dir(&dir);
+        next.name.push('x');
+        assert!(next.claim(80).is_empty(), "its window still runs");
+
+        drop(gone);
+        let mut got: Vec<_> = next
+            .claim(80)
+            .into_iter()
+            .map(|(d, path)| (d.editor.buf.text().to_string(), path, d.is_dirty(), d.path))
+            .collect();
+        got.sort();
+        let want = [
+            ("fn a() {}".to_string(), Some(dir.join("a.rs")), true, None),
+            ("not saved".to_string(), None, true, None),
+        ];
+        assert_eq!(got, want);
+        assert!(next.claim(80).is_empty(), "once");
+        assert_eq!(
+            fs::read_dir(dir.join("recovery")).unwrap().count(),
+            3,
+            "its copies and its lock"
+        );
+        next.finish();
+        assert_eq!(fs::read_dir(dir.join("recovery")).unwrap().count(), 0);
+
+        let mut saved = Recovery::in_dir(&dir);
+        saved.sync(&docs);
+        saved.sync(&[]);
+        assert_eq!(
+            fs::read_dir(dir.join("recovery")).unwrap().count(),
+            0,
+            "nothing unsaved, nothing kept"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recovered_file_is_saved_back_in_its_own_format_even_after_two_crashes() {
+        let dir = std::env::temp_dir().join(format!("fastedit-recovery-format-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let utf16: &[u8] = b"\xff\xfea\0\r\0\n\0";
+        for (name, bytes) in [
+            ("a.bat", &b"caf\xe9\r\n"[..]),
+            ("b.md", b"\xef\xbb\xbfa\n"),
+            ("c.txt", utf16),
+        ] {
+            let file = dir.join(name);
+            fs::write(&file, bytes).unwrap();
+            let mut doc = Doc::open_within(&file, 80, 1000).unwrap();
+            doc.editor.buf.mark_modified();
+            let mut first = Recovery::in_dir(&dir);
+            first.sync(&[doc]);
+            drop(first);
+            // Crashed again after an edit: the copy is written anew by the recovered tab.
+            let mut second = Recovery::in_dir(&dir);
+            second.name.push('2');
+            let (mut doc, _) = second.claim(80).pop().unwrap();
+            doc.editor.insert("x");
+            doc.editor.buf.backspace(false);
+            second.sync(std::slice::from_ref(&doc));
+            drop(second);
+            let mut third = Recovery::in_dir(&dir);
+            third.name.push('3');
+            let (mut doc, from) = third.claim(80).pop().unwrap();
+            assert_eq!(from.as_deref(), Some(file.as_path()));
+            assert_eq!(doc.save_name(), name);
+            doc.save_as(&file).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), bytes, "{name}");
+            third.finish();
+        }
+        let old: Unsaved = toml::from_str("path = \"/x/old.rs\"\ntext = \"a\"").unwrap();
+        assert_eq!(
+            Doc::recovered(&old.text, &old.format, old.path, 80).save_name(),
+            "old.rs"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_recovered_tab_keeps_the_rules_of_its_file() {
+        let dir = std::env::temp_dir().join(format!("fastedit-recovery-rules-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".editorconfig"), "root = true\n[*]\nindent_style = tab\n").unwrap();
+        // Partly UTF-8, and a kind Windows reads the old way.
+        for (name, bytes) in [("a.txt", &b"caf\xc3\xa9 caf\xe9\n"[..]), ("b.bat", b"caf\xe9\n")] {
+            let file = dir.join(name);
+            fs::write(&file, bytes).unwrap();
+            let mut doc = Doc::open_within(&file, 80, 1000).unwrap();
+            assert!(!doc.can_offer_utf8());
+            doc.editor.buf.mark_modified();
+            let mut gone = Recovery::in_dir(&dir);
+            gone.sync(&[doc]);
+            drop(gone);
+            let mut next = Recovery::in_dir(&dir);
+            next.name.push('x');
+            let (mut doc, _) = next.claim(80).pop().unwrap();
+            assert!(!doc.can_offer_utf8(), "{name}");
+            assert!(doc.editor.buf.uses_tabs(), "{name}");
+            doc.set_type("a.rs");
+            assert!(doc.editor.buf.uses_tabs(), "{name} after a change of type");
+            doc.save_as(&file).unwrap();
+            assert_eq!(fs::read(&file).unwrap(), bytes, "{name}");
+            next.finish();
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn old_files_still_load() {
