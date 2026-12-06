@@ -712,6 +712,26 @@ msgid "Sort lines"
 msgstr "Ordenar linhas"
 
 msgctxt "Main"
+msgid "Uppercase"
+msgstr "Maiúsculas"
+
+msgctxt "Main"
+msgid "Lowercase"
+msgstr "Minúsculas"
+
+msgctxt "Main"
+msgid "Title case"
+msgstr "Iniciais maiúsculas"
+
+msgctxt "Main"
+msgid "Sentence case"
+msgstr "Primeira letra da frase"
+
+msgctxt "Main"
+msgid "Toggle case"
+msgstr "Inverter maiúsculas/minúsculas"
+
+msgctxt "Main"
 msgid "Record macro"
 msgstr "Gravar macro"
 
@@ -1054,6 +1074,30 @@ msgstr "Selecionar tudo"
 msgctxt "Editor"
 msgid "Sort lines"
 msgstr "Ordenar linhas"
+
+msgctxt "Editor"
+msgid "Change case"
+msgstr "Alterar maiúsculas/minúsculas"
+
+msgctxt "Editor"
+msgid "Uppercase"
+msgstr "Maiúsculas"
+
+msgctxt "Editor"
+msgid "Lowercase"
+msgstr "Minúsculas"
+
+msgctxt "Editor"
+msgid "Title case"
+msgstr "Iniciais maiúsculas"
+
+msgctxt "Editor"
+msgid "Sentence case"
+msgstr "Primeira letra da frase"
+
+msgctxt "Editor"
+msgid "Toggle case"
+msgstr "Inverter maiúsculas/minúsculas"
 
 msgctxt "Editor"
 msgid "Markdown"

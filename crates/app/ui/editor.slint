@@ -662,6 +662,14 @@ export component Editor inherits Rectangle {
             MenuItem { title: @tr("Select all"); activated => { root.shortcut("a", false); } }
             MenuSeparator { }
             MenuItem { title: @tr("Sort lines"); enabled: root.has-selection; activated => { root.run("sort"); } }
+            Menu {
+                title: @tr("Change case");
+                MenuItem { title: @tr("Uppercase"); activated => { root.run("upper"); } }
+                MenuItem { title: @tr("Lowercase"); activated => { root.run("lower"); } }
+                MenuItem { title: @tr("Title case"); activated => { root.run("title"); } }
+                MenuItem { title: @tr("Sentence case"); activated => { root.run("sentence"); } }
+                MenuItem { title: @tr("Toggle case"); activated => { root.run("toggle"); } }
+            }
             if root.markdown: Menu {
                 title: @tr("Markdown");
                 // The menu bar's Markdown menu has the same entries in this order.

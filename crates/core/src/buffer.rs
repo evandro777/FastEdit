@@ -866,6 +866,22 @@ impl Buffer {
         self.replace_lines(range, &sorted);
     }
 
+    /// Changes the case of the selection, or of the word at the caret: `upper`, `lower`, `title`, `sentence`, `toggle`.
+    pub fn change_case(&mut self, how: &str) {
+        if self.read_only {
+            return;
+        }
+        let range = self.selection().unwrap_or_else(|| self.word_at(self.cursor));
+        let new = case_of(&self.text[range.clone()], how);
+        if new == self.text[range.clone()] {
+            return;
+        }
+        let start = range.start;
+        let end = start + new.len();
+        self.apply(range, &new, Kind::Other);
+        self.select(start..end);
+    }
+
     /// Takes the selection out for Cut; None when nothing is selected.
     pub fn cut(&mut self) -> Option<String> {
         let range = self.selection()?;
@@ -953,6 +969,36 @@ fn list_marker(line: &str) -> Option<(usize, String)> {
     None
 }
 
+/// `text` in the case `how` asks for (see `Buffer::change_case`); an unknown `how` leaves it as it is.
+pub fn case_of(text: &str, how: &str) -> String {
+    match how {
+        "upper" => return text.to_uppercase(),
+        "lower" => return text.to_lowercase(),
+        _ => {}
+    }
+    let mut out = String::with_capacity(text.len());
+    // Title: the last character was not part of a word. Sentence: a sentence is about to start.
+    let (mut prev, mut pending) = (' ', true);
+    for c in text.chars() {
+        let word_start = !prev.is_alphanumeric() && prev != '\'' && prev != '’';
+        match how {
+            "title" if word_start => out.extend(c.to_uppercase()),
+            "sentence" if pending && c.is_alphanumeric() => {
+                out.extend(c.to_uppercase());
+                pending = false;
+            }
+            "toggle" if c.is_lowercase() => out.extend(c.to_uppercase()),
+            "toggle" => out.extend(c.to_lowercase()),
+            _ => out.push(c),
+        }
+        if matches!(c, '\n' | '.' | '!' | '?') {
+            pending = true;
+        }
+        prev = c;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -997,6 +1043,26 @@ mod tests {
         let mut b = Buffer::new(text);
         b.set_cursor(cursor, false);
         b
+    }
+
+    #[test]
+    fn case_changes() {
+        let s = "hello wORLD. don't go!\n- item ßa";
+        assert_eq!(case_of(s, "upper"), "HELLO WORLD. DON'T GO!\n- ITEM SSA");
+        assert_eq!(case_of(s, "lower"), "hello world. don't go!\n- item ßa");
+        assert_eq!(case_of(s, "title"), "Hello WORLD. Don't Go!\n- Item SSa");
+        assert_eq!(case_of(s, "sentence"), "Hello wORLD. Don't go!\n- Item ßa");
+        assert_eq!(case_of("aÉ", "toggle"), "Aé");
+        // The word at the caret, one undo step, and a read-only text is left alone.
+        let mut b = at("one two", 5);
+        b.change_case("upper");
+        assert_eq!(b.text(), "one TWO");
+        assert!(b.undo());
+        assert_eq!(b.text(), "one two");
+        let mut r = at("one", 1);
+        r.read_only = true;
+        r.change_case("upper");
+        assert_eq!(r.text(), "one");
     }
 
     #[test]

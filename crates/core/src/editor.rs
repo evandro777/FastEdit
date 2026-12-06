@@ -1407,6 +1407,11 @@ impl Editor {
     pub fn action(&mut self, name: &str) {
         match name {
             "sort" => self.sort_lines(),
+            "upper" | "lower" | "title" | "sentence" | "toggle" => {
+                self.single_caret();
+                self.buf.change_case(name);
+                self.sync();
+            }
             "convert" => self.convert_to_table(),
             "compact" | "align" => self.format_table(name == "align"),
             "link" => self.make_link(),
