@@ -50,6 +50,22 @@
     <launchable type="desktop-id">io.github.evandro777.FastEdit.desktop</launchable>
     <content_rating type="oars-1.1"/>
     <releases>
+        <release version="0.2.0" date="2026-12-06">
+            <description>
+                <p>Safer work and a richer Markdown view.</p>
+                <ul>
+                    <li>Crash recovery: unsaved text is kept and comes back in its own tab on the next start.</li>
+                    <li>Files that change on disk are reloaded as one undo step, and big changes are read in the background.</li>
+                    <li>Markdown view and HTML export handle task lists, alerts, footnotes, heading anchors and simple HTML; the view stays in step with the editor's scroll.</li>
+                    <li>Go to heading, hover messages for lint problems, and words and reading time in the view.</li>
+                    <li>File tree actions: new file or folder, rename, move to Trash, copy path and show in the file manager.</li>
+                    <li>Tab management, search in all files, drag and drop, move lines, comment lines and several carets.</li>
+                    <li>Font and ligature settings, and the saved window position.</li>
+                    <li>Faster start, and the Trash and file reads no longer freeze the window.</li>
+                    <li>.github and .vscode folders show in the file tree.</li>
+                </ul>
+            </description>
+        </release>
         <release version="0.1.0" date="2026-11-29">
             <description>
                 <p>First release.</p>
