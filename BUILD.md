@@ -74,10 +74,12 @@ The text is shown in the desktop's monospace font (`fc-match monospace`).
 ## Running with a folder or files
 
 ```bash
-fastedit                  # a new window with nothing open
-fastedit notes.md a.rs    # a window with these files in tabs
+fastedit                  # an empty file, in an open window without a folder if there is one, else in a new window
+fastedit notes.md a.rs    # these files in tabs, in an open window without a folder if there is one, else in a new window
 fastedit ~/notes          # that folder as a project (one window per folder: run it again and the same window comes forward)
-fastedit ~/notes/todo.md  # opens as a tab in the window of ~/notes if it is open, else in a window of its own
+fastedit ~/notes/todo.md  # a tab in the window of ~/notes if it is open, else as for any other file
 ```
 
-The windows of the projects find each other through sockets named `fastedit-<hash of the folder>.sock` in `$XDG_RUNTIME_DIR` (in the Flatpak, in `$XDG_RUNTIME_DIR/app/<app-id>/`).
+A window without a folder is reused only if it is on the current workspace (on Wayland, any of them). A command handed to an open window exits at once.
+
+The windows find each other through sockets in `$XDG_RUNTIME_DIR` (in the Flatpak, in `$XDG_RUNTIME_DIR/app/<app-id>/`): `fastedit-<hash of the folder>.sock` for a project, `fastedit-x<window id>.sock` (X11) or `fastedit-w<unique number>.sock` (Wayland) for a window without a folder.

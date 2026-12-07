@@ -1006,7 +1006,7 @@ dependencies = [
 
 [[package]]
 name = "fastedit"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64",
  "fastedit-core",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "fastedit-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "percent-encoding",
  "pulldown-cmark",

@@ -50,6 +50,18 @@
     <launchable type="desktop-id">io.github.evandro777.FastEdit.desktop</launchable>
     <content_rating type="oars-1.1"/>
     <releases>
+        <release version="0.3.0" date="2026-12-07">
+            <description>
+                <p>Fewer windows to manage.</p>
+                <ul>
+                    <li>A start with no folder reuses an open window that has no folder, on the current workspace: it adds an empty file there, or opens the files as tabs. Wayland has no workspaces to ask about, so any such window is reused.</li>
+                    <li>On X11, opening something that is already open brings its window forward, also from another workspace.</li>
+                    <li>The "Start with an empty file" preference is gone: a start with no file or folder always opens one.</li>
+                    <li>A command that hands its files to an open window returns at once, so it cannot be used to wait for a file to be closed.</li>
+                    <li>Security updates of a library (serde_json).</li>
+                </ul>
+            </description>
+        </release>
         <release version="0.2.0" date="2026-12-06">
             <description>
                 <p>Safer work and a richer Markdown view.</p>
