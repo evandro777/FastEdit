@@ -3381,6 +3381,20 @@ fn wire_tabs(ui: &Main, app: &Rc<RefCell<App>>) {
             }
         }
     });
+    ui.on_show_tab_in_files({
+        let app = app.clone();
+        move |i| {
+            let path = app
+                .borrow()
+                .tabs
+                .docs()
+                .get(i.max(0) as usize)
+                .and_then(|d| d.path.clone());
+            if let Some(path) = path {
+                show_in_files(path);
+            }
+        }
+    });
     ui.on_set_format({
         let (weak, app) = (weak.clone(), app.clone());
         move |format| set_format(&mut app.borrow_mut(), &weak.unwrap(), &format)

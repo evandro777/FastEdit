@@ -1034,6 +1034,7 @@ export component Main inherits Window {
     // "Close others", or those to the right only.
     callback close-beside(int, bool);
     callback copy-tab-path(int);
+    callback show-tab-in-files(int);
     // The tab the right-click menu is about.
     private property <int> menu-tab;
     callback tree-clicked(string, bool);
@@ -1994,6 +1995,14 @@ export component Main inherits Window {
                 }
             }
             MenuSeparator { }
+            MenuItem {
+                title: @tr("Open in file manager");
+                enabled: root.tabs[root.menu-tab].path != "";
+                activated => {
+                    root.show-tab-in-files(root.menu-tab);
+                    editor.focus-editor();
+                }
+            }
             MenuItem {
                 title: @tr("Copy path");
                 enabled: root.tabs[root.menu-tab].path != "";

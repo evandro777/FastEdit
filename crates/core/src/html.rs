@@ -322,11 +322,12 @@ fn name_headings(html: &str, ids: &mut &[(String, String)]) -> String {
 
 /// A whole page for `src`. `image` may give another address for an image's target (a `data:` URL, to embed it); None
 /// keeps the target. Raw HTML goes through
-/// `sanitize`: a shared page runs no script.
+/// `sanitize`: a shared page runs no script of the document's, only `copy.js` when it has a code block.
 pub fn to_html(src: &str, title: &str, css: &str, image: impl Fn(&str) -> Option<String>) -> String {
     let mut events = Vec::new();
     // The info string and the text of the code block being read.
     let mut code: Option<(String, String)> = None;
+    let mut has_code = false;
     // The HTML block being read: it comes a line at a time, and a tag may span lines.
     let mut block: Option<String> = None;
     // Inline tags still open: name, index of the event, and the tag as typed. It stays text until its pair arrives.
@@ -395,7 +396,11 @@ pub fn to_html(src: &str, title: &str, css: &str, image: impl Fn(&str) -> Option
                         Some(tokens) => code_html(&text, &tokens),
                         None => escape(&text),
                     };
-                    events.push(Event::Html(format!("<pre><code>{body}</code></pre>\n").into()));
+                    // The class is what `copy.js` looks for; `sanitize` lets no document write one.
+                    events.push(Event::Html(
+                        format!("<div class=\"code\"><pre><code>{body}</code></pre></div>\n").into(),
+                    ));
+                    has_code = true;
                 }
             }
             Event::Text(t) => match code.as_mut() {
@@ -441,6 +446,9 @@ pub fn to_html(src: &str, title: &str, css: &str, image: impl Fn(&str) -> Option
     }
     let mut body = String::new();
     pulldown_cmark::html::push_html(&mut body, events.into_iter());
+    if has_code {
+        body += concat!("<script>\n", include_str!("copy.js"), "</script>\n");
+    }
     format!(
         "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
@@ -495,10 +503,24 @@ mod tests {
         );
         assert!(page.contains("<h1 id=\"hi\">Hi &lt;i&gt;</h1>"), "{page}");
         assert!(page.contains("<table>"), "{page}");
-        assert!(page.contains("<pre><code>if a &lt; b {}\n</code></pre>"), "{page}");
-        assert!(!page.contains("<script>"), "{page}");
+        assert!(
+            page.contains("<div class=\"code\"><pre><code>if a &lt; b {}\n</code></pre></div>"),
+            "{page}"
+        );
+        // Only ours.
+        assert_eq!(page.matches("<script>").count(), 1, "{page}");
+        assert!(!page.contains("<script>x"), "{page}");
         assert!(page.contains("&lt;script&gt;"), "{page}");
         assert!(page.contains("<style>\np{}\n</style>"), "{page}");
+    }
+
+    #[test]
+    fn only_a_code_block_gets_the_copy_script() {
+        // HTML shown as source, and a class a document asks for, get no button.
+        let page = to_html("<table></table>\n\n<div class=\"code\">x</div>", "t", "", |_| None);
+        assert!(!page.contains("<script>"), "{page}");
+        assert!(!page.contains("class=\"code\""), "{page}");
+        assert!(to_html("    x", "t", "", |_| None).contains("<script>"));
     }
 
     #[test]
