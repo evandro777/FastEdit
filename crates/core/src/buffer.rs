@@ -465,6 +465,10 @@ impl Buffer {
         if self.read_only {
             return true;
         }
+        // Nothing worth wrapping: the character replaces the blanks like any other.
+        if self.text[start..end].trim().is_empty() {
+            return false;
+        }
         let inner = self.text[start..end].to_string();
         if typed == "`" && self.text[..start].ends_with("``") && self.text[end..].starts_with("``") {
             // shortcut: a fence around part of a line does not start a line, so Markdown does not read it; add the line
@@ -1402,6 +1406,17 @@ mod tests {
         b.read_only = true;
         assert!(b.surround("("));
         assert_eq!(b.text(), "€`abc`");
+    }
+
+    #[test]
+    fn a_blank_selection_is_not_wrapped() {
+        for blank in [" ", "  \t", "\n"] {
+            let mut b = Buffer::new(blank);
+            b.select_all();
+            assert!(!b.surround("["));
+            b.insert("[");
+            assert_eq!((b.text(), b.cursor()), ("[", 1));
+        }
     }
 
     #[test]
