@@ -54,7 +54,6 @@ pub(super) fn wire(
                 s.markdown_lint = ui.get_markdown_lint();
                 refresh_editor(&mut app.borrow_mut(), &ui);
             }
-            s.start_empty = ui.get_start_empty();
             s.limit_editor_width = ui.get_limit_editor_width();
             s.limit_width = ui.get_limit_width();
             s.markdown_width = ui.get_markdown_width().max(1) as u32;

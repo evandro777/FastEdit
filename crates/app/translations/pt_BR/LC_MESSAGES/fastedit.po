@@ -1336,10 +1336,6 @@ msgid "Automatically reload changed files"
 msgstr "Recarregar arquivos alterados automaticamente"
 
 msgctxt "SettingsDialog"
-msgid "Start with an empty file"
-msgstr "Começar com um arquivo vazio"
-
-msgctxt "SettingsDialog"
 msgid "Text size"
 msgstr "Tamanho do texto"
 

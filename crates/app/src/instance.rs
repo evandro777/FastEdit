@@ -46,6 +46,39 @@ pub fn send_keyed(key: &str, command: &str) -> bool {
     socket_path(key).is_some_and(|path| send_to(&path, command))
 }
 
+/// The keys that start with `prefix` and have a socket file. A crashed run leaves one behind: only a send tells.
+#[allow(dead_code)] // only the apps with one instance per key call it
+pub fn keys(prefix: &str) -> Vec<String> {
+    socket_path("")
+        .and_then(|path| path.parent().map(|dir| keys_in(dir, prefix)))
+        .unwrap_or_default()
+}
+
+fn keys_in(dir: &Path, prefix: &str) -> Vec<String> {
+    let start = format!("{}-", env!("CARGO_PKG_NAME"));
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let key = name.strip_prefix(&start)?.strip_suffix(".sock")?;
+            key.starts_with(prefix).then(|| key.to_string())
+        })
+        .collect()
+}
+
+/// Stops being found as the instance for `key`, by removing its files. Only for a key no other start claims
+/// (one per window): removing the lock file of a shared key would break the lock.
+#[allow(dead_code)] // only the apps with one instance per key call it
+pub fn release_keyed(key: &str) {
+    if let Some(path) = socket_path(key) {
+        let _ = std::fs::remove_file(path.with_extension("lock"));
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 fn send_to(path: &Path, command: &str) -> bool {
     match UnixStream::connect(path) {
         Ok(mut stream) => stream.write_all(format!("{command}\n").as_bytes()).is_ok(),
@@ -256,6 +289,17 @@ mod tests {
         assert!(send_to(&a, "show"));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "show");
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
+    }
+
+    #[test]
+    fn only_sockets_whose_key_starts_with_the_prefix_are_listed() {
+        let dir = temp_socket("list").parent().unwrap().to_path_buf();
+        let app = env!("CARGO_PKG_NAME");
+        for name in ["-w1.sock", "-w1.lock", "-x2.sock", ".sock"] {
+            std::fs::write(dir.join(format!("{app}{name}")), "").unwrap();
+        }
+        assert_eq!(keys_in(&dir, "w"), ["w1"]);
+        assert_eq!(keys_in(&dir, "x"), ["x2"]);
     }
 
     #[test]

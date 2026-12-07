@@ -285,7 +285,6 @@ component SettingsDialog inherits Dialog {
     in-out property <bool> markdown-lint;
     in-out property <bool> auto-reload;
     in-out property <bool> use-editorconfig;
-    in-out property <bool> start-empty;
     in-out property <int> max-file-mb;
     in-out property <bool> show-recent;
     in-out property <bool> limit-width;
@@ -363,11 +362,6 @@ component SettingsDialog inherits Dialog {
                 height: Family.control-height;
                 label: @tr("Reopen a folder's files");
                 Switch { checked <=> root.restore-tabs; }
-            }
-            PrefRow {
-                height: Family.control-height;
-                label: @tr("Start with an empty file");
-                Switch { checked <=> root.start-empty; }
             }
             PrefRow {
                 height: Family.control-height;
@@ -970,7 +964,6 @@ export component Main inherits Window {
     in-out property <bool> markdown-lint: true;
     in-out property <bool> auto-reload: true;
     in-out property <bool> use-editorconfig: true;
-    in-out property <bool> start-empty: true;
     in-out property <int> max-file-mb: 10;
     // Markdown problems: how many, and what is wrong with the caret's line.
     in property <int> lint-count;
@@ -1274,7 +1267,6 @@ export component Main inherits Window {
     changed markdown-lint => { root.editor-settings-changed(); }
     changed auto-reload => { root.editor-settings-changed(); }
     changed use-editorconfig => { root.editor-settings-changed(); }
-    changed start-empty => { root.editor-settings-changed(); }
     changed menu-bar => { root.editor-settings-changed(); }
     changed max-file-mb => { root.editor-settings-changed(); }
     changed show-recent => { root.editor-settings-changed(); }
@@ -2320,7 +2312,6 @@ export component Main inherits Window {
         markdown-lint <=> root.markdown-lint;
         auto-reload <=> root.auto-reload;
         use-editorconfig <=> root.use-editorconfig;
-        start-empty <=> root.start-empty;
         max-file-mb <=> root.max-file-mb;
         show-recent <=> root.show-recent;
         limit-width <=> root.limit-width;

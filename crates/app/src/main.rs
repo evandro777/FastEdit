@@ -33,6 +33,7 @@ use std::{
 
 slint::include_modules!();
 
+mod desktop;
 mod disk;
 #[cfg(debug_assertions)]
 mod fixtures;
@@ -134,6 +135,8 @@ struct App {
     watcher: Option<watch::Watcher>,
     disk_issues: HashMap<u64, (DiskIssue, bool)>,
     project: Option<Project>,
+    /// The socket a window without a folder is found by, for a start with no arguments (`desktop.rs`).
+    loose: Option<String>,
     /// Columns the text is wrapped at, from the width of the window.
     cols: usize,
     pending: Pending,
@@ -2241,10 +2244,44 @@ fn claim_project(weak: &slint::Weak<Main>, root: &Path) -> bool {
     })
 }
 
+/// Lets a start with no arguments find this window. Asks again once if the window is not there yet.
+fn listen_while_loose(weak: slint::Weak<Main>, app: Rc<RefCell<App>>, tries: u8) {
+    slint::Timer::single_shot(Duration::from_millis(200), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if app.borrow().project.is_some() {
+            return;
+        }
+        let Some(key) = desktop::window_key(ui.window()) else {
+            if tries > 1 {
+                listen_while_loose(weak, app, tries - 1);
+            }
+            return;
+        };
+        let weak = weak.clone();
+        if !instance::claim_keyed(&key, "new", move |command| post(&weak, Event::Command(command))) {
+            app.borrow_mut().loose = Some(key);
+        }
+    });
+}
+
+fn stop_being_loose(app: &mut App) {
+    if let Some(key) = app.loose.take() {
+        instance::release_keyed(&key);
+    }
+}
+
+fn new_file(app: &mut App, ui: &Main) {
+    remember_scroll(app, ui);
+    let doc = Doc::untitled(app.cols);
+    app.tabs.add(doc);
+    arrive(app, ui);
+}
+
 /// Lists the folder's files on a thread; the project appears when it is done.
 fn start_scan(weak: &slint::Weak<Main>, root: PathBuf, app: &mut App, ui: &Main) {
     // The folder shows at once (its name and an empty tree) so the window answers while a big one is read.
     remember_scroll(app, ui);
+    stop_being_loose(app);
     app.project = Some(Project::new(root.clone(), Vec::new()));
     if app.keep_recent {
         Recent::add(&root, true);
@@ -2424,6 +2461,8 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
         Event::Command(command) => {
             if let Some(path) = command.strip_prefix("open ") {
                 open_named(app, ui, Path::new(path));
+            } else if command == "new" && app.project.is_none() {
+                new_file(app, ui);
             }
             instance::raise(ui.window());
         }
@@ -2545,7 +2584,8 @@ fn split_by_folder(folders: &[PathBuf], files: Vec<PathBuf>) -> (Vec<PathBuf>, V
 
 /// What to do about the files and folders named on the command line. Returns the ones this window must open itself
 /// (None to quit: another window has taken them all). A folder gets one window, so a start for a folder that is
-/// already open only brings that window forward; a file inside an open folder opens there as a tab.
+/// already open only brings that window forward; a file inside an open folder opens there as a tab. Without a folder,
+/// the rest goes to a window that has none (`desktop.rs`).
 fn route_arguments(args: &[PathBuf]) -> Option<(Option<PathBuf>, Vec<PathBuf>)> {
     let (dirs, files): (Vec<_>, Vec<_>) = args
         .iter()
@@ -2589,6 +2629,15 @@ fn route_arguments(args: &[PathBuf]) -> Option<(Option<PathBuf>, Vec<PathBuf>)> 
         }
     }
     if dir.is_none() && local.is_empty() && !args.is_empty() {
+        return None;
+    }
+    // None when a name cannot be sent: then all the files open here.
+    let commands: Option<Vec<String>> = if args.is_empty() {
+        Some(vec!["new".into()])
+    } else {
+        local.iter().map(|f| open_command(f)).collect()
+    };
+    if dir.is_none() && commands.is_some_and(|c| desktop::reuse_window(&c)) {
         return None;
     }
     Some((dir, local))
@@ -2742,7 +2791,6 @@ fn main() {
     ui.set_use_editorconfig(settings.editorconfig);
     // Before any file is opened.
     editorconfig::set_enabled(settings.editorconfig);
-    ui.set_start_empty(settings.start_empty);
     ui.set_show_recent(settings.show_recent);
     ui.set_limit_width(settings.limit_width);
     ui.set_markdown_width(settings.markdown_width as i32);
@@ -2837,7 +2885,7 @@ fn main() {
             a.tabs.activate(i);
         }
         // Nothing asked for and nothing restored: the person starts typing at once.
-        if settings.start_empty && !fixture_run && folder.is_none() && files.is_empty() && a.tabs.is_empty() {
+        if !fixture_run && folder.is_none() && files.is_empty() && a.tabs.is_empty() {
             let doc = Doc::untitled(a.cols);
             a.tabs.add(doc);
         }
@@ -3215,12 +3263,7 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
                     let i = a.tabs.active_index();
                     request_close(&mut a, &ui, i);
                 }
-                Some('n') => {
-                    remember_scroll(&mut a, &ui);
-                    let doc = Doc::untitled(a.cols);
-                    a.tabs.add(doc);
-                    arrive(&mut a, &ui);
-                }
+                Some('n') => new_file(&mut a, &ui),
                 // Without Shift it goes on to the editor, where it is bold.
                 Some('b') if shift => ui.set_sidebar_visible(!ui.get_sidebar_visible()),
                 Some('m') if shift => {
@@ -3604,7 +3647,11 @@ fn run(ui: &Main, app: &Rc<RefCell<App>>, settings: Settings, fixture_run: bool)
     }
     ui.show().unwrap();
     instance::activate_when_mapped(ui);
+    if !fixture_run {
+        listen_while_loose(ui.as_weak(), app.clone(), 2);
+    }
     slint::run_event_loop().unwrap();
+    stop_being_loose(&mut app.borrow_mut());
     // The window was closed, so unsaved texts were asked about. A crash or a kill never gets here.
     let recovery = app.borrow_mut().recovery.take();
     if let Some(recovery) = recovery {

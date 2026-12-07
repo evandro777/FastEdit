@@ -19,6 +19,8 @@ percent-encoding = "2"
 rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal"] }
 rustix = { version = "1", default-features = false, features = ["event", "fs", "std"] }
 slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts", "compat-1-2", "unstable-winit-030"] }
+# Which windows are on this workspace; already in the tree through winit.
+x11rb = "0.13"
 
 [build-dependencies]
 slint-build = "1.19"

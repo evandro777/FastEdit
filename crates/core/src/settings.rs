@@ -83,8 +83,6 @@ pub struct Settings {
     pub show_newlines: bool,
     /// `.editorconfig` files set the indent, line endings and what a save trims.
     pub editorconfig: bool,
-    /// A start with no folder or file opens an empty text; off, it shows the page that offers to open one.
-    pub start_empty: bool,
     /// The screen with nothing open lists the recent files and folders (`Recent`).
     pub show_recent: bool,
     /// The Markdown view and the exported HTML stop at `markdown_width` instead of using the whole width.
@@ -124,7 +122,6 @@ impl Default for Settings {
             show_trailing: false,
             show_newlines: false,
             editorconfig: true,
-            start_empty: true,
             show_recent: true,
             limit_width: true,
             markdown_width: 80,
@@ -222,7 +219,6 @@ impl Settings {
             show_trailing,
             show_newlines,
             editorconfig,
-            start_empty,
             show_recent,
             limit_width,
             markdown_width,
@@ -262,7 +258,6 @@ impl Settings {
             show_trailing,
             show_newlines,
             editorconfig,
-            start_empty,
             show_recent,
             limit_width,
             markdown_width,
@@ -910,7 +905,8 @@ mod tests {
         assert!(parsed.menu_bar, "on by default");
         assert!(parsed.markdown_lint, "on by default");
         assert!(parsed.auto_reload, "on by default");
-        assert!(parsed.start_empty, "on by default");
+        // A preference that was removed does not stop an old file from loading.
+        assert!(toml::from_str::<Settings>("start_empty = false").is_ok());
         assert_eq!(parsed.max_file_mb, DEFAULT_FILE_MB);
         let mut zero: Settings = toml::from_str("max_file_mb = 0").unwrap();
         zero.normalize();
@@ -1054,7 +1050,6 @@ mod tests {
             show_trailing: true,
             show_newlines: true,
             editorconfig: false,
-            start_empty: false,
             show_recent: false,
             limit_width: true,
             markdown_width: 100,
@@ -1065,7 +1060,6 @@ mod tests {
         assert_eq!(loaded.max_file_mb, 7);
         assert_eq!((loaded.font_family.as_str(), loaded.ligatures), ("Fira Code", false));
         assert!(!loaded.auto_reload);
-        assert!(!loaded.start_empty);
         assert!(loaded.limit_width && loaded.limit_editor_width);
         assert!(
             !toml::from_str::<Settings>("").unwrap().limit_editor_width,
