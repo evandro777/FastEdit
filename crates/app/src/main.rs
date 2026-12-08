@@ -47,7 +47,7 @@ use system::{emoji_family, mono_families, monospace_family, portal_setting, show
 
 use disk::{DiskIssue, apply_disk_probe, probe_disk, reload_recovered, update_disk_notice};
 use quick::{
-    grep_open, grep_run, grep_start, headings_list, headings_open, open_heading, open_hit, problems_list,
+    command_id, grep_open, grep_run, grep_start, headings_list, headings_open, open_heading, open_hit, problems_list,
     problems_open, quick_open, quick_search, requery, show_hits, types_list, types_open,
 };
 
@@ -152,6 +152,8 @@ struct App {
     scan_rules: project::ScanRules,
     /// The rules changed while a scan was running: it is read once more.
     rescan: bool,
+    /// What the command list shows now: the menu item each row runs.
+    commands: Vec<BarItem>,
     /// What the file type list shows now: the file name each row reads the text as.
     types: Vec<String>,
     /// What the search in all files lists now.
@@ -341,6 +343,14 @@ fn recent_lists() -> Recent {
         return fixtures::recent(mode);
     }
     Recent::load()
+}
+
+fn keep_command(id: &str) {
+    #[cfg(debug_assertions)]
+    if fixtures::mode().is_some() {
+        return;
+    }
+    Recent::add_command(id);
 }
 
 fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
@@ -3257,7 +3267,8 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
             }
             match ctrl_letter(&text) {
                 Some('e') if shift => problems_open(&mut a, &ui),
-                Some('e') => quick_open(&mut a, &ui),
+                Some('e') => quick_open(&mut a, &ui, ""),
+                Some('p') if shift => quick_open(&mut a, &ui, ">"),
                 Some('h') if shift && text != "\u{8}" => headings_open(&mut a, &ui),
                 Some('f') if shift => grep_open(&mut a, &ui),
                 Some('f') => open_find(&mut a, &ui, false),
@@ -3288,7 +3299,7 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
                 Some('m') => toggle_view(&mut a, &ui),
                 // Here, before the editor, so neither is ever part of a macro.
                 Some('r') if shift => toggle_recording(&mut a, &ui),
-                Some('p') if shift => ui.set_repeat_open(can_play(&mut a)),
+                Some('l') if shift => ui.set_repeat_open(can_play(&mut a)),
                 Some('g') if !shift => ask_goto(&mut a, &ui),
                 Some('t') if shift => {
                     if let Some(path) = a.tabs.reopen_next() {
@@ -3600,6 +3611,20 @@ fn wire_search_and_dialogs(ui: &Main, app: &Rc<RefCell<App>>) {
             if ui.get_quick_lines() {
                 if let Ok(i) = usize::try_from(i) {
                     open_hit(&mut a, &ui, i);
+                }
+                return;
+            }
+            if ui.get_quick_commands() {
+                if let Some(command) = usize::try_from(i).ok().and_then(|i| a.commands.get(i).cloned()) {
+                    keep_command(&command_id(&command));
+                    let weak = ui.as_weak();
+                    // Later: a command takes `app` again, and one that opens a box must do so after this one is gone
+                    // and the editor has taken the keyboard back.
+                    slint::Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(ui) = weak.upgrade() {
+                            ui.invoke_run_item(command);
+                        }
+                    });
                 }
                 return;
             }

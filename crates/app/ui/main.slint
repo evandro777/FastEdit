@@ -12,7 +12,7 @@ import { Divider } from "divider.slint";
 import { Sidebar, SidebarToggle, TreeItem } from "sidebar.slint";
 import { AppMenuBar, BarItem, BarMenu } from "menubar.slint";
 
-export { GutterRow, NameRun, QuickItem, SelRect, Span, TableCell, TableRow, TreeItem }
+export { BarItem, BarMenu, GutterRow, NameRun, QuickItem, SelRect, Span, TableCell, TableRow, TreeItem }
 
 // An open file in the tab row. An empty `title` is an untitled text.
 export struct TabInfo { title: string, dirty: bool, pinned: bool, path: string, kind: int }
@@ -44,7 +44,8 @@ component StatusButton inherits Rectangle {
     caption := Text {
         text: root.text;
         font-size: Family.caption;
-        color: root.warning ? Family.warning : Palette.foreground;
+        // Not the amber: at 12 px on its own tint it is hard to read in light.
+        color: Palette.foreground;
         vertical-alignment: center;
         horizontal-alignment: center;
     }
@@ -175,7 +176,7 @@ export global Tr {
     public pure function open-failed(name: string, why: string) -> string { return @tr("Could not open {}: {}", name, why); }
     public pure function save-failed(name: string, why: string) -> string { return @tr("Could not save {}: {}", name, why); }
     public pure function export-title() -> string { return @tr("Export as HTML"); }
-    public pure function export-question() -> string { return @tr("Put the local images inside the page? If you keep links to them, save the page next to your file."); }
+    public pure function export-question() -> string { return @tr("Included images travel with the page. Linked images show only if you save the page next to your file."); }
     public pure function keep-links() -> string { return @tr("Keep image links"); }
     public pure function exported(name: string) -> string { return @tr("Exported to {}", name); }
     public pure function export-failed(name: string, why: string) -> string { return @tr("Could not export {}: {}", name, why); }
@@ -1003,6 +1004,8 @@ export component Main inherits Window {
     // The quick-open list holds file types.
     in-out property <bool> quick-types: false;
     in property <int> quick-start;
+    // The quick-open list holds commands: what is typed starts with ">".
+    in-out property <bool> quick-commands: false;
     // Closing About goes back to where it was opened from.
     private property <bool> about-from-settings;
     in property <string> font-family <=> editor.font-family;
@@ -1102,7 +1105,8 @@ export component Main inherits Window {
     // With the find bar open these keys edit its box, so the items that edit the document are off.
     private property <bool> edit-actions: root.has-doc && !root.viewing && !root.find-open;
     private property <bool> play-actions: root.edit-actions && root.has-macro && !root.recording;
-    private property <[BarMenu]> menus: [
+    // The command palette (Ctrl+Shift+P) lists these too.
+    out property <[BarMenu]> menus: [
         {
             title: @tr("File"),
             items: [
@@ -1136,7 +1140,7 @@ export component Main inherits Window {
                 { title: @tr("Sentence case"), shortcut: "", kind: 2, key: "sentence", shift: false, enabled: root.has-doc && !root.viewing },
                 { title: @tr("Toggle case"), shortcut: "", kind: 2, key: "toggle", shift: false, enabled: root.has-doc && !root.viewing },
                 { title: @tr("Record macro"), shortcut: "Ctrl+Shift+R", kind: 0, key: "r", shift: true, enabled: true, checked: root.recording, separator: true },
-                { title: @tr("Play macro"), shortcut: "Ctrl+Shift+P", kind: 0, key: "p", shift: true, enabled: root.play-actions },
+                { title: @tr("Play macro"), shortcut: "Ctrl+Shift+L", kind: 0, key: "l", shift: true, enabled: root.play-actions },
                 { title: @tr("Preferences…"), shortcut: "Ctrl+,", kind: 0, key: ",", shift: false, enabled: true, separator: true },
             ],
         },
@@ -1174,6 +1178,7 @@ export component Main inherits Window {
         {
             title: @tr("menu" => "View"),
             items: [
+                { title: @tr("Command palette…"), shortcut: "Ctrl+Shift+P", kind: 0, key: "p", shift: true, enabled: true },
                 { title: @tr("Menu bar"), shortcut: "Ctrl+Shift+M", kind: 0, key: "m", shift: true, enabled: true, checked: root.menu-bar },
                 { title: @tr("File tree"), shortcut: "Ctrl+Shift+B", kind: 0, key: "b", shift: true, enabled: root.has-project, checked: root.has-project && root.sidebar-visible },
                 { title: @tr("Go to file tree"), shortcut: "Alt+1", kind: 4, key: "1", shift: false, enabled: root.has-project },
@@ -1195,7 +1200,7 @@ export component Main inherits Window {
             ],
         },
     ];
-    function run-item(entry: BarItem) {
+    public function run-item(entry: BarItem) {
         if entry.kind == 0 {
             root.app-key(entry.key, true, entry.shift, false);
         } else if entry.kind == 1 {
@@ -1601,9 +1606,9 @@ export component Main inherits Window {
                     }
                     // More tabs to the right: fade the cut one out. It takes no clicks.
                     if tabs-flick.content-width + tabs-flick.content-x > tabs-flick.width + 1px: Rectangle {
-                        x: tabs-flick.x + tabs-flick.width - 24px;
+                        x: tabs-flick.x + tabs-flick.width - 40px;
                         y: 0px;
-                        width: 24px;
+                        width: 40px;
                         height: parent.height - 1px;
                         background: @linear-gradient(90deg, Palette.alternate-background.with-alpha(0) 0%, Palette.alternate-background 100%);
                     }
@@ -2239,6 +2244,7 @@ export component Main inherits Window {
         problems: root.quick-problems;
         types: root.quick-types;
         headings: root.quick-headings;
+        commands: root.quick-commands;
         start: root.quick-start;
         searching: root.quick-searching;
         more: root.quick-more;

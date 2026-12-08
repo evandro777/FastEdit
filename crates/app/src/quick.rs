@@ -61,7 +61,88 @@ pub(super) fn problems_open(app: &mut App, ui: &Main) {
     ui.set_quick_problems(true);
     ui.set_quick_types(false);
     ui.set_quick_headings(false);
+    ui.set_quick_commands(false);
     ui.set_quick_open(true);
+}
+
+/// Names a command in `recent.toml`: what it runs, so it holds in every language.
+pub(super) fn command_id(item: &BarItem) -> String {
+    format!("{}:{}:{}", item.kind, item.key, item.shift)
+}
+
+/// The commands of the menu bar that can run now and match `query`, as "Menu: Item" with its keys. With no query the
+/// `recent` ones come first, newest first.
+fn command_rows(menus: &[(String, Vec<BarItem>)], query: &str, recent: &[String]) -> Vec<(String, BarItem)> {
+    let all: Vec<(String, BarItem)> = menus
+        .iter()
+        .flat_map(|(menu, items)| {
+            items
+                .iter()
+                // Not the palette itself.
+                .filter(|i| i.enabled && !(i.kind == 0 && i.shift && i.key == "p"))
+                .map(move |i| (format!("{menu}: {}", i.title.trim_end_matches('…')), i.clone()))
+        })
+        .collect();
+    let labels: Vec<String> = all.iter().map(|(label, _)| label.clone()).collect();
+    let mut ranked = project::rank(query, &labels, labels.len());
+    // What holds the words as typed comes first: the ranking made for paths puts "Replace in file" above
+    // "Find in file" for "find in".
+    let typed = query.to_lowercase();
+    ranked.sort_by_key(|&i| !labels[i].to_lowercase().contains(&typed));
+    if query.is_empty() {
+        ranked.sort_by_key(|&i| {
+            let id = command_id(&all[i].1);
+            recent.iter().position(|r| *r == id).unwrap_or(recent.len())
+        });
+    }
+    ranked.into_iter().map(|i| all[i].clone()).collect()
+}
+
+/// Which row of the command list names a group (`QuickItem.kind`), when the first `recent` rows are recently used.
+fn group_mark(index: usize, recent: usize) -> i32 {
+    match index {
+        _ if recent == 0 => 0,
+        0 => 1,
+        i if i == recent => 2,
+        _ => 0,
+    }
+}
+
+fn commands_list(app: &mut App, ui: &Main, query: &str) {
+    let menus: Vec<(String, Vec<BarItem>)> = ui
+        .get_menus()
+        .iter()
+        .map(|m| (m.title.to_string(), m.items.iter().collect()))
+        .collect();
+    let recent = recent_lists().commands;
+    let rows = command_rows(&menus, query, &recent);
+    // Those that can run are at the top; a search has no groups.
+    let used = if query.is_empty() {
+        rows.iter().filter(|(_, c)| recent.contains(&command_id(c))).count()
+    } else {
+        0
+    };
+    let (items, commands): (Vec<QuickItem>, Vec<BarItem>) = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, (label, command))| {
+            let runs = project::match_runs(query, &label)
+                .into_iter()
+                .map(|(text, hit)| NameRun { text: text.into(), hit })
+                .collect();
+            let item = QuickItem {
+                runs: model(runs),
+                dir: command.shortcut.clone(),
+                header: false,
+                kind: group_mark(i, used),
+                count: 0,
+            };
+            (item, command)
+        })
+        .unzip();
+    app.commands = commands;
+    ui.set_quick_more(false);
+    ui.set_quick_results(model(items));
 }
 
 /// The headings of the open Markdown text whose title holds `query`, indented by level.
@@ -117,6 +198,7 @@ pub(super) fn headings_open(app: &mut App, ui: &Main) {
     ui.set_quick_problems(false);
     ui.set_quick_types(false);
     ui.set_quick_headings(true);
+    ui.set_quick_commands(false);
     ui.set_quick_open(true);
 }
 
@@ -182,13 +264,19 @@ pub(super) fn types_open(app: &mut App, ui: &Main) {
     ui.set_quick_problems(false);
     ui.set_quick_types(true);
     ui.set_quick_headings(false);
+    ui.set_quick_commands(false);
     ui.set_quick_open(true);
 }
 
 /// Fills the quick-open list for `query`: the best matches among the project's files, or among the open files without a
-/// project. With no query it lists the open files first, then the rest.
+/// project. With no query it lists the open files first, then the rest. A query that starts with ">" lists commands.
 pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
     app.quick_query = query.to_string();
+    let command = query.strip_prefix('>');
+    ui.set_quick_commands(command.is_some());
+    if let Some(command) = command {
+        return commands_list(app, ui, command.trim());
+    }
     let open: Vec<String> = app
         .tabs
         .docs()
@@ -243,7 +331,13 @@ pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
 
 /// Fills the open list of files or found lines again: the project's files changed under it.
 pub(super) fn requery(app: &mut App, ui: &Main) {
-    if !ui.get_quick_open() || ui.get_quick_types() || ui.get_quick_problems() || ui.get_quick_headings() {
+    // Commands do not come from the scan, and filling them again would move the pick back to the first row.
+    if !ui.get_quick_open()
+        || ui.get_quick_commands()
+        || ui.get_quick_types()
+        || ui.get_quick_problems()
+        || ui.get_quick_headings()
+    {
         return;
     }
     let query = app.quick_query.clone();
@@ -254,11 +348,12 @@ pub(super) fn requery(app: &mut App, ui: &Main) {
     }
 }
 
-pub(super) fn quick_open(app: &mut App, ui: &Main) {
+/// Opens the list of files (`query` empty) or of commands (`query` ">").
+pub(super) fn quick_open(app: &mut App, ui: &Main, query: &str) {
     scan_again(app, &ui.as_weak());
     // A search in all files still running must not put its rows in this list.
     app.grep_generation.fetch_add(1, Ordering::Relaxed);
-    quick_search(app, ui, "");
+    quick_search(app, ui, query);
     ui.set_quick_searching(false);
     ui.set_quick_lines(false);
     ui.set_quick_problems(false);
@@ -274,6 +369,7 @@ pub(super) fn grep_open(app: &mut App, ui: &Main) {
     ui.set_quick_problems(false);
     ui.set_quick_types(false);
     ui.set_quick_headings(false);
+    ui.set_quick_commands(false);
     ui.set_quick_lines(true);
     ui.set_quick_open(true);
 }
@@ -431,6 +527,44 @@ pub(super) fn open_hit(app: &mut App, ui: &Main, index: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_palette_lists_the_menu_items_that_can_run() {
+        let item = |title: &str, key: &str, enabled| BarItem {
+            title: title.into(),
+            key: key.into(),
+            shift: key == "p",
+            enabled,
+            ..Default::default()
+        };
+        let menus = [
+            (
+                "Edit".to_string(),
+                vec![item("Uppercase", "upper", true), item("Undo", "z", false)],
+            ),
+            (
+                "View".to_string(),
+                vec![item("Command palette…", "p", true), item("Go to line…", "g", true)],
+            ),
+        ];
+        let labels = |query| -> Vec<String> { command_rows(&menus, query, &[]).into_iter().map(|(l, _)| l).collect() };
+        assert_eq!(labels(""), ["Edit: Uppercase", "View: Go to line"]);
+        // Newest first; "Undo" cannot run, so being recent does not show it.
+        let recent = ["0:z:false", "0:g:false"].map(String::from);
+        let first = |query| command_rows(&menus, query, &recent)[0].0.clone();
+        assert_eq!(first(""), "View: Go to line");
+        assert_eq!(command_rows(&menus, "", &recent).len(), 2);
+        assert_eq!(first("upper"), "Edit: Uppercase");
+        assert_eq!([0, 1, 2, 3].map(|i| group_mark(i, 2)), [1, 0, 2, 0]);
+        assert_eq!([0, 1].map(|i| group_mark(i, 0)), [0, 0]);
+        assert_eq!(labels("upper"), ["Edit: Uppercase"]);
+        assert!(labels("undo").is_empty());
+        let find = [(
+            "Find".to_string(),
+            vec![item("Replace in file", "h", true), item("Find in file", "f", true)],
+        )];
+        assert_eq!(command_rows(&find, "find in", &[])[0].0, "Find: Find in file");
+    }
 
     #[test]
     fn found_lines_are_grouped_under_one_header_per_file() {

@@ -293,19 +293,39 @@ fn lock(dir: &Path, name: &str) -> Option<std::fs::File> {
     Some(file)
 }
 
-/// How many files, and how many folders, the recent lists keep.
+/// How many files, folders and commands the recent lists keep.
 pub const RECENT: usize = 5;
 
-/// The files and folders opened last, newest first, in `recent.toml`. Every change reads the file again, because there
-/// is one window per project.
+/// The files and folders opened last and the commands last picked in the command palette, newest first, in
+/// `recent.toml`. Every change reads the file again, because there is one window per project.
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Recent {
     pub files: Vec<PathBuf>,
     pub folders: Vec<PathBuf>,
+    pub commands: Vec<String>,
 }
 
 impl Recent {
+    /// Puts the command `id` at the top of its list.
+    pub fn add_command(id: &str) {
+        if let Some(dir) = data_dir() {
+            Self::add_command_in(&dir, id);
+        }
+    }
+
+    fn add_command_in(dir: &Path, id: &str) {
+        let _lock = lock(dir, "recent.lock");
+        let mut recent = Self::load_from(dir);
+        if recent.commands.first().is_some_and(|first| first == id) {
+            return;
+        }
+        recent.commands.retain(|c| c != id);
+        recent.commands.insert(0, id.to_string());
+        recent.commands.truncate(RECENT);
+        recent.save_to(dir);
+    }
+
     pub fn load() -> Self {
         data_dir().map_or_else(Self::default, |dir| Self::load_from(&dir))
     }
@@ -1000,6 +1020,12 @@ mod tests {
         let recent = Recent::load_from(&dir);
         assert_eq!(recent.files, ["3", "5", "4", "2"].map(PathBuf::from));
         assert_eq!(recent.folders, [PathBuf::from("project")], "only the list asked for");
+        for id in ["a", "b", "c", "d", "e", "f", "c"] {
+            Recent::add_command_in(&dir, id);
+        }
+        let recent = Recent::load_from(&dir);
+        assert_eq!(recent.commands, ["c", "f", "e", "d", "b"]);
+        assert_eq!(recent.files.len(), 4, "the other lists stay");
         let _ = fs::remove_dir_all(&dir);
     }
 

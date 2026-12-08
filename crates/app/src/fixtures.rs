@@ -83,11 +83,12 @@ pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
         }
         Ok("quick") => {
             let mut a = app.borrow_mut();
-            quick_open(&mut a, ui);
+            quick_open(&mut a, ui, "");
             if let Ok(q) = std::env::var("FASTEDIT_QUERY") {
                 quick_search(&mut a, ui, &q);
             }
         }
+        Ok("commands") => quick_open(&mut app.borrow_mut(), ui, ">"),
         // Once the window has its size, as when a person opens it: the list centers by its height.
         Ok("types") => {
             let (weak, app) = (ui.as_weak(), app.clone());
@@ -271,6 +272,20 @@ pub fn recent(mode: usize) -> fastedit_core::settings::Recent {
         } else {
             vec![]
         },
+        commands: match mode {
+            0 => &[][..],
+            1 => &["0:,:false"],
+            _ => &[
+                "2:upper:false",
+                "0:g:false",
+                "6:wrap:false",
+                "2:align:false",
+                "0:,:false",
+            ],
+        }
+        .iter()
+        .map(|id| id.to_string())
+        .collect(),
     }
 }
 

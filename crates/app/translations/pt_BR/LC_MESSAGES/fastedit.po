@@ -80,8 +80,8 @@ msgid "Export as HTML"
 msgstr "Exportar como HTML"
 
 msgctxt "Tr"
-msgid "Put the local images inside the page? If you keep links to them, save the page next to your file."
-msgstr "Colocar as imagens locais dentro da página? Se mantiver os links, salve a página ao lado do seu arquivo."
+msgid "Included images travel with the page. Linked images show only if you save the page next to your file."
+msgstr "Imagens incluídas vão junto com a página. Imagens vinculadas só aparecem se você salvar a página ao lado do seu arquivo."
 
 msgctxt "Tr"
 msgid "Keep image links"
@@ -1204,12 +1204,28 @@ msgid "Cancel"
 msgstr "Cancelar"
 
 msgctxt "QuickOpen"
-msgid "Search files in this folder"
-msgstr "Pesquisar arquivos nesta pasta"
+msgid "Search files in this folder (> for commands)"
+msgstr "Pesquisar arquivos nesta pasta (> para comandos)"
 
 msgctxt "QuickOpen"
-msgid "Search open files"
-msgstr "Pesquisar arquivos abertos"
+msgid "Search open files (> for commands)"
+msgstr "Pesquisar arquivos abertos (> para comandos)"
+
+msgctxt "QuickOpen"
+msgid "No command matches."
+msgstr "Nenhum comando corresponde."
+
+msgctxt "QuickOpen"
+msgid "Recently used"
+msgstr "Usados recentemente"
+
+msgctxt "QuickOpen"
+msgid "Other commands"
+msgstr "Outros comandos"
+
+msgctxt "Main"
+msgid "Command palette…"
+msgstr "Paleta de comandos…"
 
 msgctxt "QuickOpen"
 msgid "No file matches “{}”"
@@ -1220,8 +1236,8 @@ msgid "This folder has no files to show."
 msgstr "Esta pasta não tem arquivos para mostrar."
 
 msgctxt "QuickOpen"
-msgid "Open a folder to search its files."
-msgstr "Abra uma pasta para pesquisar os arquivos dela."
+msgid "Open a folder to search its files (Ctrl+Shift+O)."
+msgstr "Abra uma pasta para pesquisar os arquivos dela (Ctrl+Shift+O)."
 
 msgctxt "QuickOpen"
 msgid "Search text in this folder"

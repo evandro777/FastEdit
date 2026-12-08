@@ -8,6 +8,7 @@ export struct NameRun { text: string, hit: bool }
 // One match of the quick-open list: the file name in runs (so the matched letters can be marked) and its folder.
 // `header`: the row names the file of the found lines under it (search in folder). The arrows skip it.
 // `count`: on a header, how many found lines are under it.
+// `kind`: the file's icon; on a command, 1 starts the recently used ones and 2 the others.
 export struct QuickItem { runs: [NameRun], dir: string, header: bool, kind: int, count: int }
 
 // Ctrl+E: type a few letters of a file name, pick with the arrows, open with Enter. It does not use `Dialog`, because the
@@ -26,6 +27,8 @@ export component QuickOpen inherits Rectangle {
     in property <bool> types;
     // The rows are the headings of the open text.
     in property <bool> headings;
+    // The rows are commands, with their keys.
+    in property <bool> commands;
     // The row a list of types starts on.
     in property <int> start;
     // A search is on its way: the rows still shown are the previous one's.
@@ -40,6 +43,12 @@ export component QuickOpen inherits Rectangle {
     background: Family.scrim;
     init => {
         search.focus();
+        // Opened on the commands (Ctrl+Shift+P): the ">" is there, with the caret after it.
+        if root.commands {
+            search.text = ">";
+            root.query = ">";
+            search.set-selection-offsets(1, 1);
+        }
         // The rows were set before this existed, so `changed results` does not run for them.
         root.index = root.first-row();
     }
@@ -113,7 +122,7 @@ export component QuickOpen inherits Rectangle {
                     : root.problems ? @tr("Filter problems")
                     : root.lines
                     ?(root.has-project ? @tr("Search text in this folder") : @tr("Search text in open files"))
-                    : (root.has-project ? @tr("Search files in this folder") : @tr("Search open files"));
+                    : (root.has-project ? @tr("Search files in this folder (> for commands)") : @tr("Search open files (> for commands)"));
                 edited(text) => {
                     root.query = text;
                     root.index = root.first-row();
@@ -160,12 +169,13 @@ export component QuickOpen inherits Rectangle {
                 font-size: Family.caption;
             }
             if root.results.length == 0 && !root.searching: Text {
-                text: root.headings ? (root.query != "" ? @tr("No heading matches “{}”", root.query) : @tr("This text has no headings."))
+                text: root.commands ? @tr("No command matches.")
+                    : root.headings ? (root.query != "" ? @tr("No heading matches “{}”", root.query) : @tr("This text has no headings."))
                     : root.types ? @tr("No type matches “{}”", root.query)
                     : root.problems ? (root.query != "" ? @tr("No problem matches “{}”", root.query) : @tr("No problems found."))
                     : root.lines ? (root.query.character-count >= 2 ? @tr("No line contains “{}”", root.query) : @tr("Type at least 2 characters to search the files."))
                     : root.query != "" ? @tr("No file matches “{}”", root.query)
-                    : root.has-project ? @tr("This folder has no files to show.") : @tr("Open a folder to search its files.");
+                    : root.has-project ? @tr("This folder has no files to show.") : @tr("Open a folder to search its files (Ctrl+Shift+O).");
                 color: Family.muted;
                 wrap: word-wrap;
             }
@@ -178,10 +188,12 @@ export component QuickOpen inherits Rectangle {
                 content-width: self.visible-width;
                 for item[i] in root.results: Rectangle {
                     height: root.row-pitch;
-                    // Between the files of a folder search. Inside the row's 2 px gap: the scroll math needs one pitch.
-                    if item.header && i > 0: Rectangle { y: 0px; height: 1px; background: Family.hairline; }
+                    property <bool> divided: (item.header && i > 0) || (root.commands && item.kind == 2);
+                    // Between the files of a folder search, or after the recently used commands. Inside the row's 2 px
+                    // gap: the scroll math needs one pitch.
+                    if self.divided: Rectangle { y: 0px; height: 1px; background: Family.hairline; }
                     Rectangle {
-                        y: item.header && i > 0 ? 2px : 0px;
+                        y: parent.divided ? 2px : 0px;
                         height: 30px;
                         border-radius: Family.control-radius;
                         background: i == root.index ? Family.selected : touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
@@ -203,7 +215,7 @@ export component QuickOpen inherits Rectangle {
                                 alignment: center;
                                 AlertIcon { width: 14px; height: 12px; }
                             }
-                            if !root.types && !root.headings && !root.problems &&(!root.lines || item.header): VerticalLayout {
+                            if !root.commands && !root.types && !root.headings && !root.problems &&(!root.lines || item.header): VerticalLayout {
                                 alignment: center;
                                 FileIcon { kind: item.kind; }
                             }
@@ -222,17 +234,27 @@ export component QuickOpen inherits Rectangle {
                                     vertical-alignment: center;
                                 }
                             }
-                            Text {
-                                text: item.dir;
-                                // A found line or a problem is long: what follows it keeps its room.
-                                min-width: root.lines || root.problems ? min(self.preferred-width, 220px) : 0px;
+                            // Names the group that starts here, beside the keys.
+                            if root.commands && item.kind > 0: Text {
+                                text: item.kind == 1 ? @tr("Recently used") : @tr("Other commands");
                                 color: Family.muted;
                                 font-size: Family.caption;
                                 vertical-alignment: center;
-                                // A found line's number goes to the right edge, so the numbers form a column.
-                                horizontal-alignment: root.lines && !item.header ? right : left;
-                                overflow: elide;
+                                horizontal-alignment: right;
                                 horizontal-stretch: 1;
+                            }
+                            Text {
+                                text: item.dir;
+                                // A found line or a problem is long: what follows it keeps its room.
+                                min-width: root.lines || root.problems || root.commands ? min(self.preferred-width, 220px) : 0px;
+                                color: Family.muted;
+                                font-size: Family.caption;
+                                vertical-alignment: center;
+                                // A found line's number and a command's keys go to the right edge, so they form a column.
+                                horizontal-alignment: root.commands || (root.lines && !item.header) ? right : left;
+                                overflow: elide;
+                                // A group's name takes the room, so the keys stay in their column.
+                                horizontal-stretch: root.commands && item.kind > 0 ? 0 : 1;
                             }
                             if item.header: Text {
                                 text: item.count == 1 ? @tr("1 line") : @tr("{} lines", item.count);

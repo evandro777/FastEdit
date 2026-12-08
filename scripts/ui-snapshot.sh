@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Add one entry per sidebar page, with the number the app's `page` property uses.
-declare -A PAGES=([main]=main [welcome]=welcome [view]=view [quick]=quick [find]=find [replace]=replace [find-none]=find-none [types]=types [confirm]=confirm [settings]=settings [settings-editor]=settings-editor [settings-files]=settings-files [settings-markdown]=settings-markdown [settings-whitespace]=settings-whitespace [about]=about [notice]=notice [grep]=grep [complete]=complete [recording]=recording [repeat]=repeat [problems]=problems [bigfile]=bigfile [rename]=rename [newfile]=newfile [trash]=trash [goto]=goto [stats]=stats [tree]=tree [whitespace]=whitespace [manual]=manual [mixed-eol]=mixed-eol [too-many-files]=too-many-files [headings]=headings [export]=export)
+declare -A PAGES=([main]=main [welcome]=welcome [view]=view [quick]=quick [find]=find [replace]=replace [find-none]=find-none [types]=types [confirm]=confirm [settings]=settings [settings-editor]=settings-editor [settings-files]=settings-files [settings-markdown]=settings-markdown [settings-whitespace]=settings-whitespace [about]=about [notice]=notice [grep]=grep [complete]=complete [recording]=recording [repeat]=repeat [problems]=problems [bigfile]=bigfile [rename]=rename [newfile]=newfile [trash]=trash [goto]=goto [stats]=stats [tree]=tree [whitespace]=whitespace [manual]=manual [mixed-eol]=mixed-eol [too-many-files]=too-many-files [headings]=headings [export]=export [commands]=commands)
 MODES=${MODES:-"empty single many"}
 # Own settings dir: the real theme, language and window size must not change what the PNGs show (set it to override).
 DATA=${XDG_DATA_HOME:-}  # empty: a fresh one per launch, so what one page saves never shows on the next
@@ -36,7 +36,14 @@ done
 for name in "${names[@]}"; do
   page=${PAGES[$name]}
   for mode in $MODES; do
-    XDG_DATA_HOME=${DATA:-$(mktemp -d)} DISPLAY=$DISPLAY_NUM FASTEDIT_FIXTURES=$mode FASTEDIT_PAGE=$page target/debug/fastedit >/dev/null 2>&1 &
+    data=$DATA
+    if [ -z "$data" ]; then
+      # Light by default: with no theme the app follows the desktop of whoever runs this.
+      data=$(mktemp -d)
+      mkdir "$data/FastEdit"
+      echo 'theme = "light"' >"$data/FastEdit/settings.toml"
+    fi
+    XDG_DATA_HOME=$data DISPLAY=$DISPLAY_NUM FASTEDIT_FIXTURES=$mode FASTEDIT_PAGE=$page target/debug/fastedit >/dev/null 2>&1 &
     APP=$!
     for _ in $(seq 50); do
       DISPLAY=$DISPLAY_NUM xdotool search --name FastEdit >/dev/null 2>&1 && break
@@ -53,6 +60,8 @@ for name in "${names[@]}"; do
     done
     # A black PNG must not pass for a checked page.
     [ -n "$painted" ] || { echo "$name-$mode: the window never painted" >&2; exit 1; }
+    # Outside the window: the pointer starts over it, and its hover would pass for a highlight of the page.
+    DISPLAY=$DISPLAY_NUM xdotool mousemove 1270 790
     sleep 0.5
     DISPLAY=$DISPLAY_NUM import -window root "$OUT/$name-$mode.png"
     kill "$APP" 2>/dev/null || true

@@ -209,18 +209,33 @@ export component FindBar inherits Rectangle {
                 accepted => { root.replace(self.text); }
             }
         }
-        Button {
-            text: @tr("Replace");
-            clicked => {
-                root.replace(with.text);
-                with.focus();
+        // Framed like "Aa" and "Word" above.
+        Rectangle {
+            border-width: 1px;
+            border-color: Family.hairline;
+            border-radius: Family.control-radius;
+            HorizontalLayout {
+                Button {
+                    text: @tr("Replace");
+                    clicked => {
+                        root.replace(with.text);
+                        with.focus();
+                    }
+                }
             }
         }
-        Button {
-            text: @tr("Replace all");
-            clicked => {
-                root.replace-all(with.text);
-                with.focus();
+        Rectangle {
+            border-width: 1px;
+            border-color: Family.hairline;
+            border-radius: Family.control-radius;
+            HorizontalLayout {
+                Button {
+                    text: @tr("Replace all");
+                    clicked => {
+                        root.replace-all(with.text);
+                        with.focus();
+                    }
+                }
             }
         }
         // Takes what the row above is wider by, so the buttons do not stretch.
