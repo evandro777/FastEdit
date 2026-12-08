@@ -16,6 +16,7 @@
         <ul>
             <li>Syntax highlighting for Markdown and many programming languages, with the Markdown marks dimmed so the words stand out</li>
             <li>Open a folder as a project: a file tree, and Ctrl+E to find a file by a few letters</li>
+            <li>A command palette (Ctrl+Shift+P) that finds any menu command by a few letters</li>
             <li>Tabs, with a warning before unsaved work is lost</li>
             <li>One window per project folder: opening it again brings the same window forward</li>
             <li>Lists continue when you press Enter, and word wrap can be turned off</li>
@@ -50,6 +51,23 @@
     <launchable type="desktop-id">io.github.evandro777.FastEdit.desktop</launchable>
     <content_rating type="oars-1.1"/>
     <releases>
+        <release version="0.4.0" date="2026-12-08">
+            <description>
+                <p>A command palette, and projects that follow .gitignore.</p>
+                <ul>
+                    <li>Files listed in .gitignore are now hidden from projects by default, so files such as .env may disappear. To show one again, add !.env under Preferences, Files, "Hidden from the project", or turn the .gitignore switch off.</li>
+                    <li>Play macro moved from Ctrl+Shift+P to Ctrl+Shift+L.</li>
+                    <li>Command palette (Ctrl+Shift+P, or &gt; in Ctrl+E), with the recently used commands first.</li>
+                    <li>Hidden folders show in the file tree, Ctrl+E and the search in all files, and you can set your own patterns for what a project hides.</li>
+                    <li>The tab menu can open the file manager and copy the relative path.</li>
+                    <li>Code blocks in an exported HTML page have a Copy button, and the page looks closer to the preview.</li>
+                    <li>Menus, dialog buttons and the problems badge are easier to see, and status bar buttons have tooltips.</li>
+                    <li>Crash recovery warns before saving over a file that changed, keeps a second unsaved text of a file in its own tab, and keeps the old copy if writing a new one fails.</li>
+                    <li>Enter in a search list no longer closes it when there is nothing to open, or opens a result of the previous search.</li>
+                    <li>Typing a bracket or backtick over a blank selection replaces it instead of wrapping it.</li>
+                </ul>
+            </description>
+        </release>
         <release version="0.3.0" date="2026-12-07">
             <description>
                 <p>Fewer windows to manage.</p>

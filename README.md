@@ -106,7 +106,6 @@ Page: <https://evandro777.github.io/FastEdit/>
 
 ### Not there yet
 
-- Jumps to a heading (`#anchor`) in the Markdown view.
 - Split panes.
 - A preview of the text being composed by an input method (the committed text works).
 
