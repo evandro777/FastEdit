@@ -119,7 +119,12 @@ export component QuickOpen inherits Rectangle {
                     root.index = root.first-row();
                     root.query-changed(text);
                 }
-                accepted => { root.accepted(root.index); }
+                // Enter with nothing to open must not close the box, nor may it open a row of the search before.
+                accepted => {
+                    if root.results.length > 0 && !(root.lines && root.searching) {
+                        root.accepted(root.index);
+                    }
+                }
                 // Captured before the text field sees it, so the arrows move through the list instead of the caret.
                 key(event) => {
                     if event.text == Key.Escape {
