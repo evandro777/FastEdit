@@ -98,7 +98,8 @@ fn command_rows(menus: &[(String, Vec<BarItem>)], query: &str, recent: &[String]
     ranked.into_iter().map(|i| all[i].clone()).collect()
 }
 
-/// Which row of the command list names a group (`QuickItem.kind`), when the first `recent` rows are recently used.
+/// The group (`QuickItem.kind` of its header row) that starts before a command, when the first `recent` ones are
+/// recently used; 0 for none.
 fn group_mark(index: usize, recent: usize) -> i32 {
     match index {
         _ if recent == 0 => 0,
@@ -122,25 +123,32 @@ fn commands_list(app: &mut App, ui: &Main, query: &str) {
     } else {
         0
     };
-    let (items, commands): (Vec<QuickItem>, Vec<BarItem>) = rows
-        .into_iter()
-        .enumerate()
-        .map(|(i, (label, command))| {
-            let runs = project::match_runs(query, &label)
-                .into_iter()
-                .map(|(text, hit)| NameRun { text: text.into(), hit })
-                .collect();
-            let item = QuickItem {
-                runs: model(runs),
-                dir: command.shortcut.clone(),
-                header: false,
-                kind: group_mark(i, used),
-                count: 0,
-            };
-            (item, command)
-        })
-        .unzip();
-    app.commands = commands;
+    let mut items = Vec::new();
+    app.commands.clear();
+    for (i, (label, command)) in rows.into_iter().enumerate() {
+        let group = group_mark(i, used);
+        if group > 0 {
+            items.push(QuickItem {
+                header: true,
+                kind: group,
+                ..Default::default()
+            });
+            // A header cannot be picked; this keeps the commands at their row's index.
+            app.commands.push(BarItem::default());
+        }
+        let runs = project::match_runs(query, &label)
+            .into_iter()
+            .map(|(text, hit)| NameRun { text: text.into(), hit })
+            .collect();
+        items.push(QuickItem {
+            runs: model(runs),
+            dir: command.shortcut.clone(),
+            header: false,
+            kind: 0,
+            count: 0,
+        });
+        app.commands.push(command);
+    }
     ui.set_quick_more(false);
     ui.set_quick_results(model(items));
 }
@@ -170,13 +178,21 @@ pub(super) fn headings_list(app: &mut App, ui: &Main, query: &str) {
             continue;
         }
         app.heading_at.push(at);
-        let run = NameRun {
-            text: format!("{}{title}", "    ".repeat(usize::from(level.saturating_sub(1)))).into(),
+        // Three runs: the indent, a leading emoji (drawn in the emoji font, as the view does) and the rest.
+        let (emoji, rest) = split_emoji(&title);
+        let gap = if emoji.is_empty() { "" } else { " " };
+        let runs = [
+            "    ".repeat(usize::from(level.saturating_sub(1))),
+            emoji.to_string(),
+            format!("{gap}{rest}"),
+        ]
+        .map(|text| NameRun {
+            text: text.into(),
             hit: false,
-        };
+        });
         items.push(QuickItem {
             count: 0,
-            runs: model(vec![run]),
+            runs: model(runs.into()),
             dir: Default::default(),
             header: false,
             kind: 0,

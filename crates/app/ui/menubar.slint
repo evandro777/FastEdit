@@ -199,8 +199,8 @@ export component AppMenuBar inherits Rectangle {
                             }
                             Rectangle {
                                 // A long menu in a short window closes up its rows rather than lose the last ones.
-                                // 70px: the bar, the card's padding and its separators.
-                                height: min(28px, max(20px, (root.height - 70px) / menu.items.length));
+                                // 80px: the bar, the card's padding and up to four separators (the Markdown menu).
+                                height: min(28px, max(20px, (root.height - 80px) / menu.items.length));
                                 border-radius: Family.control-radius;
                                 background: root.item == i ? Family.selected : transparent;
                                 accessible-role: button;

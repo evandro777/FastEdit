@@ -541,7 +541,8 @@ fn refresh_bars(app: &mut App, ui: &Main) {
     app.disk_issues.retain(|id, _| docs.iter().any(|doc| doc.id == *id));
     let paths: Vec<Option<&Path>> = docs.iter().map(|d| d.path.as_deref()).collect();
     let home = home();
-    let tabs: Vec<TabInfo> = tab_names(&paths, app.project.as_ref().map(|p| p.root.as_path()))
+    let root = app.project.as_ref().map(|p| p.root.as_path());
+    let tabs: Vec<TabInfo> = tab_names(&paths, root)
         .into_iter()
         .zip(docs)
         .map(|(title, d)| TabInfo {
@@ -550,6 +551,13 @@ fn refresh_bars(app: &mut App, ui: &Main) {
                 .path
                 .as_deref()
                 .map(|p| tilde(p, home.as_deref()))
+                .unwrap_or_default()
+                .into(),
+            relative: d
+                .path
+                .as_deref()
+                .and_then(|p| p.strip_prefix(root?).ok())
+                .map(|p| p.display().to_string())
                 .unwrap_or_default()
                 .into(),
             dirty: d.is_dirty(),

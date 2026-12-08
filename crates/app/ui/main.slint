@@ -15,7 +15,8 @@ import { AppMenuBar, BarItem, BarMenu } from "menubar.slint";
 export { BarItem, BarMenu, GutterRow, NameRun, QuickItem, SelRect, Span, TableCell, TableRow, TreeItem }
 
 // An open file in the tab row. An empty `title` is an untitled text.
-export struct TabInfo { title: string, dirty: bool, pinned: bool, path: string, kind: int }
+// `relative`: the path inside the project folder, empty for a file outside it.
+export struct TabInfo { title: string, dirty: bool, pinned: bool, path: string, relative: string, kind: int }
 
 // The counts of one text, for StatsDialog.
 // The counts come as text, with their thousands grouped.
@@ -24,12 +25,33 @@ export struct DocStats { lines: string, words: string, chars: string, chars-no-s
 // A recent file or folder on the empty screen: its name, the folder it is in (to read) and its full path (to open).
 export struct RecentItem { name: string, dir: string, path: string, kind: int }
 
+// A secondary button of a dialog or the notice bar, framed: in light mode Fluent's is hardly told from what is
+// around it.
+component FramedButton inherits Rectangle {
+    in property <string> text;
+    in property <length> size: Family.control-height;
+    callback clicked();
+    horizontal-stretch: 0;
+    border-width: 1px;
+    border-color: Family.hairline;
+    border-radius: Family.control-radius;
+    HorizontalLayout {
+        Button {
+            height: root.size;
+            text: root.text;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
 // A quiet button of the status bar: its frame and tint show only under the pointer. `warning` states a status, so it
 // keeps both.
 component StatusButton inherits Rectangle {
     in property <string> text;
     in property <string> label: root.text;
     in property <bool> warning;
+    // Names what a bare value ("LF") is.
+    in property <string> tip;
     callback clicked();
     width: caption.preferred-width + 16px;
     height: 20px;
@@ -49,7 +71,11 @@ component StatusButton inherits Rectangle {
         vertical-alignment: center;
         horizontal-alignment: center;
     }
-    touch := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        if root.tip != "": Tooltip { text: @markdown("\{root.tip}"); }
+    }
 }
 
 // One line of the empty screen: a button or a recent entry. Reachable with Tab, picked with Space or Enter.
@@ -62,6 +88,8 @@ component RecentRow inherits Rectangle {
     // An action (New file...) rather than a recent entry: its keys at the right, nothing to remove.
     in property <string> shortcut;
     in property <bool> plus;
+    // The command palette's row.
+    in property <bool> search;
     callback clicked();
     callback remove();
     height: 28px;
@@ -101,7 +129,8 @@ component RecentRow inherits Rectangle {
                     // The actions and the folders share one line-icon style.
                     if root.folder || root.shortcut != "": Icon {
                         source: root.folder ? @image-url("icons/folder.svg")
-                            : root.plus ? @image-url("icons/plus.svg") : @image-url("icons/file.svg");
+                            : root.plus ? @image-url("icons/plus.svg")
+                            : root.search ? @image-url("icons/search.svg") : @image-url("icons/file.svg");
                         width: 16px;
                         height: 16px;
                     }
@@ -581,7 +610,7 @@ component SettingsDialog inherits Dialog {
     }
     HorizontalLayout {
         spacing: 8px;
-        Button { text: @tr("About"); clicked => { root.show-about(); } }
+        FramedButton { text: @tr("About"); clicked => { root.show-about(); } }
         Rectangle { horizontal-stretch: 1; }
         Button { text: @tr("Close"); primary: true; clicked => { root.dismiss(); } }
     }
@@ -622,10 +651,10 @@ component ConfirmDialog inherits Dialog {
     HorizontalLayout {
         spacing: 8px;
         Rectangle { horizontal-stretch: 1; }
-        Button { text: @tr("Cancel"); clicked => { root.answer(0); } }
+        FramedButton { text: @tr("Cancel"); clicked => { root.answer(0); } }
         // A question with nothing to throw away has no such button.
         if root.discard-label != "": DangerButton { text: root.discard-label; clicked => { root.answer(1); } }
-        if root.other-label != "": Button { text: root.other-label; clicked => { root.answer(1); } }
+        if root.other-label != "": FramedButton { text: root.other-label; clicked => { root.answer(1); } }
         Button { text: root.save-label; primary: true; clicked => { root.answer(2); } }
     }
 }
@@ -673,7 +702,7 @@ component RenameDialog inherits Dialog {
     HorizontalLayout {
         spacing: 8px;
         Rectangle { horizontal-stretch: 1; }
-        Button { text: @tr("Cancel"); clicked => { root.dismiss(); } }
+        FramedButton { text: @tr("Cancel"); clicked => { root.dismiss(); } }
         Button { text: root.making == 0 ? @tr("Rename") : @tr("Create"); primary: true; clicked => { root.rename(edit.text); } }
     }
 }
@@ -713,8 +742,8 @@ component RepeatDialog inherits Dialog {
     HorizontalLayout {
         spacing: 8px;
         Rectangle { horizontal-stretch: 1; }
-        Button { text: @tr("Cancel"); clicked => { root.dismiss(); } }
-        Button { text: @tr("Play to end of file"); clicked => { root.play(0); } }
+        FramedButton { text: @tr("Cancel"); clicked => { root.dismiss(); } }
+        FramedButton { text: @tr("Play to end of file"); clicked => { root.play(0); } }
         Button { text: @tr("Play"); primary: true; clicked => { root.play(root.times); } }
     }
 }
@@ -747,7 +776,7 @@ component GotoDialog inherits Dialog {
     HorizontalLayout {
         spacing: 8px;
         Rectangle { horizontal-stretch: 1; }
-        Button { text: @tr("Cancel"); clicked => { root.dismiss(); } }
+        FramedButton { text: @tr("Cancel"); clicked => { root.dismiss(); } }
         Button { text: @tr("Go"); primary: true; clicked => { root.go(edit.text); } }
     }
 }
@@ -1121,7 +1150,7 @@ export component Main inherits Window {
                 { title: @tr("Export as HTML…"), shortcut: "", kind: 2, key: "export-html", shift: false, enabled: root.can-view },
                 { title: @tr("Close tab"), shortcut: "Ctrl+W", kind: 0, key: "w", shift: false, enabled: root.has-doc, separator: true },
                 { title: @tr("Reopen closed tab"), shortcut: "Ctrl+Shift+T", kind: 0, key: "t", shift: true, enabled: root.can-reopen },
-                { title: @tr("Quit"), shortcut: "Ctrl+Q", kind: 0, key: "q", shift: false, enabled: true },
+                { title: @tr("Quit"), shortcut: "Ctrl+Q", kind: 0, key: "q", shift: false, enabled: true, separator: true },
             ],
         },
         {
@@ -1162,11 +1191,11 @@ export component Main inherits Window {
                 { title: @tr("Link"), shortcut: "", kind: 2, key: "link", shift: false, enabled: root.edit-actions && root.can-view },
                 { title: @tr("Code block"), shortcut: "", kind: 2, key: "code", shift: false, enabled: root.edit-actions && root.can-view },
                 // Flat: this bar has no submenus. The right-click menu has the same entries in this order.
-                { title: @tr("Alert: Note"), shortcut: "", kind: 2, key: "note", shift: false, enabled: root.edit-actions && root.can-view },
+                { title: @tr("Alert: Note"), shortcut: "", kind: 2, key: "note", shift: false, enabled: root.edit-actions && root.can-view, separator: true },
                 { title: @tr("Alert: Important"), shortcut: "", kind: 2, key: "important", shift: false, enabled: root.edit-actions && root.can-view },
                 { title: @tr("Alert: Warning"), shortcut: "", kind: 2, key: "warning", shift: false, enabled: root.edit-actions && root.can-view },
                 { title: @tr("Alert: Tip"), shortcut: "", kind: 2, key: "tip", shift: false, enabled: root.edit-actions && root.can-view },
-                { title: @tr("Numbered list"), shortcut: "", kind: 2, key: "numbered", shift: false, enabled: root.edit-actions && root.can-view },
+                { title: @tr("Numbered list"), shortcut: "", kind: 2, key: "numbered", shift: false, enabled: root.edit-actions && root.can-view, separator: true },
                 { title: @tr("Bulleted list"), shortcut: "", kind: 2, key: "bullets", shift: false, enabled: root.edit-actions && root.can-view },
                 { title: @tr("Align table"), shortcut: "", kind: 2, key: "align", shift: false, enabled: root.edit-actions && root.can-view, separator: true },
                 { title: @tr("Compact table"), shortcut: "", kind: 2, key: "compact", shift: false, enabled: root.edit-actions && root.can-view },
@@ -1654,8 +1683,8 @@ export component Main inherits Window {
                                     editor.focus-editor();
                                 }
                             }
-                            if !(disk && root.disk-discard-reload): Button {
-                                height: 28px;
+                            if !(disk && root.disk-discard-reload): FramedButton {
+                                size: 28px;
                                 text: disk ? @tr("Reload") : @tr("Convert to UTF-8");
                                 clicked => {
                                     if disk {
@@ -1787,6 +1816,12 @@ export component Main inherits Window {
                                         plus: true;
                                         clicked => { root.app-key("n", true, false, false); }
                                     }
+                                    RecentRow {
+                                        name: @tr("All commands");
+                                        shortcut: "Ctrl+Shift+P";
+                                        search: true;
+                                        clicked => { root.app-key("p", true, true, false); }
+                                    }
                                 }
                                 if root.show-recent && root.recent-files.length > 0: HorizontalLayout {
                                     padding-left: 8px;
@@ -1913,6 +1948,7 @@ export component Main inherits Window {
                                 text: (root.status-tabs ? @tr("Tab size: {}", root.status-indent) : @tr("Spaces: {}", root.status-indent))
                                     + (root.status-indent-manual ? " (" + @tr("manual") + ")" : "");
                                 label: @tr("Indentation: {}", self.text);
+                                tip: @tr("Indentation");
                                 clicked => { indent-menu.show({ x: self.absolute-position.x, y: self.absolute-position.y }); }
                             }
                         }
@@ -1921,6 +1957,7 @@ export component Main inherits Window {
                             StatusButton {
                                 text: root.status-encoding;
                                 label: @tr("Encoding: {}", self.text);
+                                tip: @tr("Encoding");
                                 clicked => { encoding-menu.show({ x: self.absolute-position.x, y: self.absolute-position.y }); }
                             }
                         }
@@ -1929,6 +1966,7 @@ export component Main inherits Window {
                             StatusButton {
                                 text: root.status-line-ending + (root.status-ending-manual ? " (" + @tr("manual") + ")" : "");
                                 label: @tr("Line ending: {}", self.text);
+                                tip: @tr("Line ending");
                                 clicked => { ending-menu.show({ x: self.absolute-position.x, y: self.absolute-position.y }); }
                             }
                         }
@@ -1945,6 +1983,7 @@ export component Main inherits Window {
                             StatusButton {
                                 text: root.status-language != "" ? root.status-language : @tr("Plain text");
                                 label: @tr("File type: {}", self.text);
+                                tip: @tr("File type");
                                 clicked => { root.editor-action("file-type"); }
                             }
                         }
@@ -2040,6 +2079,14 @@ export component Main inherits Window {
                 enabled: root.tabs[root.menu-tab].path != "";
                 activated => {
                     root.copy-tab-path(root.menu-tab);
+                    editor.focus-editor();
+                }
+            }
+            MenuItem {
+                title: @tr("Copy relative path");
+                enabled: root.tabs[root.menu-tab].relative != "";
+                activated => {
+                    editor.copy-text(root.tabs[root.menu-tab].relative);
                     editor.focus-editor();
                 }
             }
@@ -2208,6 +2255,7 @@ export component Main inherits Window {
                 title: @tr("Rename…");
                 activated => { root.ask-rename(root.menu-rel); }
             }
+            if root.menu-rel != "": MenuSeparator { }
             if root.menu-rel != "": MenuItem {
                 title: @tr("Move to Trash");
                 activated => { root.ask-delete(root.menu-rel); }
@@ -2241,6 +2289,7 @@ export component Main inherits Window {
         has-project: root.has-project;
         lines: root.quick-lines;
         mono-family: root.font-family;
+        emoji-family: root.emoji-family;
         problems: root.quick-problems;
         types: root.quick-types;
         headings: root.quick-headings;

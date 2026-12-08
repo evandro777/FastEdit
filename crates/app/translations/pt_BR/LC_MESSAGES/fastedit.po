@@ -1227,6 +1227,26 @@ msgctxt "Main"
 msgid "Command palette…"
 msgstr "Paleta de comandos…"
 
+msgctxt "Main"
+msgid "All commands"
+msgstr "Todos os comandos"
+
+msgctxt "Main"
+msgid "Indentation"
+msgstr "Indentação"
+
+msgctxt "Main"
+msgid "Encoding"
+msgstr "Codificação"
+
+msgctxt "Main"
+msgid "Line ending"
+msgstr "Fim de linha"
+
+msgctxt "Main"
+msgid "File type"
+msgstr "Tipo de arquivo"
+
 msgctxt "QuickOpen"
 msgid "No file matches “{}”"
 msgstr "Nenhum arquivo corresponde a “{}”"
