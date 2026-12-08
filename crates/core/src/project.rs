@@ -1,30 +1,71 @@
 //! A folder opened as a project: the list of its files (for the tree and for Ctrl+E) and the ranking that finds a file
 //! from a few typed letters. Reading the folder is `scan_files`, which the window runs on a thread; everything after
 //! that is plain data.
-//! shortcut: .gitignore is not obeyed (only hidden folders, a few well-known build folders and binary extensions are
-//! skipped); upgrade to the `ignore` crate if that gets in the way.
+//! What is left out: the person's patterns (`ScanRules::exclude`), what `.gitignore` files list, and binary files.
+//! shortcut: of git's ignore files only the `.gitignore`s inside the folder are read (not one above it,
+//! `.git/info/exclude` or the global one), when that gets in the way use `ignore::WalkBuilder`'s sources.
+use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 /// More files than this and the scan stops: a project this big is not one to list in a sidebar.
 pub const MAX_FILES: usize = 100_000;
 
-const SKIPPED_DIRS: &[&str] = &["node_modules", "target", "__pycache__", "venv", "dist", "build"];
-/// Hidden folders that hold files people edit (CI, editor settings); every other hidden folder is left out.
-const SHOWN_HIDDEN_DIRS: &[&str] = &[".github", ".vscode"];
+/// The patterns a new install leaves out, in `.gitignore` syntax: build output, caches and downloaded packages.
+pub const DEFAULT_EXCLUDE: &str = "node_modules/\ntarget/\n__pycache__/\nvenv/\ndist/\nbuild/\n.cache/\n.venv/\n\
+.idea/\n.mypy_cache/\n.pytest_cache/\n.tox/\n.next/\n.nuxt/\n.gradle/\n.npm/\n.yarn/\n";
+/// The version control's own folders (`.git` is a file in a worktree or submodule): never listed.
+const VCS: &[&str] = &[".git", ".hg", ".svn"];
 const BINARY_EXTENSIONS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "webp", "ico", "bmp", "pdf", "zip", "gz", "xz", "bz2", "7z", "tar", "mp3", "mp4",
     "mkv", "ogg", "wav", "ttf", "otf", "woff", "woff2", "so", "o", "a", "class", "jar", "exe", "dll", "bin", "pyc",
 ];
 
+/// What a scan leaves out.
+#[derive(Clone, PartialEq, Debug)]
+pub struct ScanRules {
+    /// The person's patterns, in `.gitignore` syntax. They win over every `.gitignore`: `!.env` shows a file one hides.
+    /// Like git, a `!` cannot reach inside a folder that is left out as a whole.
+    pub exclude: String,
+    /// Leave out what `.gitignore` files list, too.
+    pub gitignore: bool,
+}
+
+impl Default for ScanRules {
+    fn default() -> Self {
+        Self {
+            exclude: DEFAULT_EXCLUDE.into(),
+            gitignore: true,
+        }
+    }
+}
+
 /// The files below `root` as `dir/file.md` (always with `/`), and each empty folder as `dir/`, sorted. Does not follow symlinked folders (they can loop).
-pub fn scan_files(root: &Path) -> Vec<String> {
+pub fn scan_files(root: &Path, rules: &ScanRules) -> Vec<String> {
+    let mut own = GitignoreBuilder::new(root);
+    for line in rules.exclude.lines() {
+        // A pattern that cannot be read (one still being typed) leaves nothing out.
+        let _ = own.add_line(None, line);
+    }
+    let own = own.build().unwrap_or_else(|_| Gitignore::empty());
     let mut files = Vec::new();
-    let mut pending = vec![(root.to_path_buf(), String::new())];
-    while let Some((dir, prefix)) = pending.pop() {
+    // Each folder waits with the `.gitignore`s that apply in it, the outermost first.
+    let mut pending = vec![(root.to_path_buf(), String::new(), Rc::new(Vec::<Gitignore>::new()))];
+    while let Some((dir, prefix, mut ignores)) = pending.pop() {
+        let local = dir.join(".gitignore");
+        // Only a regular file: reading a pipe would hang the scan.
+        if rules.gitignore && fs::metadata(&local).is_ok_and(|m| m.is_file()) {
+            let mut builder = GitignoreBuilder::new(&dir);
+            // The error names the lines it could not read; the others still count.
+            let _ = builder.add(local);
+            if let Ok(found) = builder.build() {
+                Rc::make_mut(&mut ignores).push(found);
+            }
+        }
         let Ok(entries) = fs::read_dir(&dir) else { continue };
         let mut entries = entries.flatten().peekable();
         if entries.peek().is_none() && !prefix.is_empty() {
@@ -35,18 +76,22 @@ pub fn scan_files(root: &Path) -> Vec<String> {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            // A file in a worktree or submodule, git's own all the same.
-            if name == ".git" {
+            if VCS.contains(&name.as_str()) {
                 continue;
             }
             let rel = format!("{prefix}{name}");
             let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() {
-                if (!name.starts_with('.') || SHOWN_HIDDEN_DIRS.contains(&name.as_str()))
-                    && !SKIPPED_DIRS.contains(&name.as_str())
-                {
-                    pending.push((entry.path(), format!("{rel}/")));
-                }
+            let (path, is_dir) = (entry.path(), kind.is_dir());
+            // The first that says something decides: the person's patterns, then the nearest `.gitignore`.
+            let verdict = std::iter::once(&own)
+                .chain(ignores.iter().rev())
+                .map(|g| g.matched(&path, is_dir))
+                .find(|m| !m.is_none());
+            if verdict.is_some_and(|m| m.is_ignore()) {
+                continue;
+            }
+            if is_dir {
+                pending.push((path, format!("{rel}/"), ignores.clone()));
             } else if kind.is_file() || (kind.is_symlink() && fs::metadata(entry.path()).is_ok_and(|m| m.is_file())) {
                 let ext = name.rsplit_once('.').map_or("", |(_, e)| e).to_lowercase();
                 if !BINARY_EXTENSIONS.contains(&ext.as_str()) {
@@ -848,22 +893,57 @@ mod tests {
     fn scan_skips_hidden_and_build_folders_and_binary_files_but_lists_dotfiles() {
         let root = temp_tree();
         assert_eq!(
-            scan_files(&root),
+            scan_files(&root, &ScanRules::default()),
             [".hidden.md", "docs/a.md", "docs/deep/b.txt", "img/notes.md", "top.md"]
         );
     }
 
     #[test]
-    fn the_github_and_vscode_folders_are_listed_but_other_hidden_ones_are_not() {
+    fn hidden_folders_are_listed_but_not_the_caches_or_version_control() {
         let root = std::env::temp_dir().join(format!("fastedit-hidden-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        for dir in [".github/workflows", ".vscode", ".cache"] {
+        for dir in [".saml-configurations", ".cache", ".svn", "x"] {
             fs::create_dir_all(root.join(dir)).unwrap();
         }
-        for file in [".github/workflows/ci.yml", ".vscode/settings.json", ".cache/x.txt"] {
+        for file in [".saml-configurations/README.md", ".cache/x.txt", ".svn/x", "x/saml.key"] {
             fs::write(root.join(file), "x").unwrap();
         }
-        assert_eq!(scan_files(&root), [".github/workflows/ci.yml", ".vscode/settings.json"]);
+        let files = scan_files(&root, &ScanRules::default());
+        assert_eq!(files, [".saml-configurations/README.md", "x/saml.key"]);
+        // The folder finds its files, after the files whose own name matches.
+        assert_eq!(rank("saml", &files, 5), [1, 0]);
+        assert_eq!(rank(".saml-configurations", &files, 5), [0]);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn gitignore_hides_files_and_the_own_patterns_win_over_it() {
+        let root = std::env::temp_dir().join(format!("fastedit-ignore-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("sub")).unwrap();
+        for (file, text) in [
+            (".gitignore", ".env\n[\n*.log\n"),
+            ("sub/.gitignore", "local.txt\n!keep.log\n"),
+            (".env", "x"),
+            ("local.txt", "x"),
+            ("keep.log", "x"),
+            ("sub/.env", "x"),
+            ("sub/local.txt", "x"),
+            ("sub/keep.log", "x"),
+        ] {
+            fs::write(root.join(file), text).unwrap();
+        }
+        let scan = |exclude: &str, gitignore| {
+            let exclude = exclude.into();
+            scan_files(&root, &ScanRules { exclude, gitignore })
+        };
+        let kept = [".gitignore", "local.txt", "sub/.gitignore", "sub/keep.log"];
+        assert_eq!(scan("", true), kept);
+        assert_eq!(
+            scan("[\n!.env\nlocal.txt", true),
+            [".env", ".gitignore", "sub/.env", "sub/.gitignore", "sub/keep.log"]
+        );
+        assert_eq!(scan("", false).len(), 8);
         let _ = fs::remove_dir_all(root);
     }
 
@@ -874,7 +954,7 @@ mod tests {
         fs::create_dir_all(root.join("new")).unwrap();
         fs::create_dir_all(root.join("docs")).unwrap();
         fs::write(root.join("docs/a.md"), "x").unwrap();
-        let mut p = Project::new(root.clone(), scan_files(&root));
+        let mut p = Project::new(root.clone(), scan_files(&root, &ScanRules::default()));
         fs::remove_dir_all(&root).unwrap();
         assert!(!p.files.iter().any(|f| f.ends_with('/')));
         p.add_folder("docs/made");
@@ -900,7 +980,7 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join(std::ffi::OsStr::from_bytes(b"caf\xe9.txt")), "x").unwrap();
         fs::write(root.join("ok.txt"), "x").unwrap();
-        assert_eq!(scan_files(&root), ["ok.txt"]);
+        assert_eq!(scan_files(&root, &ScanRules::default()), ["ok.txt"]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -910,7 +990,7 @@ mod tests {
         let root = temp_tree();
         std::os::unix::fs::symlink(&root, root.join("docs/loop")).unwrap();
         std::os::unix::fs::symlink(root.join("top.md"), root.join("link.md")).unwrap();
-        let files = scan_files(&root);
+        let files = scan_files(&root, &ScanRules::default());
         assert!(files.contains(&"link.md".to_string()));
         assert!(!files.iter().any(|f| f.contains("loop")), "{files:?}");
     }

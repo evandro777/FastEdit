@@ -1,6 +1,6 @@
 import { AlertIcon, CloseButton, DangerButton, FilterBar, Icon, IconButton, MenuButton, TabBar, TabItem } from "controls.slint";
 import { AboutCard, PrefRow } from "about.slint";
-import { Button, ComboBox, LineEdit, Palette, ScrollView, SpinBox, Switch } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, Palette, ScrollView, SpinBox, Switch, TextEdit } from "std-widgets.slint";
 import { Dialog } from "dialog.slint";
 import { Editor, GutterRow, SelRect, Span } from "editor.slint";
 import { MarkdownView, TableCell, TableRow, ViewBlock } from "mdview.slint";
@@ -286,6 +286,8 @@ component SettingsDialog inherits Dialog {
     in-out property <bool> auto-reload;
     in-out property <bool> use-editorconfig;
     in-out property <int> max-file-mb;
+    in-out property <string> exclude;
+    in-out property <bool> use-gitignore;
     in-out property <bool> show-recent;
     in-out property <bool> limit-width;
     in-out property <int> markdown-width;
@@ -520,6 +522,27 @@ component SettingsDialog inherits Dialog {
                 }
                 Text {
                     text: @tr("For bigger files, only the end can be opened, read-only.");
+                    font-size: Family.caption;
+                    color: Family.muted;
+                    wrap: word-wrap;
+                }
+            }
+            PrefRow {
+                height: Family.control-height;
+                label: @tr("Hide files listed in .gitignore");
+                Switch { checked <=> root.use-gitignore; }
+            }
+            VerticalLayout {
+                spacing: Family.gap-s;
+                Text { text: @tr("Hidden from the project"); }
+                TextEdit {
+                    height: 112px;
+                    wrap: no-wrap;
+                    text <=> root.exclude;
+                    accessible-label: @tr("Hidden from the project");
+                }
+                Text {
+                    text: @tr("One pattern per line, as in .gitignore. !name shows a file that .gitignore hides.");
                     font-size: Family.caption;
                     color: Family.muted;
                     wrap: word-wrap;
@@ -965,6 +988,8 @@ export component Main inherits Window {
     in-out property <bool> auto-reload: true;
     in-out property <bool> use-editorconfig: true;
     in-out property <int> max-file-mb: 10;
+    in-out property <string> exclude;
+    in-out property <bool> use-gitignore: true;
     // Markdown problems: how many, and what is wrong with the caret's line.
     in property <int> lint-count;
     in property <int> status-selected-words;
@@ -1270,6 +1295,8 @@ export component Main inherits Window {
     changed use-editorconfig => { root.editor-settings-changed(); }
     changed menu-bar => { root.editor-settings-changed(); }
     changed max-file-mb => { root.editor-settings-changed(); }
+    changed exclude => { root.editor-settings-changed(); }
+    changed use-gitignore => { root.editor-settings-changed(); }
     changed show-recent => { root.editor-settings-changed(); }
     changed limit-width => { root.editor-settings-changed(); }
     changed markdown-width => { root.editor-settings-changed(); }
@@ -2322,6 +2349,8 @@ export component Main inherits Window {
         auto-reload <=> root.auto-reload;
         use-editorconfig <=> root.use-editorconfig;
         max-file-mb <=> root.max-file-mb;
+        exclude <=> root.exclude;
+        use-gitignore <=> root.use-gitignore;
         show-recent <=> root.show-recent;
         limit-width <=> root.limit-width;
         markdown-width <=> root.markdown-width;

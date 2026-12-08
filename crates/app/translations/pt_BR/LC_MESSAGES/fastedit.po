@@ -559,6 +559,18 @@ msgctxt "SettingsDialog"
 msgid "Largest file (MB)"
 msgstr "Maior arquivo (MB)"
 
+msgctxt "SettingsDialog"
+msgid "Hide files listed in .gitignore"
+msgstr "Ocultar arquivos listados no .gitignore"
+
+msgctxt "SettingsDialog"
+msgid "Hidden from the project"
+msgstr "Ocultos no projeto"
+
+msgctxt "SettingsDialog"
+msgid "One pattern per line, as in .gitignore. !name shows a file that .gitignore hides."
+msgstr "Um padrão por linha, como no .gitignore. !nome mostra um arquivo que o .gitignore oculta."
+
 msgctxt "Tr"
 msgid "Could not open {}: {}"
 msgstr "Não foi possível abrir {}: {}"

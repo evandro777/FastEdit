@@ -148,6 +148,10 @@ struct App {
     quick_query: String,
     /// A folder scan is running: no second one is started.
     scanning: bool,
+    /// What the next scan leaves out, from Preferences.
+    scan_rules: project::ScanRules,
+    /// The rules changed while a scan was running: it is read once more.
+    rescan: bool,
     /// What the file type list shows now: the file name each row reads the text as.
     types: Vec<String>,
     /// What the search in all files lists now.
@@ -2300,8 +2304,9 @@ fn start_scan(weak: &slint::Weak<Main>, root: PathBuf, app: &mut App, ui: &Main)
 fn scan(weak: &slint::Weak<Main>, root: PathBuf, edits: u64, first: bool, app: &mut App) {
     app.scanning = true;
     let weak = weak.clone();
+    let rules = app.scan_rules.clone();
     std::thread::spawn(move || {
-        let files = project::scan_files(&root);
+        let files = project::scan_files(&root, &rules);
         post(
             &weak,
             Event::Scanned {
@@ -2450,6 +2455,9 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 }
                 app.project = Some(p);
                 refresh_tree(app, ui);
+            }
+            if std::mem::take(&mut app.rescan) {
+                scan_again(app, weak);
             }
         }
         Event::Found { generation, hits } => {
@@ -2796,6 +2804,8 @@ fn main() {
     ui.set_markdown_width(settings.markdown_width as i32);
     ui.set_limit_editor_width(settings.limit_editor_width);
     ui.set_max_file_mb(settings.max_file_mb as i32);
+    ui.set_exclude(settings.exclude.as_str().into());
+    ui.set_use_gitignore(settings.use_gitignore);
     select_language(&language(&settings));
     ui.set_language_index(LANGUAGES.iter().position(|l| *l == settings.language).unwrap_or(0) as i32);
 
@@ -2803,6 +2813,10 @@ fn main() {
         cols: 80,
         restore: settings.restore_tabs && !fixture_run,
         keep_recent: settings.show_recent && !fixture_run,
+        scan_rules: project::ScanRules {
+            exclude: settings.exclude.clone(),
+            gitignore: settings.use_gitignore,
+        },
         watcher: (!fixture_run)
             .then(|| watch::Watcher::start(weak.clone()))
             .and_then(Result::ok),

@@ -44,6 +44,8 @@ pub(super) fn wire(
     // Word wrap, text size and the sidebar are saved as soon as they change, too.
     // The sidebar width changes on every pixel of a drag, so the write waits until it has been still for a moment.
     let save_timer = Rc::new(slint::Timer::default());
+    // The patterns change on every key typed: the folder is read again once they have been still for a moment.
+    let scan_timer = slint::Timer::default();
     ui.on_editor_settings_changed({
         let (weak, settings, saved, app) = (weak.clone(), settings.clone(), saved.clone(), app.clone());
         move || {
@@ -150,9 +152,33 @@ pub(super) fn wire(
                 a.session = Session::default();
                 keep_session(&mut a);
             }
-            // One write for all of the above; the ones below wait for the divider to stop.
+            // One write for all of the above; the ones below wait for the typing or the divider to stop.
             if *s != before {
                 s.save_changes(&mut saved.borrow_mut());
+            }
+            let exclude = ui.get_exclude();
+            let typed = s.exclude != exclude.as_str();
+            if typed || s.use_gitignore != ui.get_use_gitignore() {
+                // Kept at once, so the save on exit has it even before the timer fires.
+                s.exclude = exclude.into();
+                s.use_gitignore = ui.get_use_gitignore();
+                let (weak, app) = (weak.clone(), app.clone());
+                let (settings, saved) = (settings.clone(), saved.clone());
+                let wait = Duration::from_millis(if typed { 500 } else { 0 });
+                scan_timer.start(slint::TimerMode::SingleShot, wait, move || {
+                    let s = settings.borrow();
+                    s.save_changes(&mut saved.borrow_mut());
+                    let mut a = app.borrow_mut();
+                    a.scan_rules = project::ScanRules {
+                        exclude: s.exclude.clone(),
+                        gitignore: s.use_gitignore,
+                    };
+                    if a.scanning {
+                        a.rescan = true;
+                    } else {
+                        scan_again(&mut a, &weak);
+                    }
+                });
             }
             let now = (
                 ui.get_wrap(),

@@ -91,6 +91,10 @@ pub struct Settings {
     pub markdown_width: u32,
     /// Markdown also wraps at `markdown_width` while it is edited, centered.
     pub limit_editor_width: bool,
+    /// What the project leaves out, one `.gitignore` pattern per line (`project::ScanRules`).
+    pub exclude: String,
+    /// Leave out of the project what `.gitignore` lists.
+    pub use_gitignore: bool,
 }
 
 impl Default for Settings {
@@ -126,6 +130,8 @@ impl Default for Settings {
             limit_width: true,
             markdown_width: 80,
             limit_editor_width: false,
+            exclude: crate::project::DEFAULT_EXCLUDE.into(),
+            use_gitignore: true,
         }
     }
 }
@@ -223,6 +229,8 @@ impl Settings {
             limit_width,
             markdown_width,
             limit_editor_width,
+            exclude,
+            use_gitignore,
         } = self;
         macro_rules! keep {
             ($($f:ident),*) => {$(
@@ -261,7 +269,9 @@ impl Settings {
             show_recent,
             limit_width,
             markdown_width,
-            limit_editor_width
+            limit_editor_width,
+            exclude,
+            use_gitignore
         );
         disk.save_to(dir)?;
         *base = self.clone();
@@ -1054,9 +1064,15 @@ mod tests {
             limit_width: true,
             markdown_width: 100,
             limit_editor_width: true,
+            exclude: "!.env\n".into(),
+            use_gitignore: false,
         };
         s.save_to(&dir).unwrap();
         let loaded = Settings::load_from(&dir);
+        assert_eq!((loaded.exclude.as_str(), loaded.use_gitignore), ("!.env\n", false));
+        let old = toml::from_str::<Settings>("width = 700").unwrap();
+        assert_eq!(old.exclude, crate::project::DEFAULT_EXCLUDE);
+        assert!(old.use_gitignore, "on by default");
         assert_eq!(loaded.max_file_mb, 7);
         assert_eq!((loaded.font_family.as_str(), loaded.ligatures), ("Fira Code", false));
         assert!(!loaded.auto_reload);

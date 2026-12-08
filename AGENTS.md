@@ -6,7 +6,7 @@ Notes for AI agents and contributors. Read this before changing anything.
 
 A **light and fast** Linux text editor in Rust + Slint, for Markdown notes first and source code too: syntax highlighting, a folder opened as a project (file tree, Ctrl+E quick open), tabs, one window per project folder. Priorities: fast start, low memory, simplicity. Started from the FastHello template (see its `docs/UI-STYLE.md` for the shared look of the Fast apps).
 
-Not built yet (named so nobody assumes they exist): `.gitignore` support in the project scan, live watching of the project tree (it is scanned again when the window gets the focus and when quick open or the search opens: `scan_again`; `Event::Scanned` with `first: false` goes through `Project::refresh`, and a new way to change `Project` from the window must bump `Project::edits`), split panes, an IME composition preview (committed text works), reading `.markdownlint.yaml`.
+Not built yet (named so nobody assumes they exist): live watching of the project tree (it is scanned again when the window gets the focus and when quick open or the search opens: `scan_again`; `Event::Scanned` with `first: false` goes through `Project::refresh`, and a new way to change `Project` from the window must bump `Project::edits`), split panes, an IME composition preview (committed text works), reading `.markdownlint.yaml`.
 
 The notice bar has a tone: `notice` is a failure (red), `warn` something to know (amber), `toned(…, 2)` neutral news.
 
@@ -66,7 +66,7 @@ System deps: `libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev
 - **Software renderer only** (`winit` + `software`, forced in `main.rs` and in `Cargo.toml` features with `default-features = false`): ~27 MB RSS versus ~108 MB with the GL renderer.
 - No async runtime. Work (the folder scan, the file dialogs, loading the grammars) runs in threads and comes back as an `Event` in `EVENTS`, with `thread-event` waking the window; the state lives on the window's thread and is not `Send`.
 - Never hold a `RefCell` borrow while calling something that can come back into a handler (`ui.invoke_paste()` ends in `typed`). `relayout` uses `try_borrow_mut` for the same reason.
-- Keep dependencies few and light. The editor adds `syntect` (only `default-syntaxes` + `regex-fancy`, no themes, no `plist-load`), `unicode-linebreak` and `rfd` (only `xdg-portal`, which reuses `zbus`), plus `rustix` (`fs`, already in the tree; the fast binary grew 2 KB) to list a file's ACL and tags before a save, which std cannot, and `x11rb` (already in the tree through winit) to ask which windows are on this workspace.
+- Keep dependencies few and light. The editor adds `syntect` (only `default-syntaxes` + `regex-fancy`, no themes, no `plist-load`), `unicode-linebreak` and `rfd` (only `xdg-portal`, which reuses `zbus`), plus `rustix` (`fs`, already in the tree; the fast binary grew 2 KB) to list a file's ACL and tags before a save, which std cannot, and `x11rb` (already in the tree through winit) to ask which windows are on this workspace, and `ignore` for its `gitignore` matcher only (with `globset`, about 70 KB of code in the fast binary).
 
 ### The editor surface (why it is built this way)
 
@@ -145,6 +145,7 @@ Steps are recorded in `on_key`, `on_typed` and `on_editor_action` and played by 
 ## Files, tabs and projects
 
 - `scan_files` returns each empty folder as a `dir/` entry beside the files; `Project::new` splits them off (`Project::folders`), so `Project::files` stays files only. A new consumer of the scan must do the same.
+- What the scan leaves out is `ScanRules` (`App.scan_rules`): the person's patterns decide first, then the nearest `.gitignore`. The walk is ours, not `ignore::WalkBuilder`, which would drop what `.gitignore` hides before a `!` pattern could bring it back. A rules change during a scan sets `App.rescan`, since `scan_again` does nothing then.
 
 - `watch.rs` watches open paths and their inodes with inotify. Directory events rearm the file watch after an atomic replacement. Watch results reach the window through `EVENTS`; only a current, clean tab can accept reloaded text. A reload is one undo step (`Editor::replace_all_text`; read-only texts and changes over 1 MB are loaded afresh, without undo). The loaded disk version also guards explicit saves, and a watch event never authorizes an overwrite.
 
