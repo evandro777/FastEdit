@@ -5,14 +5,14 @@ import { Dialog } from "dialog.slint";
 import { Editor, GutterRow, SelRect, Span } from "editor.slint";
 import { MarkdownView, TableCell, TableRow, ViewBlock } from "mdview.slint";
 import { Family } from "family.slint";
-import { NameRun, QuickItem, QuickOpen } from "quickopen.slint";
+import { NameRun, QuickItem, QuickMode, QuickOpen } from "quickopen.slint";
 import { FindBar } from "find.slint";
 import { FileIcon } from "fileicon.slint";
 import { Divider } from "divider.slint";
 import { Sidebar, SidebarToggle, TreeItem } from "sidebar.slint";
 import { AppMenuBar, BarItem, BarMenu } from "menubar.slint";
 
-export { BarItem, BarMenu, GutterRow, NameRun, QuickItem, SelRect, Span, TableCell, TableRow, TreeItem }
+export { BarItem, BarMenu, GutterRow, NameRun, QuickItem, QuickMode, SelRect, Span, TableCell, TableRow, TreeItem }
 
 // An open file in the tab row. An empty `title` is an untitled text.
 // `relative`: the path inside the project folder, empty for a file outside it.
@@ -923,8 +923,6 @@ export component Main inherits Window {
     in property <string> lint-tip;
     in property <int> lint-tip-row;
     in property <int> lint-tip-col;
-    // The quick-open list holds the headings of the open text.
-    in-out property <bool> quick-headings: false;
     callback convert-utf8(int);
     callback notice-dismissed(int);
     in property <string> disk-notice;
@@ -953,9 +951,9 @@ export component Main inherits Window {
     in-out property <bool> find-word;
     callback find-case-changed();
     in-out property <string> find-query;
-    // Quick open (Ctrl+E), or the search in all files (Ctrl+Shift+F) when `quick-lines`.
+    // The overlay of Ctrl+E, Ctrl+Shift+F and the other search lists.
     in-out property <bool> quick-open: false;
-    in-out property <bool> quick-lines: false;
+    in-out property <QuickMode> quick-mode;
     in property <bool> quick-searching;
     in property <bool> quick-more;
     in property <[QuickItem]> quick-results;
@@ -1028,13 +1026,7 @@ export component Main inherits Window {
     callback lint-due();
     callback grep-due();
     callback open-problems();
-    // Quick open lists the problems.
-    in-out property <bool> quick-problems: false;
-    // The quick-open list holds file types.
-    in-out property <bool> quick-types: false;
     in property <int> quick-start;
-    // The quick-open list holds commands: what is typed starts with ">".
-    in-out property <bool> quick-commands: false;
     // Closing About goes back to where it was opened from.
     private property <bool> about-from-settings;
     in property <string> font-family <=> editor.font-family;
@@ -2287,13 +2279,9 @@ export component Main inherits Window {
         height: root.height;
         results: root.quick-results;
         has-project: root.has-project;
-        lines: root.quick-lines;
+        mode: root.quick-mode;
         mono-family: root.font-family;
         emoji-family: root.emoji-family;
-        problems: root.quick-problems;
-        types: root.quick-types;
-        headings: root.quick-headings;
-        commands: root.quick-commands;
         start: root.quick-start;
         searching: root.quick-searching;
         more: root.quick-more;

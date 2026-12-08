@@ -1,0 +1,148 @@
+//! The command line: which window opens each file and folder named on it.
+
+use super::*;
+
+/// The files and folders on the command line: options are skipped, and after `--` everything is a name.
+pub(super) fn file_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<PathBuf> {
+    let mut only_names = false;
+    args.filter(|a| {
+        if only_names {
+            return true;
+        }
+        only_names = a == "--";
+        !a.as_encoded_bytes().starts_with(b"-")
+    })
+    .map(PathBuf::from)
+    .collect()
+}
+
+/// What asks another window to open `file`. None for a name that would not arrive whole: a command is one line of
+/// UTF-8.
+pub(super) fn open_command(file: &Path) -> Option<String> {
+    let name = file.to_str().filter(|n| !n.contains(['\n', '\r']))?;
+    Some(format!("open {name}"))
+}
+
+/// Whether this window opens `file` itself. `offer` hands it to the window of a folder and says whether one took it.
+/// A file of the folder this window is about to open belongs here, so it is offered to nobody.
+fn keep_here(file: &Path, dir: Option<&Path>, offer: impl FnMut(&Path) -> bool) -> bool {
+    dir.is_some_and(|d| file.starts_with(d)) || !file.ancestors().skip(1).any(offer)
+}
+
+/// A file goes with the nearest of the `folders` (canonical) that holds it. Returns the files of this start (the first
+/// folder's and those of none) and then, for each other folder, its own.
+fn split_by_folder(folders: &[PathBuf], files: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<Vec<PathBuf>>) {
+    let mut own = Vec::new();
+    let mut others = vec![Vec::new(); folders.len().saturating_sub(1)];
+    for file in files {
+        let real = canonical(&file);
+        let nearest = (0..folders.len())
+            .filter(|&i| real.starts_with(&folders[i]))
+            .max_by_key(|&i| folders[i].components().count());
+        match nearest {
+            Some(i) if i > 0 => others[i - 1].push(file),
+            _ => own.push(file),
+        }
+    }
+    (own, others)
+}
+
+/// What to do about the files and folders named on the command line. Returns the ones this window must open itself
+/// (None to quit: another window has taken them all). A folder gets one window, so a start for a folder that is
+/// already open only brings that window forward; a file inside an open folder opens there as a tab. Without a folder,
+/// the rest goes to a window that has none (`desktop.rs`).
+pub(super) fn route_arguments(args: &[PathBuf]) -> Option<(Option<PathBuf>, Vec<PathBuf>)> {
+    let (dirs, files): (Vec<_>, Vec<_>) = args
+        .iter()
+        .map(|a| std::path::absolute(a).unwrap_or_else(|_| a.clone()))
+        .partition(|a| a.is_dir());
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for dir in dirs.iter().map(|d| canonical(d)) {
+        if !folders.contains(&dir) {
+            folders.push(dir);
+        }
+    }
+    // One window per folder: each of the others is a start of its own, with its own files.
+    let (files, others) = split_by_folder(&folders, files);
+    for (folder, theirs) in folders.iter().skip(1).zip(others) {
+        if let Ok(exe) = std::env::current_exe() {
+            spawn_reaped(std::process::Command::new(exe).arg(folder).args(theirs));
+        }
+    }
+    let dir = folders.first().cloned();
+    if let Some(dir) = &dir {
+        let key = project_key(dir);
+        if instance::send_keyed(&key, "show") {
+            let kept: Vec<PathBuf> = files
+                .into_iter()
+                .filter(|f| !open_command(f).is_some_and(|c| instance::send_keyed(&key, &c)))
+                .collect();
+            return (!kept.is_empty()).then_some((None, kept));
+        }
+    }
+    let mut local = Vec::new();
+    for file in files {
+        let command = open_command(&file);
+        let offer = |owner: &Path| {
+            command
+                .as_ref()
+                .is_some_and(|c| instance::send_keyed(&project_key(owner), c))
+        };
+        // Route by the target's project but keep the link path for opening and watching.
+        if keep_here(&canonical(&file), dir.as_deref(), offer) {
+            local.push(file);
+        }
+    }
+    if dir.is_none() && local.is_empty() && !args.is_empty() {
+        return None;
+    }
+    // None when a name cannot be sent: then all the files open here.
+    let commands: Option<Vec<String>> = if args.is_empty() {
+        Some(vec!["new".into()])
+    } else {
+        local.iter().map(|f| open_command(f)).collect()
+    };
+    if dir.is_none() && commands.is_some_and(|c| desktop::reuse_window(&c)) {
+        return None;
+    }
+    Some((dir, local))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_names_that_arrive_whole_are_sent_to_another_window() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(open_command(Path::new("/a/é .md")).as_deref(), Some("open /a/é .md"));
+        for bad in [&b"/a/\xe9"[..], b"/a\nb", b"/a\r"] {
+            assert_eq!(open_command(Path::new(std::ffi::OsStr::from_bytes(bad))), None);
+        }
+    }
+
+    #[test]
+    fn names_that_start_with_a_dash_open_after_two_dashes() {
+        let args = ["--x", "a", "--", "-b", "--"].map(Into::into);
+        assert_eq!(file_args(args.into_iter()), ["a", "-b", "--"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn each_file_goes_with_the_nearest_folder_named() {
+        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
+        let folders = paths(&["/no/a", "/no/b", "/no/a/sub"]);
+        let files = paths(&["/no/b/x", "/no/a/y", "/no/a/sub/z", "/no/other"]);
+        let (own, others) = split_by_folder(&folders, files);
+        assert_eq!(own, paths(&["/no/a/y", "/no/other"]));
+        assert_eq!(others, [paths(&["/no/b/x"]), paths(&["/no/a/sub/z"])]);
+        assert_eq!(split_by_folder(&[], paths(&["/no/f"])), (paths(&["/no/f"]), Vec::new()));
+    }
+
+    #[test]
+    fn a_file_of_the_folder_being_opened_is_offered_to_no_other_window() {
+        let file = Path::new("/n/sub/x.md");
+        assert!(keep_here(file, Some(Path::new("/n/sub")), |_| panic!("offered")));
+        assert!(!keep_here(file, None, |d| d == Path::new("/n")), "taken by its window");
+        assert!(keep_here(file, Some(Path::new("/other")), |_| false), "nobody took it");
+    }
+}

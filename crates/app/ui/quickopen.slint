@@ -12,26 +12,26 @@ export struct NameRun { text: string, hit: bool }
 // `kind`: the file's icon; on a command header, 1 the recently used ones and 2 the others.
 export struct QuickItem { runs: [NameRun], dir: string, header: bool, kind: int, count: int }
 
+// What the list holds: files (Ctrl+E), lines found in the files (Ctrl+Shift+F), the Markdown problems, the types the
+// text can be read as, its headings, or commands (what is typed starts with ">").
+export enum QuickMode { files, lines, problems, types, headings, commands }
+
 // Ctrl+E: type a few letters of a file name, pick with the arrows, open with Enter. It does not use `Dialog`, because the
 // search box must have the keyboard from the start and the shell's own focus would take it.
 export component QuickOpen inherits Rectangle {
     in property <[QuickItem]> results;
     // True when there is a folder to search; without one the list holds the open tabs.
     in property <bool> has-project;
-    // Ctrl+Shift+F: the rows are lines found in the files, not file names.
-    in property <bool> lines;
+    in property <QuickMode> mode;
+    private property <bool> lines: root.mode == QuickMode.lines;
+    private property <bool> problems: root.mode == QuickMode.problems;
+    private property <bool> types: root.mode == QuickMode.types;
+    private property <bool> headings: root.mode == QuickMode.headings;
+    private property <bool> commands: root.mode == QuickMode.commands;
     // The editor's font: found lines are source text, and its columns (tables, code) line up in it.
     in property <string> mono-family;
     // For the emoji a heading starts with.
     in property <string> emoji-family;
-    // The rows are the Markdown problems of the open text.
-    in property <bool> problems;
-    // The rows are the types the open text can be read as.
-    in property <bool> types;
-    // The rows are the headings of the open text.
-    in property <bool> headings;
-    // The rows are commands, with their keys.
-    in property <bool> commands;
     // The row a list of types starts on.
     in property <int> start;
     // A search is on its way: the rows still shown are the previous one's.

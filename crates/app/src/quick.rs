@@ -57,11 +57,7 @@ pub(super) fn problems_open(app: &mut App, ui: &Main) {
     problems_list(app, ui, "");
     ui.set_quick_more(false);
     ui.set_quick_searching(false);
-    ui.set_quick_lines(false);
-    ui.set_quick_problems(true);
-    ui.set_quick_types(false);
-    ui.set_quick_headings(false);
-    ui.set_quick_commands(false);
+    ui.set_quick_mode(QuickMode::Problems);
     ui.set_quick_open(true);
 }
 
@@ -210,11 +206,7 @@ pub(super) fn headings_open(app: &mut App, ui: &Main) {
     headings_list(app, ui, "");
     ui.set_quick_more(false);
     ui.set_quick_searching(false);
-    ui.set_quick_lines(false);
-    ui.set_quick_problems(false);
-    ui.set_quick_types(false);
-    ui.set_quick_headings(true);
-    ui.set_quick_commands(false);
+    ui.set_quick_mode(QuickMode::Headings);
     ui.set_quick_open(true);
 }
 
@@ -276,11 +268,7 @@ pub(super) fn types_open(app: &mut App, ui: &Main) {
     types_list(app, ui, "");
     ui.set_quick_more(false);
     ui.set_quick_searching(false);
-    ui.set_quick_lines(false);
-    ui.set_quick_problems(false);
-    ui.set_quick_types(true);
-    ui.set_quick_headings(false);
-    ui.set_quick_commands(false);
+    ui.set_quick_mode(QuickMode::Types);
     ui.set_quick_open(true);
 }
 
@@ -289,7 +277,11 @@ pub(super) fn types_open(app: &mut App, ui: &Main) {
 pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
     app.quick_query = query.to_string();
     let command = query.strip_prefix('>');
-    ui.set_quick_commands(command.is_some());
+    ui.set_quick_mode(if command.is_some() {
+        QuickMode::Commands
+    } else {
+        QuickMode::Files
+    });
     if let Some(command) = command {
         return commands_list(app, ui, command.trim());
     }
@@ -348,19 +340,14 @@ pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
 /// Fills the open list of files or found lines again: the project's files changed under it.
 pub(super) fn requery(app: &mut App, ui: &Main) {
     // Commands do not come from the scan, and filling them again would move the pick back to the first row.
-    if !ui.get_quick_open()
-        || ui.get_quick_commands()
-        || ui.get_quick_types()
-        || ui.get_quick_problems()
-        || ui.get_quick_headings()
-    {
+    if !ui.get_quick_open() {
         return;
     }
     let query = app.quick_query.clone();
-    if ui.get_quick_lines() {
-        grep_start(app, ui, &query);
-    } else {
-        quick_search(app, ui, &query);
+    match ui.get_quick_mode() {
+        QuickMode::Lines => grep_start(app, ui, &query),
+        QuickMode::Files => quick_search(app, ui, &query),
+        _ => {}
     }
 }
 
@@ -371,10 +358,6 @@ pub(super) fn quick_open(app: &mut App, ui: &Main, query: &str) {
     app.grep_generation.fetch_add(1, Ordering::Relaxed);
     quick_search(app, ui, query);
     ui.set_quick_searching(false);
-    ui.set_quick_lines(false);
-    ui.set_quick_problems(false);
-    ui.set_quick_types(false);
-    ui.set_quick_headings(false);
     ui.set_quick_open(true);
 }
 
@@ -382,11 +365,7 @@ pub(super) fn grep_open(app: &mut App, ui: &Main) {
     scan_again(app, &ui.as_weak());
     grep_start(app, ui, "");
     ui.set_quick_more(false);
-    ui.set_quick_problems(false);
-    ui.set_quick_types(false);
-    ui.set_quick_headings(false);
-    ui.set_quick_commands(false);
-    ui.set_quick_lines(true);
+    ui.set_quick_mode(QuickMode::Lines);
     ui.set_quick_open(true);
 }
 

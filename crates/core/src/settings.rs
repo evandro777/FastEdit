@@ -12,7 +12,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    doc::{Doc, Format, Tabs},
+    doc::{Doc, Format, Recovered, Tabs},
     files::{create_private_dir, read_or_backup, write_atomic},
 };
 
@@ -583,10 +583,42 @@ impl Recovery {
         }
     }
 
-    /// The texts left by windows that are gone, each as a new tab with the path it had. A new tab, so nothing is
-    /// written over the file unasked. The copy becomes this window's by a rename, so there is no moment without one.
-    /// One that cannot be read stays where it is.
-    pub fn claim(&mut self, cols: usize) -> Vec<(Doc, Option<PathBuf>)> {
+    /// Opens what windows that are gone left unsaved: into the file's own tab when it can take it, else as a new
+    /// untitled tab, so nothing is lost. Nothing is written over a file. Returns the paths of the untitled ones.
+    pub fn recover(&mut self, tabs: &mut Tabs, cols: usize) -> Vec<Option<PathBuf>> {
+        let mut untitled = Vec::new();
+        for (doc, path) in self.claim(cols) {
+            let own = path.as_deref().and_then(|p| {
+                tabs.open(p, cols).ok()?;
+                tabs.position_of(p, None)
+            });
+            let outcome = own
+                .and_then(|i| tabs.doc_mut(i))
+                .map(|tab| (tab.take_recovered(doc.editor.buf.text(), &doc.format()), tab.id));
+            match outcome {
+                // The copy becomes the tab's, to be written over in place: removing it before the tab's own is on
+                // disk would lose the text when that write fails.
+                Some((Recovered::Taken, id)) => {
+                    if std::fs::rename(self.copy_path(doc.id), self.copy_path(id)).is_ok() {
+                        self.written.remove(&doc.id);
+                        // No revision is `u64::MAX`: the next `sync` writes it.
+                        self.written.insert(id, (u64::MAX, None, Format::default()));
+                    }
+                }
+                // The next `sync` removes the copy.
+                Some((Recovered::Same, _)) => {}
+                _ => {
+                    tabs.add(doc);
+                    untitled.push(path);
+                }
+            }
+        }
+        untitled
+    }
+
+    /// The texts left by windows that are gone, each as a new tab with the path it had. The copy becomes this window's
+    /// by a rename, so there is no moment without one. One that cannot be read stays where it is.
+    fn claim(&mut self, cols: usize) -> Vec<(Doc, Option<PathBuf>)> {
         let mut found = Vec::new();
         let Ok(entries) = std::fs::read_dir(&self.dir) else {
             return found;
@@ -758,6 +790,7 @@ mod tests {
     use std::fs;
 
     use super::*;
+    use crate::doc::SaveError;
 
     #[test]
     fn unsaved_text_comes_back_once_and_only_from_a_window_that_is_gone() {
@@ -805,6 +838,85 @@ mod tests {
             "nothing unsaved, nothing kept"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A window that had `file` open, typed `text` at its start and crashed.
+    fn crash(dir: &Path, window: &str, file: &Path, text: &str) {
+        let mut doc = Doc::open_within(file, 80, 1000).unwrap();
+        doc.editor.insert(text);
+        let mut gone = Recovery::in_dir(dir);
+        gone.name = window.into();
+        gone.sync(std::slice::from_ref(&doc));
+    }
+
+    #[test]
+    fn recovery_never_merges_two_texts_or_hides_a_newer_file() {
+        let dir = std::env::temp_dir().join(format!("fastedit-recover-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        let start = || (Recovery::in_dir(&dir), Tabs::default());
+        let texts = |t: &Tabs| -> Vec<String> { t.docs().iter().map(|d| d.editor.buf.text().into()).collect() };
+
+        // Two windows, one file: both texts are on screen.
+        fs::write(&file, "disk").unwrap();
+        crash(&dir, "w1", &file, "one ");
+        crash(&dir, "w2", &file, "two ");
+        let (mut recovery, mut tabs) = start();
+        assert_eq!(recovery.recover(&mut tabs, 80), [Some(file.clone())]);
+        assert_eq!(texts(&tabs), ["one disk", "two disk"]);
+        tabs.activate(0);
+        tabs.active().unwrap().save().unwrap();
+        recovery.finish();
+
+        // Saved just before the crash: no second tab, and the copy goes.
+        fs::write(&file, "disk").unwrap();
+        crash(&dir, "w3", &file, "typed ");
+        fs::write(&file, "typed disk").unwrap();
+        let (mut recovery, mut tabs) = start();
+        assert!(recovery.recover(&mut tabs, 80).is_empty());
+        assert_eq!((tabs.len(), tabs.dirty().len()), (1, 0));
+        recovery.sync(tabs.docs());
+        assert_eq!(fs::read_dir(dir.join("recovery")).unwrap().count(), 0);
+
+        // Changed after the crash: the first save says so, also after a second crash.
+        fs::write(&file, "disk").unwrap();
+        crash(&dir, "w4", &file, "old ");
+        fs::write(&file, "newer").unwrap();
+        let (mut recovery, mut tabs) = start();
+        recovery.name = "w5".into();
+        assert!(recovery.recover(&mut tabs, 80).is_empty());
+        recovery.sync(tabs.docs());
+        drop(recovery);
+        let (mut recovery, mut tabs) = start();
+        recovery.name = "w6".into();
+        assert!(recovery.recover(&mut tabs, 80).is_empty());
+        assert_eq!(tabs.active().unwrap().save(), Err(SaveError::Changed));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "newer");
+        recovery.finish();
+
+        // The tab's own copy cannot be written: the recovered one is still there.
+        fs::write(&file, "disk").unwrap();
+        crash(&dir, "w7", &file, "keep ");
+        let (mut recovery, mut tabs) = start();
+        recovery.recover(&mut tabs, 80);
+        let copy = recovery.copy_path(tabs.docs()[0].id);
+        let mut tmp = copy.clone().into_os_string();
+        tmp.push(format!(".{}.tmp", std::process::id()));
+        fs::create_dir(&tmp).unwrap();
+        recovery.sync(tabs.docs());
+        recovery.flush();
+        assert!(fs::read_to_string(&copy).unwrap().contains("keep disk"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_copy_keeps_any_fingerprint_of_the_file() {
+        // Half of all hashes are above what TOML holds as a positive integer.
+        let format: Format = toml::from_str("base = -1").unwrap();
+        assert!(toml::to_string(&format).unwrap().contains("base = -1"));
+        // A copy from an older version has none.
+        assert!(toml::from_str::<Format>("crlf = true").is_ok());
     }
 
     #[test]

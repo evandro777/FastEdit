@@ -373,6 +373,19 @@ pub struct Format {
     encoding: Encoding,
     /// Not written, but it forbids a conversion.
     part_utf8: bool,
+    /// `disk_hash` of the file the text was typed over, so a recovery can tell the file changed since. Signed because
+    /// TOML has no bigger integer.
+    base: Option<i64>,
+}
+
+/// What `Doc::take_recovered` did with a crash's text.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recovered {
+    Taken,
+    /// The tab already has that text and format: nothing was lost.
+    Same,
+    /// This tab cannot hold it (read-only, or it already holds another crash's text).
+    Refused,
 }
 
 pub struct Doc {
@@ -519,6 +532,7 @@ impl Doc {
             bom: self.bom,
             encoding: self.encoding,
             part_utf8: self.part_utf8,
+            base: self.disk_hash.map(|h| h as i64),
         }
     }
 
@@ -541,6 +555,8 @@ impl Doc {
         doc.editor.buf.mark_modified();
         (doc.crlf, doc.bom, doc.encoding) = (format.crlf, format.bom, format.encoding);
         doc.part_utf8 = format.part_utf8;
+        // Its own copies must say the same, should this window crash too.
+        doc.disk_hash = format.base.map(|h| h as u64);
         if let Some(path) = &from {
             doc.indent_as(&style_for(path));
         }
@@ -549,17 +565,32 @@ impl Doc {
     }
 
     /// Puts a crash's text into this tab of the same file, as an edit (Ctrl+Z brings the disk text back), saving in
-    /// `format`. False, and nothing changed, when it would change nothing or this text cannot be edited.
-    pub fn take_recovered(&mut self, text: &str, format: &Format) -> bool {
-        if self.editor.buf.read_only || self.partial.is_some() || text == self.editor.buf.text() {
-            return false;
+    /// `format`. Anything but `Taken` changes nothing. When the file is not the one the text was typed over, the first
+    /// save says it changed on disk.
+    pub fn take_recovered(&mut self, text: &str, format: &Format) -> Recovered {
+        if self.editor.buf.read_only || self.partial.is_some() {
+            return Recovered::Refused;
+        }
+        if text == self.editor.buf.text()
+            && (format.crlf, format.bom, format.encoding) == (self.next_crlf(), self.bom, self.encoding)
+        {
+            return Recovered::Same;
+        }
+        if self.recovered {
+            return Recovered::Refused;
+        }
+        // A copy that does not say (made by an older version) is taken as changed: a needless warning loses nothing.
+        let base = format.base.map(|h| h as u64);
+        if base.is_none() || base != self.disk_hash {
+            self.disk_version = None;
+            self.disk_hash = base;
         }
         self.editor.replace_all_text(text);
         self.editor.buf.mark_modified();
         (self.crlf, self.bom, self.encoding) = (format.crlf, format.bom, format.encoding);
         self.part_utf8 = format.part_utf8;
         self.recovered = true;
-        true
+        Recovered::Taken
     }
 
     /// The name the Save dialog starts with.
@@ -1578,8 +1609,9 @@ mod tests {
         fs::write(&path, "disk\n").unwrap();
         let mut doc = Doc::open(&path, 80).unwrap();
         let format = doc.format();
-        assert!(!doc.take_recovered("disk\n", &format), "nothing to bring back");
-        assert!(doc.take_recovered("typed\n", &format));
+        assert_eq!(doc.take_recovered("disk\n", &format), Recovered::Same);
+        assert_eq!(doc.take_recovered("typed\n", &format), Recovered::Taken);
+        assert_eq!(doc.take_recovered("other\n", &format), Recovered::Refused);
         assert!(doc.recovered && doc.is_dirty());
         assert_eq!(doc.path.as_deref(), Some(path.as_path()));
         doc.editor.buf.undo();

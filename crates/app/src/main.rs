@@ -38,18 +38,24 @@ mod disk;
 #[cfg(debug_assertions)]
 mod fixtures;
 mod instance;
+mod mdview;
 mod prefs;
 mod quick;
+mod routing;
 mod system;
+mod tree;
 mod watch;
 
 use system::{emoji_family, mono_families, monospace_family, portal_setting, show_in_files, spawn_reaped, write_page};
 
 use disk::{DiskIssue, apply_disk_probe, probe_disk, reload_recovered, update_disk_notice};
+use mdview::{SYNTAX, image_path, refresh_view};
 use quick::{
     command_id, grep_open, grep_run, grep_start, headings_list, headings_open, open_heading, open_hit, problems_list,
     problems_open, quick_open, quick_search, requery, show_hits, types_list, types_open,
 };
+use routing::{file_args, open_command, route_arguments};
+use tree::{ask_delete, ask_new, ask_rename, create_row, rename_row, trash_row, trashed, tree_clicked, tree_step};
 
 /// Rows kept above and below the ones in view, so a fast scroll never shows an undrawn row.
 const MARGIN_ROWS: usize = 3;
@@ -763,220 +769,9 @@ fn hover_lint(ui: &Main, doc: &Doc, row: usize, col: usize) {
     }
 }
 
-const MAX_IMAGE_PIXELS: u64 = 40_000_000;
-
-/// A WebP as width, height and RGBA bytes (the first frame of an animated one).
-fn decode_webp(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
-    let mut decoder = image_webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
-    let (w, h) = decoder.dimensions();
-    // A few bytes can claim 16383x16383, over a gigabyte once decoded and copied.
-    if u64::from(w) * u64::from(h) > MAX_IMAGE_PIXELS {
-        return None;
-    }
-    let mut buf = vec![0; decoder.output_buffer_size()?];
-    decoder.read_image(&mut buf).ok()?;
-    if decoder.has_alpha() {
-        return Some((w, h, buf));
-    }
-    let rgba = buf
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .flat_map(|p| [p[0], p[1], p[2], 255])
-        .collect();
-    Some((w, h, rgba))
-}
-
-fn load_image(path: &Path) -> Option<slint::Image> {
-    // A pipe or a device could block the window forever.
-    if !path.is_file() {
-        return None;
-    }
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("webp")) {
-        let (w, h, rgba) = decode_webp(&std::fs::read(path).ok()?)?;
-        let pixels = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, w, h);
-        return Some(slint::Image::from_rgba8(pixels));
-    }
-    slint::Image::load_from_path(path).ok()
-}
-
 /// A link target as a file name: Markdown writes a space as `%20`.
 fn decoded(url: &str) -> std::borrow::Cow<'_, str> {
     percent_encoding::percent_decode_str(url).decode_utf8_lossy()
-}
-
-/// Where a local image of a file in `dir` is; None for a remote one.
-fn image_path(dir: Option<&Path>, url: &str) -> Option<PathBuf> {
-    dir.filter(|_| !url.contains("://")).map(|d| d.join(&*decoded(url)))
-}
-
-/// One block of the Markdown view. `dir` is the folder of the file, where its relative images are.
-/// The `Syntax` colors of ui/editor.slint as (light, dark), by `Role`: `StyledText` takes its colors in the text, so
-/// Rust needs them too (a test keeps the two in step). "" is the block's own color.
-const SYNTAX: [(&str, &str); 12] = [
-    ("", ""),
-    ("#57606a", "#a1a9b3"),
-    ("#0550ae", "#79c0ff"),
-    ("#0a3069", "#a5d6ff"),
-    ("#0a3069", "#a5d6ff"),
-    ("#116329", "#7ee787"),
-    ("#0550ae", "#79c0ff"),
-    ("#0550ae", "#569cd6"),
-    ("#8250df", "#d2a8ff"),
-    ("#953800", "#ffa657"),
-    ("", ""),
-    ("", ""),
-];
-
-/// A code block colored by its language, for the light and the dark theme, so a change of theme needs no rebuild.
-fn code_text(lang: &str, code: &str) -> (slint::StyledText, slint::StyledText) {
-    let tokens = highlight::code(lang, code).unwrap_or_default();
-    let styled = |pick: fn((&'static str, &'static str)) -> &'static str| {
-        let color = |role: Role| Some(pick(SYNTAX[role as usize])).filter(|c| !c.is_empty());
-        slint::StyledText::from_markdown(&markdown::code_markup(code, &tokens, color))
-            .unwrap_or_else(|_| slint::StyledText::from_plain_text(code))
-    };
-    (styled(|c| c.0), styled(|c| c.1))
-}
-
-fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
-    use markdown::Kind;
-    let styled =
-        |s: &str| slint::StyledText::from_markdown(s).unwrap_or_else(|_| slint::StyledText::from_plain_text(s));
-    let (kind, level) = match b.kind {
-        Kind::Text => (0, 0),
-        Kind::Heading(level) => (1, level),
-        Kind::Code => (2, 0),
-        Kind::Rule => (3, 0),
-        Kind::Image => (4, 0),
-        Kind::Raw => (5, 0),
-        Kind::List => (6, 0),
-        Kind::Table => (7, 0),
-        // A paragraph; level 1 gives it the box's color.
-        Kind::Alert => (0, 1),
-        Kind::PageBreak => (8, 0),
-    };
-    let (text, dark) = match b.kind {
-        Kind::Text | Kind::Alert => (styled(&markdown::join_soft_breaks(&b.text)), styled("")),
-        Kind::Code => code_text(&b.lang, &b.text),
-        _ => (styled(""), styled("")),
-    };
-    // StyledText has no headings and no font weight, only bold: a heading with a link or code is drawn bold by it.
-    let rich = matches!(b.kind, Kind::Heading(_))
-        .then(|| markdown::rich_heading(&b.text))
-        .flatten()
-        .and_then(|source| slint::StyledText::from_markdown(&source).ok());
-    // Any other heading is a plain `Text` in a bigger size, with a leading emoji split off to be drawn in the emoji
-    // font. Its inline markup is dropped, and so is the one font per block of StyledText.
-    let heading_text = if matches!(b.kind, Kind::Heading(_)) {
-        markdown::plain(&b.text)
-    } else {
-        String::new()
-    };
-    // Split, a centered heading would leave its emoji behind at the left.
-    let (lead, heading) = if b.halign == 0 {
-        split_emoji(&heading_text)
-    } else {
-        ("", heading_text.as_str())
-    };
-    let is_rich = rich.is_some();
-    let text = rich.unwrap_or(text);
-    // No network: a remote image, or one that does not load, shows its alt text.
-    let image = (b.kind == Kind::Image)
-        .then(|| image_path(dir, &b.url))
-        .flatten()
-        .and_then(|p| load_image(&p))
-        .unwrap_or_default();
-    // Each column's share of the table follows its longest cell, within limits so none is crushed.
-    let columns = b.align.len();
-    let longest: Vec<f32> = (0..columns)
-        .map(|c| {
-            let chars = b.rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count()).max();
-            chars.unwrap_or(0).clamp(12, 30) as f32
-        })
-        .collect();
-    let sum: f32 = longest.iter().sum();
-    let mut rows: Vec<TableRow> = b
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(r, row)| TableRow {
-            cells: model(
-                (0..columns)
-                    .map(|c| {
-                        let src = row.get(c).map_or("", String::as_str);
-                        let bold = r == 0 && !src.is_empty();
-                        TableCell {
-                            text: if bold {
-                                styled(&format!("**{src}**"))
-                            } else {
-                                styled(src)
-                            },
-                            align: b.align[c] as i32,
-                            width: longest[c] / sum,
-                        }
-                    })
-                    .collect(),
-            ),
-            ..Default::default()
-        })
-        .collect();
-    if b.kind == Kind::List {
-        rows = markdown::list_items(&b.text)
-            .into_iter()
-            .map(|item| TableRow {
-                cells: model(vec![TableCell {
-                    text: styled(&item.text),
-                    ..Default::default()
-                }]),
-                marker: item.marker.into(),
-                level: item.level as i32,
-            })
-            .collect();
-    }
-    ViewBlock {
-        kind,
-        // An image's level is its asked-for width.
-        level: if b.kind == Kind::Image {
-            i32::from(b.width)
-        } else {
-            i32::from(level)
-        },
-        joins: b.joins,
-        text,
-        dark,
-        rows: model(rows),
-        lead: lead.into(),
-        alert: i32::from(b.alert),
-        rich: is_rich,
-        halign: i32::from(b.halign),
-        link: b.link.into(),
-        // A code block's is what its Copy button takes.
-        plain: if matches!(b.kind, Kind::Text | Kind::Alert | Kind::List) {
-            "".into()
-        } else if matches!(b.kind, Kind::Heading(_)) {
-            heading.into()
-        } else {
-            b.text.into()
-        },
-        image,
-        depth: i32::from(b.depth),
-    }
-}
-
-/// The blocks of the open text for the Markdown view; nothing when it is not showing, so it costs no memory then.
-fn refresh_view(app: &mut App, ui: &Main) {
-    let blocks = match app.tabs.active() {
-        Some(doc) if doc.view && doc.is_markdown() => {
-            let dir = doc.path.as_deref().and_then(Path::parent);
-            markdown::blocks(doc.editor.buf.text())
-                .into_iter()
-                .map(|b| view_block(b, dir))
-                .collect()
-        }
-        _ => Vec::new(),
-    };
-    ui.set_view_blocks(model(blocks));
 }
 
 fn toggle_view(app: &mut App, ui: &Main) {
@@ -1917,31 +1712,6 @@ fn find_step(app: &mut App, ui: &Main, forward: bool, stay: bool) {
     }
 }
 
-fn tree_clicked(app: &mut App, ui: &Main, rel: &str, is_dir: bool) {
-    let Some(p) = &mut app.project else { return };
-    if is_dir {
-        p.toggle(rel);
-        return refresh_tree(app, ui);
-    }
-    let path = p.root.join(rel);
-    open_path(app, ui, &path);
-}
-
-/// The tree's walking keys; anything else is not the tree's.
-fn tree_step(key: &str) -> Option<TreeStep> {
-    let c = key.chars().next()?;
-    [
-        (SlintKey::UpArrow, TreeStep::Up),
-        (SlintKey::DownArrow, TreeStep::Down),
-        (SlintKey::Home, TreeStep::First),
-        (SlintKey::End, TreeStep::Last),
-        (SlintKey::LeftArrow, TreeStep::Left),
-        (SlintKey::RightArrow, TreeStep::Right),
-    ]
-    .into_iter()
-    .find_map(|(k, step)| (char::from(k) == c).then_some(step))
-}
-
 fn ask_goto(app: &mut App, ui: &Main) {
     if let Some(doc) = app.tabs.active() {
         ui.set_goto_current(doc.editor.line_col().0.to_string().into());
@@ -1999,247 +1769,6 @@ fn goto_line(app: &mut App, ui: &Main, typed: &str) {
         record(app, Step::Action(action));
         edited(app, ui);
     }
-}
-
-fn ask_rename(app: &mut App, ui: &Main, rel: &str) {
-    let name = rel.rsplit('/').next().unwrap_or(rel);
-    // A name that is all extension (`.gitignore`) starts selected whole.
-    let stem = name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len());
-    app.renaming = rel.to_string();
-    app.creating = 0;
-    ui.set_naming_new(0);
-    ui.set_rename_name(name.into());
-    ui.set_rename_stem(i32::try_from(stem).unwrap_or(0));
-    ui.set_rename_open(true);
-}
-
-/// Asks the name of a new file (or folder) for the tree row `rel`; `""` is the project folder itself.
-fn ask_new(app: &mut App, ui: &Main, rel: &str, folder: bool) {
-    app.renaming = rel.to_string();
-    app.creating = if folder { 2 } else { 1 };
-    ui.set_naming_new(app.creating);
-    if let Some(p) = &app.project {
-        let mut dir = new_path(&p.root, rel, "");
-        // At the top, the project folder's own name.
-        if dir.is_empty() {
-            dir = format!("{}/", p.root.file_name().unwrap_or_default().to_string_lossy());
-        }
-        ui.set_naming_in(dir.into());
-    }
-    ui.set_rename_name("".into());
-    ui.set_rename_stem(0);
-    ui.set_rename_open(true);
-}
-
-/// A name for one entry of a folder: nothing that would reach out of it.
-fn check_name(name: &str) -> std::io::Result<()> {
-    if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
-        return Err(std::io::ErrorKind::InvalidInput.into());
-    }
-    Ok(())
-}
-
-/// Where something new asked on the row `rel` goes: in that folder, or beside that file. Returns it below the root.
-fn new_path(root: &Path, rel: &str, name: &str) -> String {
-    let dir = if root.join(rel).is_dir() {
-        rel
-    } else {
-        rel.rsplit_once('/').map_or("", |(dir, _)| dir)
-    };
-    if dir.is_empty() {
-        name.to_string()
-    } else {
-        format!("{dir}/{name}")
-    }
-}
-
-/// Makes an empty file or folder, never over something else.
-fn create_on_disk(root: &Path, new: &str, folder: bool) -> std::io::Result<()> {
-    if folder {
-        std::fs::create_dir(root.join(new))
-    } else {
-        std::fs::File::create_new(root.join(new)).map(drop)
-    }
-}
-
-fn create_row(app: &mut App, ui: &Main, name: &str) {
-    let row = std::mem::take(&mut app.renaming);
-    let folder = std::mem::take(&mut app.creating) == 2;
-    let Some(p) = &app.project else { return };
-    let root = p.root.clone();
-    let new = new_path(&root, &row, name);
-    let path = root.join(&new);
-    // A tab for a file not written yet holds that name too.
-    let result = check_name(name).and_then(|()| {
-        if tabs_under(&app.tabs, &path).is_empty() {
-            create_on_disk(&root, &new, folder)
-        } else {
-            Err(std::io::ErrorKind::AlreadyExists.into())
-        }
-    });
-    if let Err(e) = result {
-        let tr = ui.global::<Tr>();
-        return notice(
-            ui,
-            match e.kind() {
-                std::io::ErrorKind::AlreadyExists => tr.invoke_create_taken(name.into()),
-                std::io::ErrorKind::InvalidInput => tr.invoke_create_bad_name(name.into()),
-                _ => tr.invoke_create_failed(name.into(), e.to_string().into()),
-            },
-        );
-    }
-    if let Some(p) = &mut app.project {
-        p.reveal(&new);
-        if folder {
-            p.add_folder(&new);
-        } else {
-            p.add_file(&new);
-        }
-    }
-    if !folder {
-        open_path(app, ui, &path);
-    }
-    refresh_tree(app, ui);
-}
-
-/// Renames `old` to `name` in the same folder, never over something else. Returns the new path below the root.
-fn rename_on_disk(root: &Path, old: &str, name: &str) -> std::io::Result<String> {
-    check_name(name)?;
-    let new = match old.rsplit_once('/') {
-        Some((dir, _)) => format!("{dir}/{name}"),
-        None => name.to_string(),
-    };
-    rename_new(&root.join(old), &root.join(&new))?;
-    Ok(new)
-}
-
-/// A rename that fails when `to` exists, where `rename` would replace it without a word. One system call, so a file
-/// another program (a sync) creates meanwhile is safe too.
-fn rename_new(from: &Path, to: &Path) -> std::io::Result<()> {
-    use rustix::{
-        fs::{CWD, RenameFlags, renameat_with},
-        io::Errno,
-    };
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        // shortcut: a file system without the flag (some FUSE and network ones) is checked first, then renamed.
-        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
-            if std::fs::symlink_metadata(to).is_ok() {
-                return Err(std::io::ErrorKind::AlreadyExists.into());
-            }
-            std::fs::rename(from, to)
-        }
-        other => other.map_err(Into::into),
-    }
-}
-
-/// The tabs whose file is `path` or below it.
-/// shortcut: compared as written, so a tab opened through a symlinked folder does not follow; canonicalize before the
-/// rename if that happens.
-fn tabs_under(tabs: &Tabs, path: &Path) -> Vec<(u64, PathBuf)> {
-    tabs.docs()
-        .iter()
-        .filter_map(|d| Some((d.id, d.path.clone().filter(|p| p.starts_with(path))?)))
-        .collect()
-}
-
-fn rename_row(app: &mut App, ui: &Main, name: &str) {
-    let old = std::mem::take(&mut app.renaming);
-    let Some(p) = &app.project else { return };
-    let (root, shown) = (p.root.clone(), old.rsplit('/').next().unwrap_or(&old).to_string());
-    if name == shown {
-        return;
-    }
-    let tr = ui.global::<Tr>();
-    let from = root.join(&old);
-    let to = from.with_file_name(name);
-    // A tab for a file not written yet holds that name too.
-    let result = if tabs_under(&app.tabs, &to).is_empty() {
-        rename_on_disk(&root, &old, name)
-    } else {
-        Err(std::io::ErrorKind::AlreadyExists.into())
-    };
-    let new = match result {
-        Ok(new) => new,
-        Err(e) => {
-            return notice(
-                ui,
-                match e.kind() {
-                    std::io::ErrorKind::AlreadyExists => tr.invoke_name_taken(name.into()),
-                    std::io::ErrorKind::InvalidInput => tr.invoke_bad_name(name.into()),
-                    _ => tr.invoke_rename_failed(shown.into(), e.to_string().into()),
-                },
-            );
-        }
-    };
-    // Open tabs follow, or the next save would bring the old name back.
-    for (id, path) in tabs_under(&app.tabs, &from) {
-        let moved = match path.strip_prefix(&from) {
-            Ok(rest) if !rest.as_os_str().is_empty() => to.join(rest),
-            _ => to.clone(),
-        };
-        if let Some(doc) = app.tabs.index_of(id).and_then(|i| app.tabs.doc_mut(i)) {
-            doc.moved(&moved);
-            app.disk_issues.remove(&id);
-        }
-    }
-    if let Some(p) = &mut app.project {
-        p.rename(&old, &new);
-    }
-    refresh(app, ui);
-    update_disk_notice(app, ui);
-}
-
-fn ask_delete(app: &mut App, ui: &Main, rel: &str) {
-    let Some(p) = &app.project else { return };
-    let folder = p.root.join(rel).is_dir();
-    let tr = ui.global::<Tr>();
-    app.pending = Pending::Trash(rel.to_string());
-    ui.set_confirm_title(tr.invoke_trash_question(rel.rsplit('/').next().unwrap_or(rel).into()));
-    ui.set_confirm_body(if folder {
-        tr.invoke_trash_folder_body()
-    } else {
-        tr.invoke_trash_file_body()
-    });
-    ui.set_confirm_discard("".into());
-    ui.set_confirm_save(tr.invoke_trash());
-    ui.set_confirm_kind(4);
-}
-
-/// Moves the row to the Trash on a thread (a slow mount or a silent portal must not freeze the window); the tabs and
-/// the tree change when `Event::Trashed` comes back.
-fn trash_row(app: &mut App, weak: &slint::Weak<Main>, rel: &str) {
-    let Some(p) = &app.project else { return };
-    let (path, rel, weak) = (p.root.join(rel), rel.to_string(), weak.clone());
-    std::thread::spawn(move || {
-        let result = system::trash(&path);
-        post(&weak, Event::Trashed { path, rel, result });
-    });
-}
-
-/// A failed `gio trash` for a path that is no longer there is not a failure: the same row was asked twice, or another
-/// program removed it first.
-fn gone_is_done(path: &Path, result: Result<(), String>) -> Result<(), String> {
-    result.or_else(|why| {
-        if path.symlink_metadata().is_err() {
-            Ok(())
-        } else {
-            Err(why)
-        }
-    })
-}
-
-/// The Trash answered for `rel`: on success its tabs close (those without unsaved changes) and the row goes.
-fn trashed(app: &mut App, ui: &Main, path: &Path, rel: &str, result: Result<(), String>) {
-    if let Err(why) = gone_is_done(path, result) {
-        let name = file_name(path).into();
-        return notice(ui, ui.global::<Tr>().invoke_trash_failed(name, why.into()));
-    }
-    remember_scroll(app, ui);
-    app.tabs.close_clean_under(path);
-    if let Some(p) = &mut app.project {
-        p.remove(rel);
-    }
-    arrive(app, ui);
 }
 
 /// Opens `dir` as this window's project. One window per folder: when another window already has it, that one comes
@@ -2563,112 +2092,6 @@ fn zoomed(key: &str, size: i32) -> Option<i32> {
     Some(size.clamp(FONT_SIZES.0 as i32, FONT_SIZES.1 as i32))
 }
 
-/// The files and folders on the command line: options are skipped, and after `--` everything is a name.
-fn file_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<PathBuf> {
-    let mut only_names = false;
-    args.filter(|a| {
-        if only_names {
-            return true;
-        }
-        only_names = a == "--";
-        !a.as_encoded_bytes().starts_with(b"-")
-    })
-    .map(PathBuf::from)
-    .collect()
-}
-
-/// What asks another window to open `file`. None for a name that would not arrive whole: a command is one line of
-/// UTF-8.
-fn open_command(file: &Path) -> Option<String> {
-    let name = file.to_str().filter(|n| !n.contains(['\n', '\r']))?;
-    Some(format!("open {name}"))
-}
-
-/// Whether this window opens `file` itself. `offer` hands it to the window of a folder and says whether one took it.
-/// A file of the folder this window is about to open belongs here, so it is offered to nobody.
-fn keep_here(file: &Path, dir: Option<&Path>, offer: impl FnMut(&Path) -> bool) -> bool {
-    dir.is_some_and(|d| file.starts_with(d)) || !file.ancestors().skip(1).any(offer)
-}
-
-/// A file goes with the nearest of the `folders` (canonical) that holds it. Returns the files of this start (the first
-/// folder's and those of none) and then, for each other folder, its own.
-fn split_by_folder(folders: &[PathBuf], files: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<Vec<PathBuf>>) {
-    let mut own = Vec::new();
-    let mut others = vec![Vec::new(); folders.len().saturating_sub(1)];
-    for file in files {
-        let real = canonical(&file);
-        let nearest = (0..folders.len())
-            .filter(|&i| real.starts_with(&folders[i]))
-            .max_by_key(|&i| folders[i].components().count());
-        match nearest {
-            Some(i) if i > 0 => others[i - 1].push(file),
-            _ => own.push(file),
-        }
-    }
-    (own, others)
-}
-
-/// What to do about the files and folders named on the command line. Returns the ones this window must open itself
-/// (None to quit: another window has taken them all). A folder gets one window, so a start for a folder that is
-/// already open only brings that window forward; a file inside an open folder opens there as a tab. Without a folder,
-/// the rest goes to a window that has none (`desktop.rs`).
-fn route_arguments(args: &[PathBuf]) -> Option<(Option<PathBuf>, Vec<PathBuf>)> {
-    let (dirs, files): (Vec<_>, Vec<_>) = args
-        .iter()
-        .map(|a| std::path::absolute(a).unwrap_or_else(|_| a.clone()))
-        .partition(|a| a.is_dir());
-    let mut folders: Vec<PathBuf> = Vec::new();
-    for dir in dirs.iter().map(|d| canonical(d)) {
-        if !folders.contains(&dir) {
-            folders.push(dir);
-        }
-    }
-    // One window per folder: each of the others is a start of its own, with its own files.
-    let (files, others) = split_by_folder(&folders, files);
-    for (folder, theirs) in folders.iter().skip(1).zip(others) {
-        if let Ok(exe) = std::env::current_exe() {
-            spawn_reaped(std::process::Command::new(exe).arg(folder).args(theirs));
-        }
-    }
-    let dir = folders.first().cloned();
-    if let Some(dir) = &dir {
-        let key = project_key(dir);
-        if instance::send_keyed(&key, "show") {
-            let kept: Vec<PathBuf> = files
-                .into_iter()
-                .filter(|f| !open_command(f).is_some_and(|c| instance::send_keyed(&key, &c)))
-                .collect();
-            return (!kept.is_empty()).then_some((None, kept));
-        }
-    }
-    let mut local = Vec::new();
-    for file in files {
-        let command = open_command(&file);
-        let offer = |owner: &Path| {
-            command
-                .as_ref()
-                .is_some_and(|c| instance::send_keyed(&project_key(owner), c))
-        };
-        // Route by the target's project but keep the link path for opening and watching.
-        if keep_here(&canonical(&file), dir.as_deref(), offer) {
-            local.push(file);
-        }
-    }
-    if dir.is_none() && local.is_empty() && !args.is_empty() {
-        return None;
-    }
-    // None when a name cannot be sent: then all the files open here.
-    let commands: Option<Vec<String>> = if args.is_empty() {
-        Some(vec!["new".into()])
-    } else {
-        local.iter().map(|f| open_command(f)).collect()
-    };
-    if dir.is_none() && commands.is_some_and(|c| desktop::reuse_window(&c)) {
-        return None;
-    }
-    Some((dir, local))
-}
-
 /// In the Flatpak the host's `icons/default` is a symlink into /etc, which the sandbox cannot follow, so the cursor
 /// loader finds no theme and shows a plain arrow for the resize and text pointers. Name the user's theme explicitly
 /// (the host icon directories are shared and on `XCURSOR_PATH`, see the manifest).
@@ -2858,7 +2281,7 @@ fn main() {
             // A view opened before the grammars were ready has plain code blocks.
             refresh_view(&mut a, &ui);
             // And a list of file types is empty.
-            if ui.get_quick_open() && ui.get_quick_types() {
+            if ui.get_quick_open() && ui.get_quick_mode() == QuickMode::Types {
                 let query = a.types_query.clone();
                 types_list(&mut a, &ui, &query);
             }
@@ -3565,16 +2988,13 @@ fn wire_search_and_dialogs(ui: &Main, app: &Rc<RefCell<App>>) {
         let (weak, app) = (weak.clone(), app.clone());
         move |q| {
             let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
-            if ui.get_quick_headings() {
-                headings_list(&mut a, &ui, &q);
-            } else if ui.get_quick_types() {
-                types_list(&mut a, &ui, &q);
-            } else if ui.get_quick_problems() {
-                problems_list(&mut a, &ui, &q);
-            } else if ui.get_quick_lines() {
-                grep_start(&mut a, &ui, &q);
-            } else {
-                quick_search(&mut a, &ui, &q);
+            match ui.get_quick_mode() {
+                QuickMode::Headings => headings_list(&mut a, &ui, &q),
+                QuickMode::Types => types_list(&mut a, &ui, &q),
+                QuickMode::Problems => problems_list(&mut a, &ui, &q),
+                QuickMode::Lines => grep_start(&mut a, &ui, &q),
+                // A ">" typed or deleted goes from one to the other.
+                QuickMode::Files | QuickMode::Commands => quick_search(&mut a, &ui, &q),
             }
         }
     });
@@ -3588,62 +3008,50 @@ fn wire_search_and_dialogs(ui: &Main, app: &Rc<RefCell<App>>) {
         let (weak, app) = (weak.clone(), app.clone());
         move |i| {
             let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
-            if ui.get_quick_headings() {
-                if let Ok(i) = usize::try_from(i) {
-                    open_heading(&mut a, &ui, i);
+            let Ok(i) = usize::try_from(i) else { return };
+            match ui.get_quick_mode() {
+                QuickMode::Headings => open_heading(&mut a, &ui, i),
+                QuickMode::Types => {
+                    if let Some(like) = a.types.get(i).cloned()
+                        && let Some(doc) = a.tabs.active()
+                    {
+                        doc.set_type(&like);
+                        refresh(&mut a, &ui);
+                    }
                 }
-                return;
-            }
-            if ui.get_quick_types() {
-                let like = usize::try_from(i).ok().and_then(|i| a.types.get(i).cloned());
-                if let Some(like) = like
-                    && let Some(doc) = a.tabs.active()
-                {
-                    doc.set_type(&like);
-                    refresh(&mut a, &ui);
+                QuickMode::Problems => {
+                    if let Some(at) = a.problem_at.get(i).copied()
+                        && let Some(doc) = a.tabs.active()
+                    {
+                        doc.view = false;
+                        doc.editor.buf.set_cursor(at, false);
+                        refresh(&mut a, &ui);
+                        ui.invoke_reveal();
+                    }
                 }
-                return;
-            }
-            if ui.get_quick_problems() {
-                let at = usize::try_from(i).ok().and_then(|i| a.problem_at.get(i).copied());
-                if let Some(at) = at
-                    && let Some(doc) = a.tabs.active()
-                {
-                    doc.view = false;
-                    doc.editor.buf.set_cursor(at, false);
-                    refresh(&mut a, &ui);
-                    ui.invoke_reveal();
+                QuickMode::Lines => open_hit(&mut a, &ui, i),
+                QuickMode::Commands => {
+                    if let Some(command) = a.commands.get(i).cloned() {
+                        keep_command(&command_id(&command));
+                        let weak = ui.as_weak();
+                        // Later: a command takes `app` again, and one that opens a box must do so after this one is
+                        // gone and the editor has taken the keyboard back.
+                        slint::Timer::single_shot(Duration::ZERO, move || {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.invoke_run_item(command);
+                            }
+                        });
+                    }
                 }
-                return;
-            }
-            if ui.get_quick_lines() {
-                if let Ok(i) = usize::try_from(i) {
-                    open_hit(&mut a, &ui, i);
+                QuickMode::Files => {
+                    let Some(picked) = a.quick.get(i).cloned() else { return };
+                    let path = match &a.project {
+                        Some(p) if !Path::new(&picked).is_absolute() => p.root.join(&picked),
+                        _ => PathBuf::from(&picked),
+                    };
+                    open_path(&mut a, &ui, &path);
                 }
-                return;
             }
-            if ui.get_quick_commands() {
-                if let Some(command) = usize::try_from(i).ok().and_then(|i| a.commands.get(i).cloned()) {
-                    keep_command(&command_id(&command));
-                    let weak = ui.as_weak();
-                    // Later: a command takes `app` again, and one that opens a box must do so after this one is gone
-                    // and the editor has taken the keyboard back.
-                    slint::Timer::single_shot(Duration::ZERO, move || {
-                        if let Some(ui) = weak.upgrade() {
-                            ui.invoke_run_item(command);
-                        }
-                    });
-                }
-                return;
-            }
-            let Some(picked) = usize::try_from(i).ok().and_then(|i| a.quick.get(i).cloned()) else {
-                return;
-            };
-            let path = match &a.project {
-                Some(p) if !Path::new(&picked).is_absolute() => p.root.join(&picked),
-                _ => PathBuf::from(&picked),
-            };
-            open_path(&mut a, &ui, &path);
         }
     });
     ui.on_confirm_answer({
@@ -3738,25 +3146,8 @@ const RECOVERY_EVERY: Duration = Duration::from_secs(3);
 /// Opens what a window that crashed or was killed left unsaved. Returns the path each text had.
 fn recover(app: &mut App) -> Vec<Option<PathBuf>> {
     app.recovery = Recovery::new();
-    let cols = app.cols;
-    let found = app.recovery.as_mut().map(|r| r.claim(cols)).unwrap_or_default();
-    let mut untitled = Vec::new();
-    for (doc, path) in found {
-        // Into the file's own tab when it can be read and edited; else a new untitled tab, so nothing is lost.
-        let taken = path.as_deref().is_some_and(|p| {
-            app.tabs.open(p, cols).is_ok()
-                && app
-                    .tabs
-                    .position_of(p, None)
-                    .and_then(|i| app.tabs.doc_mut(i))
-                    .is_some_and(|tab| tab.take_recovered(doc.editor.buf.text(), &doc.format()))
-        });
-        if !taken {
-            app.tabs.add(doc);
-            untitled.push(path);
-        }
-    }
-    untitled
+    let (tabs, cols) = (&mut app.tabs, app.cols);
+    app.recovery.as_mut().map(|r| r.recover(tabs, cols)).unwrap_or_default()
 }
 
 /// `settings.language` for each entry of the Language selector: system, English, Português.
@@ -3806,58 +3197,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn html_in_a_paragraph_does_not_show_it_as_source() {
-        let src = "a<br>b <b>c</b> <kbd>K</kbd> <span>s</span><!-- x --> <u>u</u>\n\n| a<br>b |\n|---|\n";
-        let blocks = markdown::blocks(src);
-        let listy = markdown::blocks("a<br>- b\n\n| - a<br>- b |\n|---|\n");
-        for text in [
-            &blocks[0].text,
-            &blocks[1].rows[0][0],
-            &listy[0].text,
-            &listy[1].rows[0][0],
-        ] {
-            assert!(slint::StyledText::from_markdown(text).is_ok(), "{text:?}");
-        }
-    }
-
-    #[test]
-    fn a_heading_with_a_link_or_code_is_one_styled_text_can_draw() {
-        for src in [
-            "# A [b](c.md) `d`",
-            "## **x** [y](z)",
-            "# <a href=\"u.md\">T</a> <b>b</b>",
-        ] {
-            let text = markdown::rich_heading(&markdown::blocks(src)[0].text).unwrap();
-            assert!(slint::StyledText::from_markdown(&text).is_ok(), "{text:?}");
-        }
-        assert_eq!(markdown::rich_heading("plain *one*"), None);
-    }
-
-    #[test]
-    fn only_names_that_arrive_whole_are_sent_to_another_window() {
-        use std::os::unix::ffi::OsStrExt;
-        assert_eq!(open_command(Path::new("/a/é .md")).as_deref(), Some("open /a/é .md"));
-        for bad in [&b"/a/\xe9"[..], b"/a\nb", b"/a\r"] {
-            assert_eq!(open_command(Path::new(std::ffi::OsStr::from_bytes(bad))), None);
-        }
-    }
-
-    #[test]
-    fn names_that_start_with_a_dash_open_after_two_dashes() {
-        let args = ["--x", "a", "--", "-b", "--"].map(Into::into);
-        assert_eq!(file_args(args.into_iter()), ["a", "-b", "--"].map(PathBuf::from));
-    }
-
-    #[test]
-    fn a_failed_trash_of_a_path_that_is_gone_counts_as_done() {
-        let here = std::env::current_exe().unwrap();
-        let missing = here.with_file_name("fastedit-no-such-file");
-        assert_eq!(gone_is_done(&missing, Err("gone".into())), Ok(()));
-        assert_eq!(gone_is_done(&here, Err("busy".into())), Err("busy".into()));
-        assert_eq!(gone_is_done(&here, Ok(())), Ok(()));
-    }
-
-    #[test]
     fn only_the_save_button_saves_and_only_the_discard_button_discards() {
         let all = |p: fn() -> Pending| [0, 1, 2, 3].map(|c| decide(p(), c));
         use Answer::*;
@@ -3880,107 +3219,6 @@ mod tests {
             [Nothing, export(true), export(false), Nothing]
         );
         assert_eq!(all(|| Pending::Nothing), [Nothing, Nothing, Nothing, Nothing]);
-    }
-
-    #[test]
-    fn the_view_code_colors_are_the_editors() {
-        let slint = include_str!("../ui/editor.slint");
-        for (role, (light, dark)) in SYNTAX.iter().enumerate().filter(|(_, c)| !c.0.is_empty()) {
-            let line = format!("if role == {role} {{ return Family.dark ? {dark} : {light}; }}");
-            assert!(slint.contains(&line), "{line}");
-        }
-    }
-
-    #[test]
-    fn code_markup_is_markdown_slint_accepts() {
-        let code = "<b> `x` *y* & \\\n\n\t# - 1. </font>  \"s\"";
-        let tokens = vec![vec![(0..3, Role::Keyword)], Vec::new(), vec![(1..2, Role::Muted)]];
-        let markup = markdown::code_markup(code, &tokens, |_| Some("#6f3fc0"));
-        assert!(slint::StyledText::from_markdown(&markup).is_ok(), "{markup}");
-    }
-
-    #[test]
-    fn a_webp_decodes_to_rgba_and_garbage_does_not() {
-        // 3x2, opaque red, lossless (made with ImageMagick).
-        let webp = [
-            0x52, 0x49, 0x46, 0x46, 0x1c, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x4c, 0x0f, 0x00,
-            0x00, 0x00, 0x2f, 0x02, 0x40, 0x00, 0x00, 0x07, 0x10, 0xfd, 0x8f, 0xfe, 0x07, 0x22, 0xa2, 0xff, 0x01, 0x00,
-        ];
-        let (w, h, rgba) = decode_webp(&webp).unwrap();
-        assert_eq!((w, h, rgba.len()), (3, 2, 3 * 2 * 4));
-        assert_eq!(&rgba[..4], &[255, 0, 0, 255]);
-        assert!(decode_webp(b"not an image").is_none());
-        // The same file claiming 16383x16383: read as a header, refused before the pixels are asked for.
-        let mut huge = webp;
-        huge[21..25].copy_from_slice(&[0xfe, 0xbf, 0xff, 0x0f]);
-        let header = image_webp::WebPDecoder::new(std::io::Cursor::new(&huge[..])).unwrap();
-        assert_eq!(header.dimensions(), (16383, 16383));
-        assert!(decode_webp(&huge).is_none());
-    }
-
-    #[test]
-    fn each_file_goes_with_the_nearest_folder_named() {
-        let paths = |names: &[&str]| names.iter().map(PathBuf::from).collect::<Vec<_>>();
-        let folders = paths(&["/no/a", "/no/b", "/no/a/sub"]);
-        let files = paths(&["/no/b/x", "/no/a/y", "/no/a/sub/z", "/no/other"]);
-        let (own, others) = split_by_folder(&folders, files);
-        assert_eq!(own, paths(&["/no/a/y", "/no/other"]));
-        assert_eq!(others, [paths(&["/no/b/x"]), paths(&["/no/a/sub/z"])]);
-        assert_eq!(split_by_folder(&[], paths(&["/no/f"])), (paths(&["/no/f"]), Vec::new()));
-    }
-
-    #[test]
-    fn a_file_of_the_folder_being_opened_is_offered_to_no_other_window() {
-        let file = Path::new("/n/sub/x.md");
-        assert!(keep_here(file, Some(Path::new("/n/sub")), |_| panic!("offered")));
-        assert!(!keep_here(file, None, |d| d == Path::new("/n")), "taken by its window");
-        assert!(keep_here(file, Some(Path::new("/other")), |_| false), "nobody took it");
-    }
-
-    #[test]
-    fn local_image_paths_are_percent_decoded_and_remote_ones_skipped() {
-        let dir = Some(Path::new("/n"));
-        assert_eq!(image_path(dir, "my%20pic.png"), Some("/n/my pic.png".into()));
-        assert_eq!(image_path(dir, "https://x.org/a.png"), None);
-        assert_eq!(image_path(None, "a.png"), None);
-    }
-
-    #[test]
-    fn a_rename_never_overwrites_or_leaves_the_folder() {
-        let d = std::env::temp_dir().join(format!("fastedit-rename-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join("docs")).unwrap();
-        std::fs::write(d.join("docs/a.md"), "a").unwrap();
-        std::fs::write(d.join("docs/b.md"), "b").unwrap();
-        for bad in ["", ".", "..", "../c.md"] {
-            assert!(rename_on_disk(&d, "docs/a.md", bad).is_err(), "{bad}");
-        }
-        assert!(rename_on_disk(&d, "docs/a.md", "b.md").is_err());
-        assert_eq!(std::fs::read_to_string(d.join("docs/b.md")).unwrap(), "b");
-        assert_eq!(rename_on_disk(&d, "docs/a.md", "c.md").unwrap(), "docs/c.md");
-        assert!(d.join("docs/c.md").is_file());
-        std::fs::remove_dir_all(&d).unwrap();
-    }
-
-    #[test]
-    fn something_new_never_overwrites_or_leaves_the_folder() {
-        let d = std::env::temp_dir().join(format!("fastedit-new-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(d.join("docs")).unwrap();
-        std::fs::write(d.join("docs/a.md"), "a").unwrap();
-        assert_eq!(new_path(&d, "docs", "b.md"), "docs/b.md");
-        assert_eq!(new_path(&d, "docs/a.md", "b.md"), "docs/b.md");
-        assert_eq!(new_path(&d, "", "b.md"), "b.md");
-        for bad in ["", ".", "..", "../c.md"] {
-            assert!(check_name(bad).is_err(), "{bad}");
-        }
-        assert!(create_on_disk(&d, "docs/a.md", false).is_err());
-        assert!(create_on_disk(&d, "docs", true).is_err());
-        assert_eq!(std::fs::read_to_string(d.join("docs/a.md")).unwrap(), "a");
-        create_on_disk(&d, "docs/b.md", false).unwrap();
-        create_on_disk(&d, "docs/sub", true).unwrap();
-        assert!(d.join("docs/b.md").is_file() && d.join("docs/sub").is_dir());
-        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
