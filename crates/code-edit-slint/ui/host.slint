@@ -1,0 +1,102 @@
+// Several editors in one app. Rust cannot reach a component nested in a screen, so each `HostedEditor` has a slot:
+// it draws `EditorHost.views[slot]` and says its slot with every event. `code_edit_slint::host!` is the Rust side.
+import { Editor, GutterRow, SelRect, Span } from "editor.slint";
+export { GutterRow, SelRect, Span }
+
+export struct EditorView {
+    total-rows: int,
+    max-cols: int,
+    spans: [Span],
+    marks: [Span],
+    tab-marks: [SelRect],
+    selection: [SelRect],
+    carets: [SelRect],
+    brackets: [SelRect],
+    gutter-rows: [GutterRow],
+    gutter-digits: int,
+    caret-row: int,
+    caret-col: int,
+    caret-line: int,
+    has-selection: bool,
+    completions: [string],
+    // Counters: each change asks for the thing once.
+    reveal: int,
+    focus: int,
+    top: int,
+    clip-count: int,
+    clip: string,
+    // The whole text, for a screen reader.
+    spoken: string,
+}
+
+export struct KeyReply { handled: bool, paste: bool, copy: bool, text: string }
+
+export global EditorHost {
+    in property <[EditorView]> views;
+    callback key(int, string, bool, bool, bool) -> KeyReply;
+    callback typed(int, string);
+    callback mouse(int, int, int, int, bool);
+    callback layout(int, int, int, int, bool, bool);
+    callback action(int, string);
+    callback pick(int, int);
+    callback dismiss(int);
+    callback grammars-ready();
+}
+
+export component HostedEditor inherits Editor {
+    in property <int> slot;
+    property <EditorView> view: EditorHost.views[root.slot];
+    property <int> reveal-count: root.view.reveal;
+    property <int> focus-count: root.view.focus;
+    property <int> top-count: root.view.top;
+    property <int> copy-count: root.view.clip-count;
+
+    total-rows: root.view.total-rows;
+    max-cols: root.view.max-cols;
+    spans: root.view.spans;
+    marks: root.view.marks;
+    tab-marks: root.view.tab-marks;
+    selection: root.view.selection;
+    carets: root.view.carets;
+    brackets: root.view.brackets;
+    gutter-rows: root.view.gutter-rows;
+    gutter-digits: root.view.gutter-digits;
+    caret-row: root.view.caret-row;
+    caret-col: root.view.caret-col;
+    caret-line: root.view.caret-line;
+    has-selection: root.view.has-selection;
+    completions: root.view.completions;
+    tab-leaves: true;
+    spoken: root.view.spoken;
+
+    // Something the person did has been handled: what the app keeps of the text can be brought up to date now,
+    // before the next key, which a `changed` handler does not promise.
+    callback after-input();
+
+    key(text, ctrl, shift, alt) => {
+        let reply = EditorHost.key(root.slot, text, ctrl, shift, alt);
+        // Here and not in Rust: a paste comes back as `typed` while this call runs.
+        if reply.paste { root.paste(); }
+        if reply.copy { root.copy-text(reply.text); }
+        root.after-input();
+        return reply.handled;
+    }
+    typed(text) => { EditorHost.typed(root.slot, text); root.after-input(); }
+    mouse(kind, row, col, shift, ctrl) => { EditorHost.mouse(root.slot, kind, row, col, shift); }
+    action(name) => { EditorHost.action(root.slot, name); root.after-input(); }
+    complete-pick(index) => { EditorHost.pick(root.slot, index); root.after-input(); }
+    complete-dismiss => { EditorHost.dismiss(root.slot); }
+    changed has-focus => { if !self.has-focus { EditorHost.dismiss(root.slot); } }
+
+    function tell-layout() {
+        EditorHost.layout(root.slot, root.first-row, root.visible-rows, root.cols, root.wrap, root.line-numbers);
+    }
+    layout-changed => { root.tell-layout(); }
+    // A screen may build the editor again, and a `changed` handler does not fire for the first value.
+    init => { root.tell-layout(); }
+
+    changed reveal-count => { root.reveal(); }
+    changed focus-count => { root.focus-editor(); }
+    changed top-count => { root.scroll-to(0); }
+    changed copy-count => { root.copy-text(root.view.clip); }
+}

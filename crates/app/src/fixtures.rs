@@ -7,11 +7,11 @@ use super::*;
 pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
     match std::env::var("FASTEDIT_PAGE").as_deref() {
         Ok(
-            page @ ("settings" | "settings-editor" | "settings-markdown" | "settings-files" | "settings-whitespace"),
+            page @ ("settings" | "settings-editor" | "settings-languages" | "settings-files" | "settings-whitespace"),
         ) => {
             ui.set_settings_tab(match page {
                 "settings-editor" => 1,
-                "settings-markdown" => 2,
+                "settings-languages" => 2,
                 "settings-files" => 3,
                 "settings-whitespace" => 4,
                 _ => 0,

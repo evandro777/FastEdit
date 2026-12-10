@@ -1,0 +1,18 @@
+[package]
+name = "code-edit-slint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The Slint text surface of code-edit"
+
+[features]
+default = ["rust"]
+# The key handling and the multi-editor host. A build script wants only `UI_DIR` and turns this off.
+rust = ["dep:code-edit", "dep:slint"]
+
+[dependencies]
+code-edit = { path = "../code-edit", optional = true }
+# No backend or renderer here: each app picks its own.
+slint = { version = "1.19", default-features = false, features = ["std", "compat-1-2"], optional = true }

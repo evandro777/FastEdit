@@ -1,11 +1,19 @@
-// The text surface. Rust owns the text, the caret and the selection (crates/core/src/editor.rs); this file only draws
+// The text surface. Rust owns the text, the caret and the selection (crates/code-edit/src/editor.rs); this file only draws
 // what Rust hands over and forwards keys and mouse. It draws the visual rows in view as colored `Text` items, the
 // selection as rectangles behind them, and the caret on top, so a key costs the same in a 10-line note and a
 // 10 000-line file: Slint never lays out the whole text.
 // Needs a monospace font: a column is `char-width` wide everywhere, which is how a click becomes a row and a column.
 import { Palette } from "std-widgets.slint";
-import { Family } from "family.slint";
-import { FileIcon } from "fileicon.slint";
+
+// The Fast family's shared values (an app's `family.slint`), the few the surface needs.
+global Kit {
+    out property <bool> dark: Palette.background.to-hsv().value < 0.5;
+    out property <color> danger: root.dark ? #e5484d : #c9332b;
+    out property <color> warning: root.dark ? #e5a50a : #a86f00;
+    out property <color> selected: Palette.foreground.with-alpha(root.dark ? 0.14 : 0.09);
+    out property <length> caption: 12px;
+    out property <length> control-radius: 6px;
+}
 
 // One run of one visual row: `row` counts from the top of the file, `col` from the left edge of the text.
 export struct Span { row: int, col: int, text: string, role: int, emoji: bool }
@@ -14,30 +22,30 @@ export struct SelRect { row: int, col: int, len: int }
 // A line number: drawn beside visual row `row`, which is the first row of line `line` (counted from 1).
 export struct GutterRow { row: int, line: int }
 
-// The colors of the highlight roles (the `Role` enum in crates/core). Literal on purpose: they label code, not status,
+// The colors of the highlight roles (the `Role` enum in code-edit). Literal on purpose: they label code, not status,
 // so they are data like a chart's series, and each has a light and a dark value that reads on the window background.
 export global Syntax {
     // The fill behind selected and found text. A faint blue, not the accent: a green accent over green code reads as
     // "success". Faint enough that links and dimmed markup stay readable on it.
-    out property <color> selection: Family.dark ? #7aa6f038 : #2f6fdb2c;
+    out property <color> selection: Kit.dark ? #7aa6f038 : #2f6fdb2c;
     // The match the find bar is on: the same blue, stronger, so it stands out from the other matches.
-    out property <color> found: Family.dark ? #7aa6f060 : #2f6fdb4a;
+    out property <color> found: Kit.dark ? #7aa6f060 : #2f6fdb4a;
     // Around the other matches: an outline shows them without taking contrast from their text, as a stronger fill would.
-    out property <color> match-edge: Family.dark ? #7aa6f099 : #2f6fdb80;
+    out property <color> match-edge: Kit.dark ? #7aa6f099 : #2f6fdb80;
     // The frame of the current match: the same blue at full strength, not the accent.
-    out property <color> found-edge: Family.dark ? #7aa6f0 : #2f6fdb;
+    out property <color> found-edge: Kit.dark ? #7aa6f0 : #2f6fdb;
     // The whitespace marks: decoration behind the text, so faint on purpose.
-    out property <color> whitespace: Family.dark ? #ffffff45 : #00000045;
+    out property <color> whitespace: Kit.dark ? #ffffff45 : #00000045;
     public pure function color(role: int) -> color {
-        if role == 1 { return Family.dark ? #a1a9b3 : #57606a; }
-        if role == 2 { return Family.dark ? #79c0ff : #0550ae; }
-        if role == 3 { return Family.dark ? #a5d6ff : #0a3069; }
-        if role == 4 { return Family.dark ? #a5d6ff : #0a3069; }
-        if role == 5 { return Family.dark ? #7ee787 : #116329; }
-        if role == 6 { return Family.dark ? #79c0ff : #0550ae; }
-        if role == 7 { return Family.dark ? #569cd6 : #0550ae; }
-        if role == 8 { return Family.dark ? #d2a8ff : #8250df; }
-        if role == 9 { return Family.dark ? #ffa657 : #953800; }
+        if role == 1 { return Kit.dark ? #a1a9b3 : #57606a; }
+        if role == 2 { return Kit.dark ? #79c0ff : #0550ae; }
+        if role == 3 { return Kit.dark ? #a5d6ff : #0a3069; }
+        if role == 4 { return Kit.dark ? #a5d6ff : #0a3069; }
+        if role == 5 { return Kit.dark ? #7ee787 : #116329; }
+        if role == 6 { return Kit.dark ? #79c0ff : #0550ae; }
+        if role == 7 { return Kit.dark ? #569cd6 : #0550ae; }
+        if role == 8 { return Kit.dark ? #d2a8ff : #8250df; }
+        if role == 9 { return Kit.dark ? #ffa657 : #953800; }
         return Palette.foreground;
     }
 }
@@ -49,6 +57,8 @@ export component Editor inherits Rectangle {
     preferred-height: 0px;
     min-width: 0px;
     min-height: 0px;
+    // So a field around the editor can pass the keyboard on to it.
+    forward-focus: sink;
     in property <[Span]> spans;
     // The whitespace marks, placed like spans; `role` is not used.
     in property <[Span]> marks;
@@ -148,26 +158,29 @@ export component Editor inherits Rectangle {
             root.pointer-moved(pointer.absolute-position.x + pointer.mouse-x, pointer.absolute-position.y + pointer.mouse-y);
         }
     }
-    // The link targets in view that name a file that is not there.
-    in property <[SelRect]> broken;
-    // The fenced code blocks in view: `len` rows from `row`; `col` is not used.
-    in property <[SelRect]> fences;
-    // What the lint says about the mark under the pointer, and where that is; empty for nothing.
-    in property <string> lint-tip;
-    in property <int> lint-tip-row;
-    in property <int> lint-tip-col;
+    // The app's error underlines in view (FastEdit: links to files that are not there).
+    in property <[SelRect]> errors;
+    // The app's block backgrounds in view (FastEdit: code fences): `len` rows from `row`; `col` is not used.
+    in property <[SelRect]> blocks;
+    // What the app says about the mark under the pointer, and where that is; empty for nothing.
+    in property <string> tip;
+    in property <int> tip-row;
+    in property <int> tip-col;
     // The bracket beside the caret and its partner.
     in property <[SelRect]> brackets;
-    // What the Markdown lint found in view.
-    in property <[SelRect]> lints;
+    // The app's warning underlines in view (FastEdit: lint problems).
+    in property <[SelRect]> warnings;
     // The other matches of the find bar; the current one is the selection.
     in property <[SelRect]> matches;
     // The width, the scroll position or the font changed: the rows in view are different.
     callback layout-changed();
     // The link targets offered at the caret; empty means no list.
     in property <[string]> completions;
-    // One per completion: 0 a heading, 1 a folder, 2 and up a file (2 + its `FileIcon` kind).
+    // One per completion: 0 no mark, 1 a chevron (something to open), 2 and up the app's `kind-icons[kind - 2]`.
     in property <[int]> completion-kinds;
+    in property <[image]> kind-icons;
+    // The tone of each icon.
+    in property <[color]> kind-colors;
     in-out property <int> completion-index;
     callback complete-pick(int);
     callback complete-dismiss();
@@ -178,11 +191,22 @@ export component Editor inherits Rectangle {
     // Below the caret's row; above it when there is no room below.
     private property <bool> popup-above: root.origin + root.caret-y + root.line-height + root.popup-h > flick.height - flick.content-y
         && root.origin + root.caret-y - root.popup-h >= -flick.content-y;
-    // The right-click menu's text actions: "sort", "compact", "align", "convert".
+    // A menu action by name, for `Editor::action`.
     callback action(string);
-    in property <bool> markdown;
+    // The app shows its own right-click menu (a `ContextMenuArea` among the editor's children), asked for with
+    // `context-menu` at a point of the editor; its items call `shortcut` and `run`. Else Cut, Copy, Paste, Select all.
+    in property <bool> custom-menu;
+    callback context-menu(length, length);
+    function open-menu(x: length, y: length) {
+        if root.custom-menu { root.context-menu(x, y); } else { menu.show({ x: x, y: y }); }
+    }
     // Set by Rust: `selection` only holds the part in view.
     in property <bool> has-selection;
+    // For an editor among other controls: after Esc, Tab and Shift+Tab move the focus instead of indenting.
+    in property <bool> tab-leaves;
+    // What a screen reader reads as the value of the input that has the keyboard: the text, when the app gives it.
+    in property <string> spoken;
+    property <bool> leaving;
     // The Markdown view is on top: keys must not reach the text hidden under it, so focus goes to the view instead.
     in property <bool> suspended;
     callback redirect-focus();
@@ -247,7 +271,7 @@ export component Editor inherits Rectangle {
         root.refocus = true;
     }
 
-    function run(name: string) {
+    public function run(name: string) {
         sink.focus();
         root.action(name);
         root.refocus = true;
@@ -310,8 +334,8 @@ export component Editor inherits Rectangle {
         content-height: max(self.height, 2 * root.pad + root.total-rows * root.line-height) + root.cover;
         content-width: root.wrap ? self.width : max(self.width, 2 * root.pad + (root.max-cols + 1) * root.char-width);
 
-        // Behind everything: code blocks stand out when scanning.
-        for f in root.fences: Rectangle {
+        // Behind everything: blocks stand out when scanning.
+        for f in root.blocks: Rectangle {
             x: max(0px, root.left - root.pad / 2);
             y: root.origin + f.row * root.line-height;
             width: flick.content-width - self.x;
@@ -393,20 +417,20 @@ export component Editor inherits Rectangle {
             font-italic: s.role == 11;
             wrap: no-wrap;
         }
-        // Under the broken links, which say more. At least a column wide: a blank line can be the problem.
-        for l in root.lints: Rectangle {
+        // Under the errors, which say more. At least a column wide: a blank line can be the problem.
+        for l in root.warnings: Rectangle {
             x: root.left + l.col * root.char-width;
             y: root.origin +(l.row + 1) * root.line-height - 2px;
             width: max(1, l.len) * root.char-width;
             height: 2px;
-            background: Family.warning.with-alpha(0.7);
+            background: Kit.warning.with-alpha(0.7);
         }
-        for b in root.broken: Rectangle {
+        for b in root.errors: Rectangle {
             x: root.left + b.col * root.char-width;
             y: root.origin +(b.row + 1) * root.line-height - 2px;
             width: b.len * root.char-width;
             height: 1px;
-            background: Family.danger;
+            background: Kit.danger;
         }
         for b in root.brackets: Rectangle {
             x: root.left + b.col * root.char-width;
@@ -441,24 +465,24 @@ export component Editor inherits Rectangle {
             background: Palette.foreground;
         }
         // Below the row the pointer is on; no pointer events of its own.
-        if root.lint-tip != "" && pointer.has-hover: Rectangle {
-            x: max(0px, min(root.left + root.lint-tip-col * root.char-width, flick.width - flick.content-x - self.width - 4px));
+        if root.tip != "" && pointer.has-hover: Rectangle {
+            x: max(0px, min(root.left + root.tip-col * root.char-width, flick.width - flick.content-x - self.width - 4px));
             // Above the row when there is no room below it, as the completion list.
-            private property <length> below: root.origin + (root.lint-tip-row + 1) * root.line-height + 2px;
+            private property <length> below: root.origin + (root.tip-row + 1) * root.line-height + 2px;
             y: self.below + self.height > flick.height - flick.content-y
-                ? root.origin + root.lint-tip-row * root.line-height - self.height - 2px : self.below;
-            width: min(tip.preferred-width + 16px, flick.width - 8px);
+                ? root.origin + root.tip-row * root.line-height - self.height - 2px : self.below;
+            width: min(tip-text.preferred-width + 16px, flick.width - 8px);
             height: 24px;
             background: Palette.background;
-            border-radius: Family.control-radius;
+            border-radius: Kit.control-radius;
             border-width: 1px;
-            border-color: Family.warning;
-            tip := Text {
+            border-color: Kit.warning;
+            tip-text := Text {
                 x: 8px;
                 width: parent.width - 16px;
                 height: parent.height;
-                text: root.lint-tip;
-                font-size: Family.caption;
+                text: root.tip;
+                font-size: Kit.caption;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -485,7 +509,7 @@ export component Editor inherits Rectangle {
                 // Leaves the caret and the selection where they are: Cut and Copy act on them.
                 if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                     sink.focus();
-                    menu.show({ x: root.gutter + self.mouse-x + flick.content-x, y: self.mouse-y + flick.content-y });
+                    root.open-menu(root.gutter + self.mouse-x + flick.content-x, self.mouse-y + flick.content-y);
                 }
                 if e.button != PointerEventButton.left { return; }
                 if e.kind == PointerEventKind.down {
@@ -504,6 +528,7 @@ export component Editor inherits Rectangle {
         // Receives what is typed. It sits at the caret so an input method opens its window there, is invisible, and is
         // emptied after every edit: the text lives in Rust.
         sink := TextInput {
+            accessible-value: root.spoken == "" ? self.text : root.spoken;
             x: root.left + root.caret-x;
             // While a scroll from the Markdown view settles it stays in view: Flickable scrolls to a focused input.
             y: root.pending >= 0 ? -flick.content-y + root.origin : root.origin + root.caret-y;
@@ -518,7 +543,7 @@ export component Editor inherits Rectangle {
             font-size: root.font-size;
             key-pressed(event) => {
                 if event.text == Key.Menu {
-                    menu.show({ x: root.gutter + self.x + flick.content-x, y: self.y + self.height + flick.content-y });
+                    root.open-menu(root.gutter + self.x + flick.content-x, self.y + self.height + flick.content-y);
                     return accept;
                 }
                 if event.text == Key.Control || event.text == Key.ControlR {
@@ -542,6 +567,14 @@ export component Editor inherits Rectangle {
                         root.complete-dismiss();
                         return accept;
                     }
+                }
+                if root.leaving && (event.text == Key.Tab || event.text == Key.Backtab) {
+                    root.leaving = false;
+                    return reject;
+                }
+                // Shift alone comes before Shift+Tab.
+                if event.text != Key.Shift && event.text != Key.ShiftR {
+                    root.leaving = root.tab-leaves && event.text == Key.Escape;
                 }
                 if root.key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) {
                     return accept;
@@ -571,7 +604,7 @@ export component Editor inherits Rectangle {
             background: Palette.alternate-background;
             border-width: 1px;
             border-color: Palette.foreground.with-alpha(0.3);
-            border-radius: Family.control-radius;
+            border-radius: Kit.control-radius;
             clip: true;
             TouchArea { }
             for label[i] in root.completions: Rectangle {
@@ -580,7 +613,7 @@ export component Editor inherits Rectangle {
                 y: 1px + (i - root.completion-top) * root.line-height;
                 width: parent.width - 2px;
                 height: root.line-height;
-                background: i == root.completion-index ? Family.selected
+                background: i == root.completion-index ? Kit.selected
                     : item.has-hover ? Palette.foreground.with-alpha(0.07) : transparent;
                 if i == root.completion-index: Rectangle {
                     x: 0px;
@@ -603,10 +636,14 @@ export component Editor inherits Rectangle {
                     stroke-line-cap: round;
                     stroke-line-join: round;
                 }
-                if self.kind >= 2: FileIcon {
+                if self.kind >= 2 && self.kind - 2 < root.kind-icons.length: Image {
                     x: root.char-width - 3px;
                     y: (parent.height - self.height) / 2;
-                    kind: parent.kind - 2;
+                    width: 20px;
+                    height: 20px;
+                    source: root.kind-icons[parent.kind - 2];
+                    colorize: root.kind-colors[parent.kind - 2];
+                    image-fit: contain;
                 }
                 Text {
                     x: root.char-width + (parent.kind == 0 ? 0px : 20px);
@@ -642,7 +679,7 @@ export component Editor inherits Rectangle {
             horizontal-alignment: right;
             text: "\{g.line}";
             // Dim, so the numbers do not compete with the text; the caret's line stands out.
-            color: g.line == root.caret-line ? Palette.foreground : Palette.foreground.with-alpha(Family.dark ? 0.5 : 0.6);
+            color: g.line == root.caret-line ? Palette.foreground : Palette.foreground.with-alpha(Kit.dark ? 0.5 : 0.6);
             font-family: root.font-family;
             font-size: root.font-size;
             wrap: no-wrap;
@@ -660,41 +697,6 @@ export component Editor inherits Rectangle {
             MenuItem { title: @tr("Paste"); activated => { root.shortcut("v", false); } }
             MenuSeparator { }
             MenuItem { title: @tr("Select all"); activated => { root.shortcut("a", false); } }
-            MenuSeparator { }
-            MenuItem { title: @tr("Sort lines"); enabled: root.has-selection; activated => { root.run("sort"); } }
-            Menu {
-                title: @tr("Change case");
-                MenuItem { title: @tr("Uppercase"); activated => { root.run("upper"); } }
-                MenuItem { title: @tr("Lowercase"); activated => { root.run("lower"); } }
-                MenuItem { title: @tr("Title case"); activated => { root.run("title"); } }
-                MenuItem { title: @tr("Sentence case"); activated => { root.run("sentence"); } }
-                MenuItem { title: @tr("Toggle case"); activated => { root.run("toggle"); } }
-            }
-            if root.markdown: Menu {
-                title: @tr("Markdown");
-                // The menu bar's Markdown menu has the same entries in this order.
-                MenuItem { title: @tr("Bold"); activated => { root.shortcut("b", false); } }
-                MenuItem { title: @tr("Italic"); activated => { root.shortcut("i", false); } }
-                MenuItem { title: @tr("Link"); activated => { root.run("link"); } }
-                MenuItem { title: @tr("Code block"); activated => { root.run("code"); } }
-                Menu {
-                    title: @tr("Alert");
-                    MenuItem { title: @tr("Note"); activated => { root.run("note"); } }
-                    MenuItem { title: @tr("Important"); activated => { root.run("important"); } }
-                    MenuItem { title: @tr("Warning"); activated => { root.run("warning"); } }
-                    MenuItem { title: @tr("Tip"); activated => { root.run("tip"); } }
-                }
-                MenuItem { title: @tr("Numbered list"); activated => { root.run("numbered"); } }
-                MenuItem { title: @tr("Bulleted list"); activated => { root.run("bullets"); } }
-                MenuSeparator { }
-                MenuItem { title: @tr("Align table"); activated => { root.run("align"); } }
-                MenuItem { title: @tr("Compact table"); activated => { root.run("compact"); } }
-                MenuItem { title: @tr("CSV/TSV to table"); enabled: root.has-selection; activated => { root.run("convert"); } }
-                MenuSeparator { }
-                // Ctrl+Shift+I: what a save does with the preference on, asked for by hand.
-                MenuItem { title: @tr("Format Markdown"); activated => { root.shortcut("i", true); } }
-                MenuSeparator { }
-                MenuItem { title: @tr("Export as HTML…"); activated => { root.run("export-html"); } }            }
         }
     }
 

@@ -1,12 +1,14 @@
+use code_edit_slint::code_edit::format::{FormatError, Lang};
+use code_edit_slint::keys::{Clipboard, KeyOutcome, ctrl_letter, handle_key, special_key};
 use fastedit_core::{
     buffer::{Stats, selection_stats, stats, words},
     complete,
-    doc::{DiskVersion, Doc, OpenError, SaveError, Tabs, file_name, read_text},
-    editor::{Editor, Key, Mods, RowSpan, Shortcut, Step, Whitespace, split_emoji},
+    doc::{AutoFormat, DiskVersion, Doc, OpenError, SaveError, Tabs, file_name, read_text},
+    editor::{Editor, FrameOpts, Key, MarkdownEditing, Mods, Rect, RowSpan, Step, Whitespace, split_emoji},
     editorconfig,
     highlight::{self, Role},
     html,
-    lint::Problem,
+    lint::{self, Problem},
     markdown,
     project::{self, Hit, Project, TreeStep},
     settings::{FONT_SIZES, Recent, Recovery, Session, Settings},
@@ -58,7 +60,6 @@ use routing::{file_args, open_command, route_arguments};
 use tree::{ask_delete, ask_new, ask_rename, create_row, rename_row, trash_row, trashed, tree_clicked, tree_step};
 
 /// Rows kept above and below the ones in view, so a fast scroll never shows an undrawn row.
-const MARGIN_ROWS: usize = 3;
 /// Two presses this close in time and place are a double click (and a third one a triple click).
 const MULTI_CLICK: Duration = Duration::from_millis(400);
 const LINT_DELAY: Duration = Duration::from_millis(300);
@@ -214,6 +215,21 @@ struct App {
 fn record(app: &mut App, step: Step) {
     if let Some(steps) = &mut app.recording {
         steps.push(step);
+    }
+}
+
+/// Edit → Format document. A macro records it only when it worked.
+fn format_document(app: &mut App, ui: &Main) {
+    let Some(doc) = app.tabs.active() else { return };
+    let tr = ui.global::<Tr>();
+    match doc.editor.format_document() {
+        Ok(()) => {
+            record(app, Step::Action("format".into()));
+            edited(app, ui);
+        }
+        Err(FormatError::Invalid(p)) => notice(ui, tr.invoke_format_invalid(p.detail.into())),
+        Err(FormatError::Unsafe) => notice(ui, tr.invoke_format_unsafe()),
+        Err(FormatError::TooBig) => notice(ui, tr.invoke_format_too_big()),
     }
 }
 
@@ -380,15 +396,21 @@ fn missing(path: &Path) -> bool {
 /// Pushes what the editor holds into the window: the row count, the colored rows in view, the selection and the caret.
 /// Runs after every edit and every change of width or scroll position. `problems` must fit the text as it is now.
 fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem]) {
-    ui.set_total_rows(editor.wrapped().total_rows() as i32);
-    ui.set_max_cols(if ui.get_wrap() {
-        0
-    } else {
-        editor.wrapped().max_line_chars() as i32
-    });
+    let opts = FrameOpts {
+        ligatures: ui.get_ligatures(),
+        whitespace: Whitespace {
+            leading: ui.get_show_leading(),
+            inner: ui.get_show_inner(),
+            trailing: ui.get_show_trailing(),
+            newlines: ui.get_show_newlines(),
+        },
+        wrap: ui.get_wrap(),
+        line_numbers: ui.get_line_numbers(),
+        finding: ui.get_find_open(),
+    };
     let first = ui.get_first_row().max(0) as usize;
-    let count = ui.get_visible_rows().max(0) as usize;
-    let (from, to) = (first.saturating_sub(MARGIN_ROWS), first + count + MARGIN_ROWS);
+    let f = editor.frame(first, ui.get_visible_rows().max(0) as usize, &opts);
+    let (from, to) = (f.from, f.to);
     let span = |s: RowSpan| Span {
         row: s.row as i32,
         col: s.col as i32,
@@ -396,6 +418,34 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem
         role: s.role as i32,
         emoji: s.emoji,
     };
+    let rect = |r: Rect| SelRect {
+        row: r.row as i32,
+        col: r.col as i32,
+        len: r.len as i32,
+    };
+    let rects = |list: Vec<Rect>| model(list.into_iter().map(rect).collect());
+    ui.set_total_rows(f.total_rows as i32);
+    ui.set_max_cols(f.max_cols as i32);
+    ui.set_spans(model(f.spans.into_iter().map(span).collect()));
+    ui.set_marks(model(f.marks.into_iter().map(span).collect()));
+    ui.set_tab_marks(rects(f.tabs));
+    ui.set_brackets(rects(f.brackets));
+    ui.set_matches(rects(f.matches));
+    ui.set_selection(rects(f.selection));
+    ui.set_has_selection(editor.buf.selection().is_some());
+    ui.set_carets(rects(f.carets));
+    ui.set_gutter_rows(model(
+        f.gutter
+            .into_iter()
+            .map(|(row, line)| GutterRow {
+                row: row as i32,
+                line: line as i32,
+            })
+            .collect(),
+    ));
+    ui.set_gutter_digits(f.gutter_digits as i32);
+    ui.set_caret_row(f.caret_row as i32);
+    ui.set_caret_col(f.caret_col as i32);
     let fences = editor.fence_rows(from, to);
     ui.set_fences(model(
         fences
@@ -407,47 +457,10 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem
             })
             .collect(),
     ));
-    let spans = editor.spans(from, to, ui.get_ligatures());
-    ui.set_spans(model(spans.into_iter().map(span).collect()));
-    let show = Whitespace {
-        leading: ui.get_show_leading(),
-        inner: ui.get_show_inner(),
-        trailing: ui.get_show_trailing(),
-        newlines: ui.get_show_newlines(),
-    };
-    // A tab's mark comes as `→` padded to its width: the window draws that one as a line as long.
-    let (tabs, marks): (Vec<_>, Vec<_>) = editor
-        .marks(from, to, show)
-        .into_iter()
-        .partition(|m| m.text.starts_with('→'));
-    ui.set_marks(model(marks.into_iter().map(span).collect()));
-    ui.set_tab_marks(model(
-        tabs.into_iter()
-            .map(|m| SelRect {
-                row: m.row as i32,
-                col: m.col as i32,
-                len: m.text.chars().count() as i32,
-            })
-            .collect(),
-    ));
-    let found = if ui.get_find_open() {
-        editor.matches(from, to)
-    } else {
-        Vec::new()
-    };
     // shortcut: one stat per link in view at every redraw, cache them when a profile shows it.
     let links = path.map(|p| (p, editor.local_links(from, to)));
     let wrapped = editor.wrapped();
-    let sel_rects = |range| {
-        wrapped
-            .selection_rects(range, from, to)
-            .into_iter()
-            .map(|(row, col, len)| SelRect {
-                row: row as i32,
-                col: col as i32,
-                len: len as i32,
-            })
-    };
+    let sel_rects = |range| editor.rects(range, from, to).map(rect);
     let broken: Vec<SelRect> = links
         .into_iter()
         .flat_map(|(doc, links)| {
@@ -478,39 +491,8 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem
     ui.set_lints(model(marks.collect()));
     // The text may have moved under the pointer, as for the link below.
     ui.set_lint_tip("".into());
-    let brackets = editor.bracket_pair().into_iter().flatten();
-    ui.set_brackets(model(brackets.flat_map(|at| sel_rects(at..at + 1)).collect()));
-    ui.set_matches(model(found.into_iter().flat_map(sel_rects).collect()));
     // The text may have moved under the pointer; the next move finds the link again.
     ui.set_hovered(model(Vec::new()));
-    let rects: Vec<SelRect> = editor.buf.selection().into_iter().flat_map(sel_rects).collect();
-    ui.set_selection(model(rects));
-    ui.set_has_selection(editor.buf.selection().is_some());
-    let carets = editor.extra_carets().into_iter().map(|(row, col)| SelRect {
-        row: row as i32,
-        col: col as i32,
-        len: 0,
-    });
-    ui.set_carets(model(carets.collect()));
-    // Only when the preference is on: the first visual row of each line in view gets its number.
-    let (numbers, digits) = if ui.get_line_numbers() {
-        let rows = wrapped
-            .rows(from, to)
-            .filter(|r| r.first)
-            .map(|r| GutterRow {
-                row: r.row as i32,
-                line: r.line as i32 + 1,
-            })
-            .collect();
-        (rows, wrapped.line_count().to_string().len().max(2) as i32)
-    } else {
-        (Vec::new(), 2)
-    };
-    ui.set_gutter_rows(model(numbers));
-    ui.set_gutter_digits(digits);
-    let (row, col) = editor.caret();
-    ui.set_caret_row(row as i32);
-    ui.set_caret_col(col as i32);
 }
 
 /// Writes down the files of the project as soon as they change: a killed session would otherwise lose them.
@@ -613,6 +595,7 @@ fn refresh_bars(app: &mut App, ui: &Main) {
         ui.set_status_ending_from(from as i32);
         ui.set_status_ending_manual(doc.own_eol);
         ui.set_status_editable(!doc.editor.buf.read_only);
+        ui.set_formattable(doc.editor.formattable());
         ui.set_status_legacy(doc.legacy_encoding().is_some());
         ui.set_status_can_convert(doc.can_offer_utf8());
     } else if ui.get_show_recent() {
@@ -687,7 +670,7 @@ fn refresh_editor(app: &mut App, ui: &Main) {
         Some(doc) => {
             show_indent(doc, ui);
             doc.editor.set_cols(cols);
-            let on = ui.get_markdown_lint() && doc.is_markdown();
+            let on = checked(ui, doc);
             if !on {
                 (doc.problems, doc.linted) = (Vec::new(), None);
             }
@@ -709,7 +692,7 @@ fn refresh_editor(app: &mut App, ui: &Main) {
             let here = found
                 .iter()
                 .find(|p| line.contains(&p.range.start) || p.range.start == line.start);
-            let message = here.map(|p| lint_text(ui, p));
+            let message = here.map(|p| lint_text(ui, &doc.syntax_error, p));
             ui.set_lint_message(message.unwrap_or_default().into());
         }
         None => {
@@ -732,9 +715,19 @@ fn refresh_editor(app: &mut App, ui: &Main) {
     }
 }
 
-fn lint_text(ui: &Main, p: &Problem) -> String {
+/// Whether Preferences have the open text checked while it is typed.
+fn checked(ui: &Main, doc: &Doc) -> bool {
+    match doc.editor.format_lang() {
+        Some(Lang::Json) => ui.get_check_json(),
+        Some(Lang::Xml) => ui.get_check_xml(),
+        None => ui.get_markdown_lint() && doc.is_markdown(),
+    }
+}
+
+fn lint_text(ui: &Main, syntax_error: &str, p: &Problem) -> String {
     let message = ui.global::<Tr>().invoke_lint(p.rule.into());
     match p.rule {
+        lint::SYNTAX => syntax_error.to_string(),
         0 => message.to_string(),
         rule => format!("MD{rule:03} {message}"),
     }
@@ -763,7 +756,7 @@ fn hover_lint(ui: &Main, doc: &Doc, row: usize, col: usize) {
     if let Some((p, c)) = found {
         ui.set_lint_tip_row(row as i32);
         ui.set_lint_tip_col(c as i32);
-        ui.set_lint_tip(lint_text(ui, p).into());
+        ui.set_lint_tip(lint_text(ui, &doc.syntax_error, p).into());
     } else {
         ui.set_lint_tip("".into());
     }
@@ -1360,18 +1353,22 @@ fn list_in_project(app: &mut App, ui: &Main, path: &Path) {
 }
 
 /// Tells every tab what Preferences say now; call it before anything that saves.
-fn set_lint(app: &mut App, ui: &Main) {
-    let on = ui.get_markdown_lint();
+fn set_auto_format(app: &mut App, ui: &Main) {
+    let on = AutoFormat {
+        markdown: ui.get_markdown_format(),
+        json: ui.get_format_json(),
+        xml: ui.get_format_xml(),
+    };
     for i in 0..app.tabs.docs().len() {
         if let Some(doc) = app.tabs.doc_mut(i) {
-            doc.lint = on;
+            doc.auto_format = on;
         }
     }
 }
 
 /// Saves the document `id`. Says why in the notice when it cannot.
 fn save_doc(app: &mut App, ui: &Main, id: u64) -> Saved {
-    set_lint(app, ui);
+    set_auto_format(app, ui);
     let Some(index) = app.tabs.index_of(id) else {
         return Saved::No;
     };
@@ -1558,7 +1555,7 @@ fn answer(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, choice: i32) {
 fn save_all(app: &mut App, ui: &Main) -> bool {
     // Only the tab on screen has to be drawn again, and only when the save tidied it.
     let before = app.tabs.active().map(|d| d.editor.buf.revision());
-    set_lint(app, ui);
+    set_auto_format(app, ui);
     let (written, failed) = app.tabs.save_all();
     if app.tabs.active().map(|d| d.editor.buf.revision()) != before {
         refresh(app, ui);
@@ -1930,7 +1927,7 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             }
         }
         Event::SaveAs { doc, path, close_after } => {
-            set_lint(app, ui);
+            set_auto_format(app, ui);
             let Some(index) = app.tabs.index_of(doc) else { return };
             let result = app.tabs.doc_mut(index).map(|d| d.save_as(&path));
             match result {
@@ -2021,62 +2018,6 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             }
             instance::raise(ui.window());
         }
-    }
-}
-
-/// The editor key a Slint key event stands for, and whether Shift is implied (Shift+Tab arrives as Backtab).
-fn special_key(text: &str) -> Option<(Key, bool)> {
-    let mut chars = text.chars();
-    let c = chars.next().filter(|_| chars.as_str().is_empty())?;
-    let is = |k: SlintKey| c == char::from(k);
-    let key = if is(SlintKey::LeftArrow) {
-        Key::Left
-    } else if is(SlintKey::RightArrow) {
-        Key::Right
-    } else if is(SlintKey::UpArrow) {
-        Key::Up
-    } else if is(SlintKey::DownArrow) {
-        Key::Down
-    } else if is(SlintKey::Home) {
-        Key::Home
-    } else if is(SlintKey::End) {
-        Key::End
-    } else if is(SlintKey::PageUp) {
-        Key::PageUp
-    } else if is(SlintKey::PageDown) {
-        Key::PageDown
-    } else if is(SlintKey::Backspace) {
-        Key::Backspace
-    } else if is(SlintKey::Delete) {
-        Key::Delete
-    } else if is(SlintKey::Return) {
-        Key::Enter
-    } else if is(SlintKey::Tab) {
-        Key::Tab
-    } else if is(SlintKey::Backtab) {
-        return Some((Key::Tab, true));
-    } else {
-        return None;
-    };
-    Some((key, false))
-}
-
-/// The letter of a Ctrl+letter, lower case. Some platforms report it as a control code (Ctrl+A is U+0001).
-fn ctrl_letter(text: &str) -> Option<char> {
-    let mut chars = text.chars();
-    let c = chars.next().filter(|_| chars.as_str().is_empty())?;
-    // A modifier pressed alone arrives in the same range: right Control would read as V and paste.
-    use SlintKey::{Alt, AltGr, CapsLock, Control, ControlR, Meta, MetaR, Shift, ShiftR};
-    if [Shift, ShiftR, Control, ControlR, Alt, AltGr, CapsLock, Meta, MetaR]
-        .map(char::from)
-        .contains(&c)
-    {
-        return None;
-    }
-    match c {
-        '\u{1}'..='\u{1a}' => Some((b'a' + c as u8 - 1) as char),
-        c if c.is_alphabetic() => c.to_lowercase().next(),
-        _ => None,
     }
 }
 
@@ -2236,6 +2177,11 @@ fn main() {
     ui.set_restore_tabs(settings.restore_tabs);
     ui.set_menu_bar(settings.menu_bar);
     ui.set_markdown_lint(settings.markdown_lint);
+    ui.set_check_json(settings.check_json);
+    ui.set_check_xml(settings.check_xml);
+    ui.set_markdown_format(settings.markdown_format.unwrap_or(settings.markdown_lint));
+    ui.set_format_json(settings.format_json);
+    ui.set_format_xml(settings.format_xml);
     ui.set_auto_reload(settings.auto_reload);
     ui.set_use_editorconfig(settings.editorconfig);
     // Before any file is opened.
@@ -2446,55 +2392,28 @@ fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
         let (weak, app) = (weak.clone(), app.clone());
         move |text, ctrl, shift, alt| {
             let ui = weak.unwrap();
-            let mut mods = Mods { ctrl, shift, alt };
             // What to do once the state is no longer borrowed: both of these come back into Rust through `typed`.
-            let mut clipboard = None;
-            {
+            let clipboard = {
                 let mut a = app.borrow_mut();
                 let recording = a.recording.is_some();
                 let Some(doc) = a.tabs.active() else { return false };
                 let ed = &mut doc.editor;
                 ed.set_by_lines(recording);
-                let step;
-                if text.starts_with(char::from(SlintKey::Escape)) && !ctrl && !alt {
-                    if !ed.single_caret() {
-                        return false;
-                    }
-                    step = Some(Step::Action("single-caret".into()));
-                } else if let Some((key, implied_shift)) = special_key(&text) {
-                    mods.shift |= implied_shift;
-                    if !ed.key(key, mods, ui.get_visible_rows().max(0) as usize) {
-                        return false;
-                    }
-                    step = Some(Step::Key(key, mods));
-                } else if ctrl && !alt {
-                    let letter = if text == "/" { Some('/') } else { ctrl_letter(&text) };
-                    let Some(letter) = letter else { return false };
-                    step = match ed.shortcut(letter, shift) {
-                        Shortcut::Ignored => return false,
-                        Shortcut::Copy(s) => {
-                            clipboard = Some(Some(s));
-                            Some(Step::Shortcut(letter, shift))
-                        }
-                        // Recorded when its text arrives.
-                        Shortcut::Paste => {
-                            clipboard = Some(None);
-                            None
-                        }
-                        Shortcut::Handled => Some(Step::Shortcut(letter, shift)),
-                    };
-                } else {
-                    // Text: let it through to the hidden input, which hands it back as `typed`.
+                let page_rows = ui.get_visible_rows().max(0) as usize;
+                // Anything else is text: let it through to the hidden input, which hands it back as `typed`.
+                let KeyOutcome::Used { step, clipboard } = handle_key(ed, &text, Mods { ctrl, shift, alt }, page_rows)
+                else {
                     return false;
-                }
+                };
                 if let Some(step) = step {
                     record(&mut a, step);
                 }
                 edited(&mut a, &ui);
-            }
+                clipboard
+            };
             match clipboard {
-                Some(Some(s)) => ui.invoke_copy_text(s.into()),
-                Some(None) => {
+                Some(Clipboard::Copy(s)) => ui.invoke_copy_text(s.into()),
+                Some(Clipboard::Paste) => {
                     app.borrow_mut().pasting = true;
                     ui.invoke_paste();
                     // An empty clipboard types nothing.
@@ -2534,6 +2453,7 @@ fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
                 "file-type" => types_open(&mut a, &ui),
                 "stats" => ask_stats(&mut a, &ui),
                 "export-html" => ask_export(&mut a, &ui),
+                "format" => format_document(&mut a, &ui),
                 name => {
                     if let Some(doc) = a.tabs.active() {
                         doc.editor.action(name);
@@ -2628,9 +2548,8 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
         move || {
             let Ok(mut a) = app.try_borrow_mut() else { return };
             let ui = weak.unwrap();
-            if ui.get_markdown_lint()
-                && let Some(doc) = a.tabs.active()
-                && doc.is_markdown()
+            if let Some(doc) = a.tabs.active()
+                && checked(&ui, doc)
             {
                 relint(doc);
             }
@@ -2699,6 +2618,10 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
             match ctrl_letter(&text) {
                 Some('e') if shift => problems_open(&mut a, &ui),
                 Some('e') => quick_open(&mut a, &ui, ""),
+                // JSON and XML only: in Markdown it goes on to the editor, which formats that.
+                Some('i') if shift && a.tabs.active().is_some_and(|d| !d.view && d.editor.formattable()) => {
+                    format_document(&mut a, &ui)
+                }
                 Some('p') if shift => quick_open(&mut a, &ui, ">"),
                 Some('h') if shift && text != "\u{8}" => headings_open(&mut a, &ui),
                 Some('f') if shift => grep_open(&mut a, &ui),
@@ -3239,45 +3162,11 @@ mod tests {
     }
 
     #[test]
-    fn slint_keys_map_to_editor_keys_and_shift_tab_implies_shift() {
-        assert_eq!(
-            special_key(&String::from(char::from(SlintKey::LeftArrow))),
-            Some((Key::Left, false))
-        );
-        assert_eq!(
-            special_key(&String::from(char::from(SlintKey::Backtab))),
-            Some((Key::Tab, true))
-        );
-        assert_eq!(
-            special_key(&String::from(char::from(SlintKey::Return))),
-            Some((Key::Enter, false))
-        );
-        // Text is not a key: it goes to the hidden input.
-        assert_eq!(special_key("a"), None);
-        assert_eq!(special_key("ab"), None);
-        assert_eq!(special_key(""), None);
-    }
-
-    #[test]
     fn only_a_one_line_selection_fills_the_find_box() {
         assert_eq!(find_seed("two words"), Some("two words"));
         assert_eq!(find_seed("a whole line\n"), Some("a whole line"));
         assert_eq!(find_seed("a\nb"), None);
         assert_eq!(find_seed("\n"), None);
-    }
-
-    #[test]
-    fn ctrl_letters_arrive_as_a_letter_or_as_a_control_code() {
-        assert_eq!(ctrl_letter("v"), Some('v'));
-        assert_eq!(ctrl_letter("V"), Some('v'));
-        assert_eq!(ctrl_letter("\u{1}"), Some('a'));
-        assert_eq!(ctrl_letter("\u{1a}"), Some('z'));
-        assert_eq!(ctrl_letter("1"), None);
-        assert_eq!(ctrl_letter("ab"), None);
-        // A modifier on its own is not a letter.
-        for key in [SlintKey::Shift, SlintKey::Control, SlintKey::ControlR, SlintKey::Meta] {
-            assert_eq!(ctrl_letter(&String::from(char::from(key))), None);
-        }
     }
 
     #[test]

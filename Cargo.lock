@@ -606,6 +606,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "code-edit"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde_json",
+ "syntect",
+ "unicode-linebreak",
+ "unicode-width",
+]
+
+[[package]]
+name = "code-edit-slint"
+version = "0.4.0"
+dependencies = [
+ "code-edit",
+ "slint",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1019,6 +1038,7 @@ name = "fastedit"
 version = "0.4.0"
 dependencies = [
  "base64",
+ "code-edit-slint",
  "fastedit-core",
  "image-webp",
  "percent-encoding",
@@ -1033,15 +1053,13 @@ dependencies = [
 name = "fastedit-core"
 version = "0.4.0"
 dependencies = [
+ "code-edit",
  "ignore",
  "percent-encoding",
  "pulldown-cmark",
  "rustix 1.1.6",
  "serde",
- "syntect",
  "toml",
- "unicode-linebreak",
- "unicode-width",
 ]
 
 [[package]]

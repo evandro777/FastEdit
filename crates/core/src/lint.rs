@@ -22,7 +22,10 @@ pub struct Problem {
 /// at a time and kept only when the document still parses to the same thing.
 const CHECKED: [u16; 9] = [3, 4, 5, 7, 29, 30, 35, 49, 50];
 
-const MAX_BYTES: usize = 1024 * 1024;
+pub const MAX_BYTES: usize = 1024 * 1024;
+
+/// The `rule` of a JSON or XML parser error; markdownlint's numbers stay far below. Its message is `Doc::syntax_error`.
+pub const SYNTAX: u16 = u16::MAX;
 
 // What a line is part of.
 const CODE: u8 = 1;

@@ -1,0 +1,16 @@
+[package]
+name = "code-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The text, soft wrap, highlighting and editing rules of a code editor, without a window"
+
+[dependencies]
+roxmltree = "0.21"
+# `arbitrary_precision`: a long or huge number is valid JSON, and the formatter only has to copy it.
+serde_json = { version = "1", features = ["arbitrary_precision"] }
+syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-fancy", "parsing"] }
+unicode-linebreak = "0.1"
+unicode-width = "0.2"

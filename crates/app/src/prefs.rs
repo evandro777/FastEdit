@@ -56,6 +56,13 @@ pub(super) fn wire(
                 s.markdown_lint = ui.get_markdown_lint();
                 refresh_editor(&mut app.borrow_mut(), &ui);
             }
+            // Read at each save, so nothing on screen changes.
+            s.markdown_format = Some(ui.get_markdown_format());
+            (s.format_json, s.format_xml) = (ui.get_format_json(), ui.get_format_xml());
+            if (s.check_json, s.check_xml) != (ui.get_check_json(), ui.get_check_xml()) {
+                (s.check_json, s.check_xml) = (ui.get_check_json(), ui.get_check_xml());
+                refresh_editor(&mut app.borrow_mut(), &ui);
+            }
             s.limit_editor_width = ui.get_limit_editor_width();
             s.limit_width = ui.get_limit_width();
             s.markdown_width = ui.get_markdown_width().max(1) as u32;

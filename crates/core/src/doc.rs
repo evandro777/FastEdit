@@ -15,12 +15,13 @@ use std::{
 
 use crate::{
     buffer::normalize,
-    editor::{Editor, is_markdown_name},
+    editor::{Editor, MarkdownEditing, is_markdown_name, new_editor},
     editorconfig::{Style, style_for},
     files::backup_path,
     lint::Problem,
     settings::DEFAULT_FILE_MB,
 };
+use code_edit::format::{self, Lang, ProblemKind};
 
 /// The search in all files and the link completion skip bigger files: they read on every key, so the preference
 /// for opening does not apply to them.
@@ -388,6 +389,14 @@ pub enum Recovered {
     Refused,
 }
 
+/// Which kinds of file a save formats.
+#[derive(Default, Clone, Copy)]
+pub struct AutoFormat {
+    pub markdown: bool,
+    pub json: bool,
+    pub xml: bool,
+}
+
 pub struct Doc {
     pub editor: Editor,
     pub path: Option<PathBuf>,
@@ -425,12 +434,14 @@ pub struct Doc {
     pub pinned: bool,
     /// The offer to convert to UTF-8 was dismissed.
     pub noted: bool,
-    /// Preferences: a save of a Markdown file fixes what the lint can.
-    pub lint: bool,
+    /// Preferences: what a save formats.
+    pub auto_format: AutoFormat,
     /// What the last `relint` found, and the revision and indent it was found with. The ranges are only good for that
     /// revision.
     pub problems: Vec<Problem>,
     pub linted: Option<(u64, usize)>,
+    /// The parser's message for the `lint::SYNTAX` problem.
+    pub syntax_error: String,
     /// What `.editorconfig` said when last read.
     pub rules: Style,
     /// Picked by hand and not the default: kept over `.editorconfig` and the rest.
@@ -467,7 +478,7 @@ pub fn file_name(path: &Path) -> String {
 impl Doc {
     /// A new text. It is Markdown until it is saved under another name.
     pub fn untitled(cols: usize) -> Self {
-        let mut editor = Editor::new("", cols);
+        let mut editor = new_editor("", cols);
         editor.set_name("untitled.md");
         Self {
             editor,
@@ -489,9 +500,10 @@ impl Doc {
             view: false,
             pinned: false,
             noted: false,
-            lint: false,
+            auto_format: AutoFormat::default(),
             problems: Vec::new(),
             linted: None,
+            syntax_error: String::new(),
             rules: Style::default(),
             own_indent: false,
             own_eol: false,
@@ -725,7 +737,7 @@ impl Doc {
     fn from_bytes(path: &Path, meta: &fs::Metadata, bytes: Vec<u8>, cols: usize) -> Self {
         let hash = disk_hash(&bytes);
         let file = contents(bytes);
-        let mut editor = Editor::new(&file.text, cols);
+        let mut editor = new_editor(&file.text, cols);
         editor.set_name(&file_name(path));
         editor.buf.read_only = file.read_only;
         let mut doc = Self {
@@ -751,8 +763,14 @@ impl Doc {
         (self.editor.buf.revision(), self.editor.indent())
     }
 
-    /// `missing` says whether a link target names no file; each such link is a problem of rule 0.
+    /// `missing` says whether a link target names no file; each such link is a problem of rule 0. A JSON or XML text
+    /// gets its parser's first error instead.
     pub fn relint(&mut self, missing: impl Fn(&str) -> bool) {
+        if let Some(lang) = self.editor.format_lang() {
+            self.problems = self.syntax_problem(lang).into_iter().collect();
+            self.linted = Some(self.lint_key());
+            return;
+        }
         let text = self.editor.buf.text();
         let mut problems = crate::lint::check(text, self.editor.indent());
         let broken = crate::lint::local_links(text).into_iter().filter(|(_, t)| missing(t));
@@ -764,6 +782,30 @@ impl Doc {
         problems.sort_by_key(|p| p.range.start);
         self.problems = problems;
         self.linted = Some(self.lint_key());
+    }
+
+    /// An empty text is not an error yet, a read-only one cannot be mended and XML with a DTD cannot be checked.
+    fn syntax_problem(&mut self, lang: Lang) -> Option<Problem> {
+        let text = self.editor.buf.text();
+        if self.editor.buf.read_only || text.len() > crate::lint::MAX_BYTES || text.trim().is_empty() {
+            return None;
+        }
+        let error = format::check(text, lang).err().filter(|e| e.kind != ProblemKind::Dtd)?;
+        // One character is marked. The end of the text or of a line has none to show: the last one before it is.
+        let at = match text[error.offset..].chars().next() {
+            Some(c) if c != '\n' => error.offset,
+            _ => {
+                let before = text[..error.offset].trim_end();
+                before.char_indices().next_back().map_or(0, |(i, _)| i)
+            }
+        };
+        let end = at + text[at..].chars().next().map_or(0, char::len_utf8);
+        self.syntax_error = error.detail;
+        Some(Problem {
+            range: at..end,
+            rule: crate::lint::SYNTAX,
+            fix: Vec::new(),
+        })
     }
 
     /// The file name, or empty for an untitled text (the window says "Untitled" in the person's language).
@@ -963,8 +1005,17 @@ impl Doc {
         // Read at each save, so a changed `.editorconfig` counts. The fixes are edits: the screen shows what is saved.
         let style = style_for(path);
         // By the name being written, not the one on the tab: Save As may change the kind of file.
-        if self.lint && is_markdown_name(&file_name(path)) {
+        let name = file_name(path);
+        if self.auto_format.markdown && is_markdown_name(&name) {
             self.editor.format_markdown();
+        }
+        let lang = Editor::lang_for(&name).filter(|lang| match lang {
+            Lang::Json => self.auto_format.json,
+            Lang::Xml => self.auto_format.xml,
+        });
+        if let Some(lang) = lang {
+            // A text that cannot be formatted is saved as it is: the check marks why.
+            let _ = self.editor.format_as(lang);
         }
         self.editor.tidy(style.trim, style.final_newline);
         // A hand pick belongs to this file: Save As to another follows that one's rules.
@@ -2051,6 +2102,76 @@ mod tests {
         doc.editor.insert("!");
         doc.save().unwrap();
         assert_eq!(fs::read_to_string(d.join("note.md")).unwrap(), "hello!");
+    }
+
+    #[test]
+    fn json_and_xml_are_checked_for_the_first_error_only() {
+        let (done, loaded) = std::sync::mpsc::channel();
+        crate::highlight::load_in_background(move || done.send(()).unwrap());
+        loaded.recv().unwrap();
+        let marked = |name: &str, text: &str| {
+            let mut doc = Doc::untitled(80);
+            doc.editor.load(text);
+            doc.set_type(name);
+            doc.relint(|_| false);
+            // Current even with nothing found, or the window would check again for ever.
+            assert_eq!(doc.linted, Some(doc.lint_key()), "{text}");
+            assert!(doc.problems.len() <= 1);
+            doc.problems.first().map(|p| {
+                assert_eq!(p.rule, crate::lint::SYNTAX);
+                assert!(!doc.syntax_error.is_empty());
+                text[p.range.clone()].to_string()
+            })
+        };
+        assert_eq!(marked("a.json", "{\"é\" 1}").as_deref(), Some("1"));
+        assert_eq!(marked("a.json", "{\"a\":1,\n}").as_deref(), Some("}"));
+        // Nothing to underline where the parser stopped: the last character before it is.
+        assert_eq!(marked("a.json", "{\"a\":\n").as_deref(), Some(":"));
+        assert_eq!(marked("a.json", "[\"x\n\"]").as_deref(), Some("x"));
+        assert_eq!(marked("a.xml", "<a>\n</b>").as_deref(), Some("<"));
+        for (name, text) in [
+            ("a.json", "// c\n[1]\n"),
+            ("a.json", " \n"),
+            ("a.xml", ""),
+            ("a.xml", "<!DOCTYPE a><a>"),
+            ("a.xml", "<a/>"),
+        ] {
+            assert_eq!(marked(name, text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_save_formats_only_the_kinds_asked_for() {
+        let (done, loaded) = std::sync::mpsc::channel();
+        crate::highlight::load_in_background(move || done.send(()).unwrap());
+        loaded.recv().unwrap();
+        let d = dir("auto-format");
+        let on = AutoFormat {
+            markdown: false,
+            json: true,
+            xml: true,
+        };
+        let saved = |name: &str, text: &str, auto_format: AutoFormat| {
+            // Typed as plain text, then saved under another name: the name written decides.
+            let mut doc = Doc::untitled(80);
+            doc.set_type("a.txt");
+            doc.editor.load(text);
+            doc.auto_format = auto_format;
+            doc.save_as(&d.join(name)).unwrap();
+            fs::read_to_string(d.join(name)).unwrap()
+        };
+        assert_eq!(saved("a.json", "[1]\n", on), "[\n    1\n]\n");
+        assert_eq!(saved("a.xml", "<a><b/></a>", on), "<a>\n    <b/>\n</a>");
+        assert_eq!(saved("off.json", "[1]", AutoFormat::default()), "[1]");
+        assert_eq!(saved("off.xml", "<a><b/></a>", AutoFormat::default()), "<a><b/></a>");
+        // Left byte for byte: broken, and not safe to re-indent.
+        for (name, text) in [("bad.json", "[1,]"), ("mixed.xml", "<a>hi <b/></a>")] {
+            assert_eq!(saved(name, text, on), text);
+        }
+        assert_eq!(saved("a.txt", "[1]", on), "[1]");
+        let markdown = AutoFormat { markdown: true, ..on };
+        assert_eq!(saved("a.md", "# T\ntext", markdown), "# T\n\ntext\n");
+        assert_eq!(saved("off.md", "# T\ntext", on), "# T\ntext");
     }
 
     #[test]

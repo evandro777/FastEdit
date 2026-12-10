@@ -18,9 +18,13 @@ pub(super) fn problems_list(app: &mut App, ui: &Main, query: &str) {
     let mut items = Vec::new();
     if let Some(doc) = app.tabs.active() {
         for p in &doc.problems {
-            let message = tr.invoke_lint(p.rule.into());
+            let message = match p.rule {
+                lint::SYNTAX => doc.syntax_error.as_str().into(),
+                rule => tr.invoke_lint(rule.into()),
+            };
             // A missing file is named by its target instead of a rule number.
             let code = match p.rule {
+                lint::SYNTAX => doc.editor.language().unwrap_or_default().to_string(),
                 0 => doc.editor.buf.text()[p.range.clone()].to_string(),
                 rule => format!("MD{rule:03}"),
             };

@@ -2,12 +2,12 @@ import { AlertIcon, CloseButton, DangerButton, FilterBar, Icon, IconButton, Menu
 import { AboutCard, PrefRow } from "about.slint";
 import { Button, ComboBox, LineEdit, Palette, ScrollView, SpinBox, Switch, TextEdit } from "std-widgets.slint";
 import { Dialog } from "dialog.slint";
-import { Editor, GutterRow, SelRect, Span } from "editor.slint";
+import { Editor, GutterRow, SelRect, Span } from "@code-edit/editor.slint";
 import { MarkdownView, TableCell, TableRow, ViewBlock } from "mdview.slint";
 import { Family } from "family.slint";
 import { NameRun, QuickItem, QuickMode, QuickOpen } from "quickopen.slint";
 import { FindBar } from "find.slint";
-import { FileIcon } from "fileicon.slint";
+import { FileGlyphs, FileIcon } from "fileicon.slint";
 import { Divider } from "divider.slint";
 import { Sidebar, SidebarToggle, TreeItem } from "sidebar.slint";
 import { AppMenuBar, BarItem, BarMenu } from "menubar.slint";
@@ -218,6 +218,9 @@ export global Tr {
     public pure function disk-not-file(name: string) -> string { return @tr("{} is no longer a regular file.", name); }
     public pure function disk-unreadable(name: string, why: string) -> string { return @tr("Could not reload {}: {}", name, why); }
     public pure function read-only(name: string) -> string { return @tr("{} is read-only, so it was not saved.", name); }
+    public pure function format-invalid(why: string) -> string { return @tr("Not formatted: {}", why); }
+    public pure function format-unsafe() -> string { return @tr("Not formatted: re-indenting this XML could change what it says."); }
+    public pure function format-too-big() -> string { return @tr("Not formatted: the text is too large."); }
     public pure function save-first(name: string) -> string { return @tr("{} has no name yet. Save it first.", name); }
     public pure function also-open(name: string) -> string { return @tr("{} is also open in another tab with unsaved changes.", name); }
     public pure function unsaved(name: string) -> string { return @tr("{} has unsaved changes", name); }
@@ -291,6 +294,29 @@ export global Tr {
     public pure function discard-all() -> string { return @tr("Discard all"); }
 }
 
+// One language's preferences; every group has the same two switches first, and its own rows go after them.
+component LanguageGroup inherits VerticalLayout {
+    in property <string> name;
+    in-out property <bool> check;
+    in-out property <bool> format;
+    // Tighter than other pages' rows, so the whole page fits the default window.
+    spacing: Family.gap-m;
+
+    Text { text: root.name; font-size: Family.title; font-weight: Family.section-weight; }
+    PrefRow {
+        height: Family.control-height;
+        label: @tr("Check while typing");
+        // The visible label repeats in every group.
+        Switch { checked <=> root.check; accessible-label: root.name + ": " + @tr("Check while typing"); }
+    }
+    PrefRow {
+        height: Family.control-height;
+        label: @tr("Format on save");
+        Switch { checked <=> root.format; accessible-label: root.name + ": " + @tr("Format on save"); }
+    }
+    @children
+}
+
 component SettingsDialog inherits Dialog {
     // 0 follows the system, 1 light, 2 dark (settings.theme).
     in-out property <int> color-scheme-index;
@@ -313,6 +339,11 @@ component SettingsDialog inherits Dialog {
     in-out property <bool> restore-tabs;
     in-out property <bool> menu-bar;
     in-out property <bool> markdown-lint;
+    in-out property <bool> check-json;
+    in-out property <bool> check-xml;
+    in-out property <bool> markdown-format;
+    in-out property <bool> format-json;
+    in-out property <bool> format-xml;
     in-out property <bool> auto-reload;
     in-out property <bool> use-editorconfig;
     in-out property <int> max-file-mb;
@@ -322,7 +353,7 @@ component SettingsDialog inherits Dialog {
     in-out property <bool> limit-width;
     in-out property <int> markdown-width;
     in-out property <bool> limit-editor-width;
-    // The page on screen: 0 general, 1 editor, 2 Markdown, 3 files, 4 whitespace.
+    // The page on screen: 0 general, 1 editor, 2 languages, 3 files, 4 whitespace.
     in-out property <int> tab;
     callback show-about();
     // Five tabs do not fit the usual card.
@@ -336,15 +367,15 @@ component SettingsDialog inherits Dialog {
     Text { text: @tr("Preferences"); font-size: Family.page-title; font-weight: Family.page-weight; }
     // One list was taller than the window. The pages are only hidden; the card fits the one shown and keeps the top
     // of the tallest, so the tabs do not move under the pointer.
-    property <length> tallest: max(general.preferred-height, editing.preferred-height, markdown.preferred-height, files.preferred-height, whitespace.preferred-height);
+    property <length> tallest: max(general.preferred-height, editing.preferred-height, languages.preferred-height, files.preferred-height, whitespace.preferred-height);
     property <length> shown: root.tab == 0 ? general.preferred-height
         : root.tab == 1 ? editing.preferred-height
-        : root.tab == 2 ? markdown.preferred-height
+        : root.tab == 2 ? languages.preferred-height
         : root.tab == 3 ? files.preferred-height
         : whitespace.preferred-height;
     spare-height: root.tallest - root.shown;
     TabBar {
-        for name[i] in [@tr("General"), @tr("Editor"), "Markdown", @tr("Files"), @tr("Whitespace")]: TabItem {
+        for name[i] in [@tr("General"), @tr("Editor"), @tr("Languages"), @tr("Files"), @tr("Whitespace")]: TabItem {
             title: name;
             active: i == root.tab;
             clicked => { root.tab = i; }
@@ -457,59 +488,61 @@ component SettingsDialog inherits Dialog {
                 }
             }
         }
-        markdown := VerticalLayout {
+        languages := VerticalLayout {
             padding-right: pages.bar-room;
             visible: root.tab == 2;
             y: 0px;
             alignment: start;
-            spacing: 12px;
-            VerticalLayout {
-                PrefRow {
-                    height: Family.control-height;
-                    label: @tr("Lint and format Markdown");
-                    Switch { checked <=> root.markdown-lint; }
-                }
-                Text {
-                    text: @tr("Fixes are made when you save.");
-                    font-size: Family.caption;
-                    color: Family.muted;
-                    wrap: word-wrap;
-                }
+            spacing: Family.gap-xl;
+            LanguageGroup {
+                name: "JSON";
+                check <=> root.check-json;
+                format <=> root.format-json;
             }
-            VerticalLayout {
-                PrefRow {
-                    height: Family.control-height;
-                    label: @tr("Limit Markdown width");
-                    Switch { checked <=> root.limit-width; }
-                }
-                Text {
-                    text: @tr("Applies to the preview and HTML export.");
-                    font-size: Family.caption;
-                    color: Family.muted;
-                    wrap: word-wrap;
-                }
+            LanguageGroup {
+                name: "XML";
+                check <=> root.check-xml;
+                format <=> root.format-xml;
             }
-            VerticalLayout {
+            LanguageGroup {
+                name: "Markdown";
+                check <=> root.markdown-lint;
+                format <=> root.markdown-format;
+                VerticalLayout {
+                    PrefRow {
+                        height: Family.control-height;
+                        label: @tr("Limit width");
+                        Switch { checked <=> root.limit-width; }
+                    }
+                    Text {
+                        text: @tr("Applies to the preview and HTML export.");
+                        font-size: Family.caption;
+                        color: Family.muted;
+                        wrap: word-wrap;
+                    }
+                }
+                VerticalLayout {
+                    PrefRow {
+                        height: Family.control-height;
+                        label: @tr("Limit width while editing");
+                        Switch { checked <=> root.limit-editor-width; }
+                    }
+                    Text {
+                        text: @tr("Needs word wrap.");
+                        font-size: Family.caption;
+                        color: Family.muted;
+                        wrap: word-wrap;
+                    }
+                }
                 PrefRow {
-                    height: Family.control-height;
-                    label: @tr("Limit Markdown width while editing");
-                    Switch { checked <=> root.limit-editor-width; }
-                }
-                Text {
-                    text: @tr("Needs word wrap.");
-                    font-size: Family.caption;
-                    color: Family.muted;
-                    wrap: word-wrap;
-                }
-            }
-            PrefRow {
-                label: @tr("Width (characters)");
-                SpinBox {
-                    width: Family.control-width;
-                    enabled: root.limit-width || root.limit-editor-width;
-                    minimum: 20;
-                    maximum: 400;
-                    value <=> root.markdown-width;
+                    label: @tr("Width (characters)");
+                    SpinBox {
+                        width: Family.control-width;
+                        enabled: root.limit-width || root.limit-editor-width;
+                        minimum: 20;
+                        maximum: 400;
+                        value <=> root.markdown-width;
+                    }
                 }
             }
         }
@@ -874,6 +907,8 @@ export component Main inherits Window {
     in property <string> status-line-ending;
     // False for a read-only text: its encoding and line ending are then facts, not buttons.
     in property <bool> status-editable;
+    // An editable JSON or XML text.
+    in property <bool> formattable;
     in property <bool> status-legacy;
     in property <bool> status-can-convert;
     // What Tab does in the open text.
@@ -1013,6 +1048,11 @@ export component Main inherits Window {
     // The gear at the top right: only when the menu bar (which has Preferences) is hidden and no sidebar header has one.
     private property <bool> corner-gear: !root.menu-bar && !(root.has-project && root.sidebar-visible);
     in-out property <bool> markdown-lint: true;
+    in-out property <bool> check-json: true;
+    in-out property <bool> check-xml: true;
+    in-out property <bool> markdown-format: true;
+    in-out property <bool> format-json;
+    in-out property <bool> format-xml;
     in-out property <bool> auto-reload: true;
     in-out property <bool> use-editorconfig: true;
     in-out property <int> max-file-mb: 10;
@@ -1022,7 +1062,7 @@ export component Main inherits Window {
     in property <int> lint-count;
     in property <int> status-selected-words;
     in property <string> lint-message;
-    in property <[SelRect]> lints <=> editor.lints;
+    in property <[SelRect]> lints <=> editor.warnings;
     callback lint-due();
     callback grep-due();
     callback open-problems();
@@ -1040,7 +1080,7 @@ export component Main inherits Window {
     callback typed(string);
     callback mouse(int, int, int, bool, bool);
     in property <[SelRect]> matches <=> editor.matches;
-    in property <[SelRect]> broken <=> editor.broken;
+    in property <[SelRect]> broken <=> editor.errors;
     in property <[SelRect]> hovered <=> editor.hovered;
     callback layout-changed();
     callback pointer-moved(length, length);
@@ -1160,6 +1200,7 @@ export component Main inherits Window {
                 { title: @tr("Title case"), shortcut: "", kind: 2, key: "title", shift: false, enabled: root.has-doc && !root.viewing },
                 { title: @tr("Sentence case"), shortcut: "", kind: 2, key: "sentence", shift: false, enabled: root.has-doc && !root.viewing },
                 { title: @tr("Toggle case"), shortcut: "", kind: 2, key: "toggle", shift: false, enabled: root.has-doc && !root.viewing },
+                { title: @tr("Format document"), shortcut: "Ctrl+Shift+I", kind: 2, key: "format", shift: false, enabled: root.has-doc && !root.viewing && root.formattable, separator: true },
                 { title: @tr("Record macro"), shortcut: "Ctrl+Shift+R", kind: 0, key: "r", shift: true, enabled: true, checked: root.recording, separator: true },
                 { title: @tr("Play macro"), shortcut: "Ctrl+Shift+L", kind: 0, key: "l", shift: true, enabled: root.play-actions },
                 { title: @tr("Preferences…"), shortcut: "Ctrl+,", kind: 0, key: ",", shift: false, enabled: true, separator: true },
@@ -1317,6 +1358,11 @@ export component Main inherits Window {
     changed sidebar-width => { root.editor-settings-changed(); }
     changed restore-tabs => { root.editor-settings-changed(); }
     changed markdown-lint => { root.editor-settings-changed(); }
+    changed check-json => { root.editor-settings-changed(); }
+    changed check-xml => { root.editor-settings-changed(); }
+    changed markdown-format => { root.editor-settings-changed(); }
+    changed format-json => { root.editor-settings-changed(); }
+    changed format-xml => { root.editor-settings-changed(); }
     changed auto-reload => { root.editor-settings-changed(); }
     changed use-editorconfig => { root.editor-settings-changed(); }
     changed menu-bar => { root.editor-settings-changed(); }
@@ -1730,17 +1776,70 @@ export component Main inherits Window {
                         }
                         layout-changed => { root.layout-changed(); }
                         pointer-moved(x, y) => { root.pointer-moved(x, y); }
-                        markdown: root.can-view;
-                        fences: root.fences;
+                        blocks: root.fences;
                         brackets: root.brackets;
                         covered: root.overlay-open;
-                        lint-tip: root.lint-tip;
-                        lint-tip-row: root.lint-tip-row;
-                        lint-tip-col: root.lint-tip-col;
+                        tip: root.lint-tip;
+                        tip-row: root.lint-tip-row;
+                        tip-col: root.lint-tip-col;
+                        kind-icons: FileGlyphs.glyphs;
+                        kind-colors: FileGlyphs.colors;
                         max-chars: root.can-view && root.limit-editor-width ? root.markdown-width : 0;
                         action(name) => { root.editor-action(name); }
                         complete-pick(i) => { root.complete-pick(i); }
                         complete-dismiss => { root.complete-dismiss(); }
+                        // FastEdit's right-click menu: the picks go the editor's way, so they keep the keyboard on it.
+                        custom-menu: true;
+                        context-menu(x, y) => { text-menu.show({ x: x, y: y }); }
+                        text-menu := ContextMenuArea {
+                            x: 0px;
+                            y: 0px;
+                            width: 0px;
+                            height: 0px;
+                            Menu {
+                                MenuItem { title: @tr("Cut"); activated => { editor.shortcut("x", false); } }
+                                MenuItem { title: @tr("Copy"); activated => { editor.shortcut("c", false); } }
+                                MenuItem { title: @tr("Paste"); activated => { editor.shortcut("v", false); } }
+                                MenuSeparator { }
+                                MenuItem { title: @tr("Select all"); activated => { editor.shortcut("a", false); } }
+                                MenuSeparator { }
+                                MenuItem { title: @tr("Sort lines"); enabled: editor.has-selection; activated => { editor.run("sort"); } }
+                                Menu {
+                                    title: @tr("Change case");
+                                    MenuItem { title: @tr("Uppercase"); activated => { editor.run("upper"); } }
+                                    MenuItem { title: @tr("Lowercase"); activated => { editor.run("lower"); } }
+                                    MenuItem { title: @tr("Title case"); activated => { editor.run("title"); } }
+                                    MenuItem { title: @tr("Sentence case"); activated => { editor.run("sentence"); } }
+                                    MenuItem { title: @tr("Toggle case"); activated => { editor.run("toggle"); } }
+                                }
+                                if root.can-view: Menu {
+                                    title: @tr("Markdown");
+                                    // The menu bar's Markdown menu has the same entries in this order.
+                                    MenuItem { title: @tr("Bold"); activated => { editor.shortcut("b", false); } }
+                                    MenuItem { title: @tr("Italic"); activated => { editor.shortcut("i", false); } }
+                                    MenuItem { title: @tr("Link"); activated => { editor.run("link"); } }
+                                    MenuItem { title: @tr("Code block"); activated => { editor.run("code"); } }
+                                    Menu {
+                                        title: @tr("Alert");
+                                        MenuItem { title: @tr("Note"); activated => { editor.run("note"); } }
+                                        MenuItem { title: @tr("Important"); activated => { editor.run("important"); } }
+                                        MenuItem { title: @tr("Warning"); activated => { editor.run("warning"); } }
+                                        MenuItem { title: @tr("Tip"); activated => { editor.run("tip"); } }
+                                    }
+                                    MenuItem { title: @tr("Numbered list"); activated => { editor.run("numbered"); } }
+                                    MenuItem { title: @tr("Bulleted list"); activated => { editor.run("bullets"); } }
+                                    MenuSeparator { }
+                                    MenuItem { title: @tr("Align table"); activated => { editor.run("align"); } }
+                                    MenuItem { title: @tr("Compact table"); activated => { editor.run("compact"); } }
+                                    MenuItem { title: @tr("CSV/TSV to table"); enabled: editor.has-selection; activated => { editor.run("convert"); } }
+                                    MenuSeparator { }
+                                    // Ctrl+Shift+I: what a save does with the preference on, asked for by hand.
+                                    MenuItem { title: @tr("Format Markdown"); activated => { editor.shortcut("i", true); } }
+                                    MenuSeparator { }
+                                    MenuItem { title: @tr("Export as HTML…"); activated => { editor.run("export-html"); } }
+                                }
+                            }
+                        }
                     }
                     // Always there, empty unless viewing, so the editor can hand it the focus.
                     md-view := MarkdownView {
@@ -2389,6 +2488,11 @@ export component Main inherits Window {
         restore-tabs <=> root.restore-tabs;
         menu-bar <=> root.menu-bar;
         markdown-lint <=> root.markdown-lint;
+        check-json <=> root.check-json;
+        check-xml <=> root.check-xml;
+        markdown-format <=> root.markdown-format;
+        format-json <=> root.format-json;
+        format-xml <=> root.format-xml;
         auto-reload <=> root.auto-reload;
         use-editorconfig <=> root.use-editorconfig;
         max-file-mb <=> root.max-file-mb;

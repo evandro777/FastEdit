@@ -71,10 +71,6 @@ msgctxt "Tr"
 msgid "Could not export {}: {}"
 msgstr "Não foi possível exportar {}: {}"
 
-msgctxt "Editor"
-msgid "Export as HTML…"
-msgstr "Exportar como HTML…"
-
 msgctxt "Tr"
 msgid "Export as HTML"
 msgstr "Exportar como HTML"
@@ -104,12 +100,16 @@ msgid "{} problems"
 msgstr "{} problemas"
 
 msgctxt "SettingsDialog"
-msgid "Lint and format Markdown"
-msgstr "Verificar e formatar Markdown"
+msgid "Languages"
+msgstr "Linguagens"
 
-msgctxt "SettingsDialog"
-msgid "Fixes are made when you save."
-msgstr "As correções são feitas ao salvar."
+msgctxt "LanguageGroup"
+msgid "Check while typing"
+msgstr "Verificar ao digitar"
+
+msgctxt "LanguageGroup"
+msgid "Format on save"
+msgstr "Formatar ao salvar"
 
 msgctxt "SettingsDialog"
 msgid "For bigger files, only the end can be opened, read-only."
@@ -256,16 +256,16 @@ msgid "Show recent files and folders"
 msgstr "Mostrar arquivos e pastas recentes"
 
 msgctxt "SettingsDialog"
-msgid "Limit Markdown width"
-msgstr "Limitar a largura do Markdown"
+msgid "Limit width"
+msgstr "Limitar a largura"
 
 msgctxt "SettingsDialog"
 msgid "Applies to the preview and HTML export."
 msgstr "Vale para a visualização e a exportação HTML."
 
 msgctxt "SettingsDialog"
-msgid "Limit Markdown width while editing"
-msgstr "Limitar a largura do Markdown ao editar"
+msgid "Limit width while editing"
+msgstr "Limitar a largura ao editar"
 
 msgctxt "SettingsDialog"
 msgid "Needs word wrap."
@@ -474,14 +474,6 @@ msgstr "Alerta: Aviso"
 msgctxt "Main"
 msgid "Alert: Tip"
 msgstr "Alerta: Dica"
-
-msgctxt "Editor"
-msgid "Bold"
-msgstr "Negrito"
-
-msgctxt "Editor"
-msgid "Italic"
-msgstr "Itálico"
 
 msgctxt "Main"
 msgid "Link"
@@ -722,6 +714,22 @@ msgstr "Selecionar tudo"
 msgctxt "Main"
 msgid "Sort lines"
 msgstr "Ordenar linhas"
+
+msgctxt "Main"
+msgid "Format document"
+msgstr "Formatar documento"
+
+msgctxt "Tr"
+msgid "Not formatted: {}"
+msgstr "Não formatado: {}"
+
+msgctxt "Tr"
+msgid "Not formatted: re-indenting this XML could change what it says."
+msgstr "Não formatado: reindentar este XML poderia mudar o que ele diz."
+
+msgctxt "Tr"
+msgid "Not formatted: the text is too large."
+msgstr "Não formatado: o texto é grande demais."
 
 msgctxt "Main"
 msgid "Uppercase"
@@ -1083,89 +1091,33 @@ msgctxt "Editor"
 msgid "Select all"
 msgstr "Selecionar tudo"
 
-msgctxt "Editor"
-msgid "Sort lines"
-msgstr "Ordenar linhas"
-
-msgctxt "Editor"
+msgctxt "Main"
 msgid "Change case"
 msgstr "Alterar maiúsculas/minúsculas"
 
-msgctxt "Editor"
-msgid "Uppercase"
-msgstr "Maiúsculas"
-
-msgctxt "Editor"
-msgid "Lowercase"
-msgstr "Minúsculas"
-
-msgctxt "Editor"
-msgid "Title case"
-msgstr "Iniciais maiúsculas"
-
-msgctxt "Editor"
-msgid "Sentence case"
-msgstr "Primeira letra da frase"
-
-msgctxt "Editor"
-msgid "Toggle case"
-msgstr "Inverter maiúsculas/minúsculas"
-
-msgctxt "Editor"
+msgctxt "Main"
 msgid "Markdown"
 msgstr "Markdown"
 
-msgctxt "Editor"
-msgid "Format Markdown"
-msgstr "Formatar Markdown"
-
-msgctxt "Editor"
-msgid "Compact table"
-msgstr "Compactar tabela"
-
-msgctxt "Editor"
-msgid "Align table"
-msgstr "Alinhar tabela"
-
-msgctxt "Editor"
-msgid "CSV/TSV to table"
-msgstr "CSV/TSV para tabela"
-
-msgctxt "Editor"
-msgid "Link"
-msgstr "Link"
-
-msgctxt "Editor"
-msgid "Code block"
-msgstr "Bloco de código"
-
-msgctxt "Editor"
+msgctxt "Main"
 msgid "Alert"
 msgstr "Alerta"
 
-msgctxt "Editor"
+msgctxt "Main"
 msgid "Note"
 msgstr "Nota"
 
-msgctxt "Editor"
+msgctxt "Main"
 msgid "Important"
 msgstr "Importante"
 
-msgctxt "Editor"
+msgctxt "Main"
 msgid "Warning"
 msgstr "Aviso"
 
-msgctxt "Editor"
+msgctxt "Main"
 msgid "Tip"
 msgstr "Dica"
-
-msgctxt "Editor"
-msgid "Numbered list"
-msgstr "Lista numerada"
-
-msgctxt "Editor"
-msgid "Bulleted list"
-msgstr "Lista com marcadores"
 
 msgctxt "Main"
 msgid "Open file"

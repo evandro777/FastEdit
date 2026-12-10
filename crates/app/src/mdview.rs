@@ -44,7 +44,7 @@ pub(super) fn image_path(dir: Option<&Path>, url: &str) -> Option<PathBuf> {
     dir.filter(|_| !url.contains("://")).map(|d| d.join(&*decoded(url)))
 }
 
-/// The `Syntax` colors of ui/editor.slint as (light, dark), by `Role`: `StyledText` takes its colors in the text, so
+/// The `Syntax` colors of code-edit-slint's editor.slint as (light, dark), by `Role`: `StyledText` takes its colors in the text, so
 /// Rust needs them too (a test keeps the two in step). "" is the block's own color.
 pub(super) const SYNTAX: [(&str, &str); 12] = [
     ("", ""),
@@ -247,9 +247,9 @@ mod tests {
 
     #[test]
     fn the_view_code_colors_are_the_editors() {
-        let slint = include_str!("../ui/editor.slint");
+        let slint = include_str!("../../code-edit-slint/ui/editor.slint");
         for (role, (light, dark)) in SYNTAX.iter().enumerate().filter(|(_, c)| !c.0.is_empty()) {
-            let line = format!("if role == {role} {{ return Family.dark ? {dark} : {light}; }}");
+            let line = format!("if role == {role} {{ return Kit.dark ? {dark} : {light}; }}");
             assert!(slint.contains(&line), "{line}");
         }
     }

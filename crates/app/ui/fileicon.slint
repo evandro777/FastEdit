@@ -3,9 +3,8 @@ import { Family } from "family.slint";
 
 // The Seti icon of a file, as VS Code draws it; `kind` is what `project::file_kind` answers, and indexes these lists.
 // The colors label the type, so they are literal (see docs/UI-STYLE.md). The glyphs leave a margin inside 20 px.
-export component FileIcon inherits Icon {
-    in property <int> kind;
-    property <[image]> glyphs: [
+export global FileGlyphs {
+    out property <[image]> glyphs: [
         @image-url("icons/seti/default.svg"),
         @image-url("icons/seti/markdown.svg"),
         @image-url("icons/seti/info.svg"),
@@ -95,8 +94,13 @@ export component FileIcon inherits Icon {
         #cc6d2e,
         #627379,
     ];
-    source: root.glyphs[root.kind];
-    tone: Family.dark ? root.dark[root.kind] : root.light[root.kind];
+    out property <[color]> colors: Family.dark ? root.dark : root.light;
+}
+
+export component FileIcon inherits Icon {
+    in property <int> kind;
+    source: FileGlyphs.glyphs[root.kind];
+    tone: FileGlyphs.colors[root.kind];
     width: 20px;
     height: 20px;
 }

@@ -157,7 +157,7 @@ fn class(c: char) -> Class {
 }
 
 /// `\r\n` and a lone `\r` become `\n`: the buffer only knows one line ending.
-pub(crate) fn normalize(s: &str) -> String {
+pub fn normalize(s: &str) -> String {
     s.replace("\r\n", "\n").replace('\r', "\n")
 }
 
@@ -603,6 +603,28 @@ impl Buffer {
         self.apply(range, &format!("\n{lead}"), Kind::Other);
     }
 
+    /// Enter after something that opens: one indent more than its line. With `closing`, what closes it follows the
+    /// caret and goes to a line of its own, at the opening line's indent.
+    pub fn newline_inside(&mut self, closing: bool) {
+        if self.read_only {
+            return;
+        }
+        let range = self.selection().unwrap_or(self.cursor..self.cursor);
+        let before = &self.text[self.line_start(range.start)..range.start];
+        let indent: String = before.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+        let unit = self.indent_unit();
+        let mut new = format!("\n{indent}{unit}");
+        let caret = range.start + new.len();
+        let mut end = range.end;
+        if closing {
+            new.push_str(&format!("\n{indent}"));
+            let rest = &self.text[end..];
+            end += rest.len() - rest.trim_start_matches([' ', '\t']).len();
+        }
+        self.apply(range.start..end, &new, Kind::Other);
+        self.set_cursor(caret, false);
+    }
+
     /// The marker of the numbered item at `start`, when the line above or below has the very same one.
     /// shortcut: only those two lines are looked at, so items with nested lines between them still count up.
     fn repeated_number(&self, start: usize) -> Option<String> {
@@ -685,6 +707,15 @@ impl Buffer {
         (tabs, if tabs { self.tab() } else { self.indent_width() })
     }
 
+    /// One level of indent, as Tab puts it on a line.
+    pub fn indent_unit(&self) -> String {
+        if self.uses_tabs() {
+            "\t".into()
+        } else {
+            " ".repeat(self.indent_width())
+        }
+    }
+
     /// The columns of one indent with spaces.
     pub fn indent_width(&self) -> usize {
         self.indent_size.unwrap_or(self.tab())
@@ -720,7 +751,7 @@ impl Buffer {
                     return if line.is_empty() {
                         String::new()
                     } else {
-                        let unit = if tabs { "\t".into() } else { " ".repeat(size) };
+                        let unit = self.indent_unit();
                         format!("{unit}{line}")
                     };
                 }

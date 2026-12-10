@@ -110,7 +110,7 @@ impl Snapshot {
     }
 }
 
-type Tokens = Vec<(Range<usize>, Role)>;
+pub type Tokens = Vec<(Range<usize>, Role)>;
 
 /// The grammar of the language a fence's info string names (`rust`, `py`, `{.sh}`, `rust,ignore`).
 /// shortcut: only syntect's bundled grammars, so TOML or TypeScript stay one color; add grammars when asked for.

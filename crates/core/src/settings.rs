@@ -66,8 +66,17 @@ pub struct Settings {
     pub restore_tabs: bool,
     /// The File, Edit... menu bar is shown (Ctrl+Shift+M toggles it; the shortcuts work either way).
     pub menu_bar: bool,
-    /// Markdown problems are marked, and a save fixes what it can.
+    /// Markdown problems are marked while typing.
     pub markdown_lint: bool,
+    /// A save fixes what the lint can. None only in a file from before it had its own switch: `normalize` then takes
+    /// `markdown_lint`, which did both, so nobody who turned that off gets files rewritten.
+    pub markdown_format: Option<bool>,
+    /// A save re-indents JSON and XML.
+    pub format_json: bool,
+    pub format_xml: bool,
+    /// JSON and XML syntax errors are marked while typing.
+    pub check_json: bool,
+    pub check_xml: bool,
     /// A tab without unsaved edits reloads when another program changes its file; off, the notice offers it.
     pub auto_reload: bool,
     /// A bigger file (in MB) is not opened whole; the window offers its last part, read-only.
@@ -117,6 +126,11 @@ impl Default for Settings {
             restore_tabs: true,
             menu_bar: true,
             markdown_lint: true,
+            markdown_format: None,
+            format_json: false,
+            format_xml: false,
+            check_json: true,
+            check_xml: true,
             auto_reload: true,
             max_file_mb: DEFAULT_FILE_MB,
             font_family: String::new(),
@@ -162,6 +176,7 @@ impl Settings {
     }
 
     fn normalize(&mut self) {
+        self.markdown_format.get_or_insert(self.markdown_lint);
         if !matches!(self.theme.as_str(), "light" | "dark") {
             self.theme.clear();
         }
@@ -216,6 +231,11 @@ impl Settings {
             restore_tabs,
             menu_bar,
             markdown_lint,
+            markdown_format,
+            format_json,
+            format_xml,
+            check_json,
+            check_xml,
             auto_reload,
             max_file_mb,
             font_family,
@@ -257,6 +277,11 @@ impl Settings {
             restore_tabs,
             menu_bar,
             markdown_lint,
+            markdown_format,
+            format_json,
+            format_xml,
+            check_json,
+            check_xml,
             auto_reload,
             max_file_mb,
             font_family,
@@ -910,6 +935,28 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The one switch of old files, `markdown_lint`, did both; turning only the check off later must not drop the
+    /// formatting with it.
+    #[test]
+    fn markdown_auto_format_starts_as_the_old_switch_was() {
+        let dir = std::env::temp_dir().join(format!("fastedit-markdown-format-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let write = |text: &str| fs::write(dir.join("settings.toml"), text).unwrap();
+        write("markdown_lint = false");
+        assert_eq!(Settings::load_from(&dir).markdown_format, Some(false));
+        write("markdown_lint = true");
+        let mut base = Settings::load_from(&dir);
+        assert_eq!(base.markdown_format, Some(true));
+        let mut now = base.clone();
+        now.markdown_lint = false;
+        now.save_changes_in(&dir, &mut base).unwrap();
+        let loaded = Settings::load_from(&dir);
+        assert_eq!((loaded.markdown_lint, loaded.markdown_format), (false, Some(true)));
+        assert!(!loaded.format_json && !loaded.format_xml, "off by default");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_copy_keeps_any_fingerprint_of_the_file() {
         // Half of all hashes are above what TOML holds as a positive integer.
@@ -1046,6 +1093,7 @@ mod tests {
         assert!(parsed.restore_tabs, "on by default");
         assert!(parsed.menu_bar, "on by default");
         assert!(parsed.markdown_lint, "on by default");
+        assert!(parsed.check_json && parsed.check_xml, "on by default");
         assert!(parsed.auto_reload, "on by default");
         // A preference that was removed does not stop an old file from loading.
         assert!(toml::from_str::<Settings>("start_empty = false").is_ok());
@@ -1189,6 +1237,11 @@ mod tests {
             restore_tabs: false,
             menu_bar: false,
             markdown_lint: false,
+            markdown_format: Some(true),
+            format_json: true,
+            format_xml: true,
+            check_json: false,
+            check_xml: false,
             auto_reload: false,
             max_file_mb: 7,
             font_family: "Fira Code".into(),
