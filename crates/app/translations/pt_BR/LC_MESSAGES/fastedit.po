@@ -1192,12 +1192,12 @@ msgid "Resize the file tree"
 msgstr "Redimensionar a árvore de arquivos"
 
 msgctxt "Main"
-msgid "Hide the file tree"
-msgstr "Ocultar a árvore de arquivos"
+msgid "Hide the file tree (Ctrl+Shift+B)"
+msgstr "Ocultar a árvore de arquivos (Ctrl+Shift+B)"
 
 msgctxt "Main"
-msgid "Show the file tree"
-msgstr "Mostrar a árvore de arquivos"
+msgid "Show the file tree (Ctrl+Shift+B)"
+msgstr "Mostrar a árvore de arquivos (Ctrl+Shift+B)"
 
 msgctxt "ConfirmDialog"
 msgid "Cancel"

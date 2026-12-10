@@ -1405,7 +1405,7 @@ export component Main inherits Window {
                         x: 2px;
                         y: 2px;
                         open: root.sidebar-visible;
-                        label: root.sidebar-visible ? @tr("Hide the file tree") : @tr("Show the file tree");
+                        label: root.sidebar-visible ? @tr("Hide the file tree (Ctrl+Shift+B)") : @tr("Show the file tree (Ctrl+Shift+B)");
                         clicked => {
                             root.sidebar-visible = !root.sidebar-visible;
                             editor.focus-editor();
