@@ -17,6 +17,8 @@ pub(super) struct Spelling {
     pub on: bool,
     /// The dictionaries picked in Preferences; empty is the system's language.
     pub chosen: Vec<String>,
+    /// The built-in tech list is accepted too.
+    pub tech: bool,
     /// None while off or loading.
     speller: Option<Arc<Speller>>,
     words: Arc<Words>,
@@ -30,10 +32,11 @@ pub(super) struct Spelling {
 }
 
 impl Spelling {
-    pub fn new(on: bool, chosen: Vec<String>) -> Self {
+    pub fn new(on: bool, chosen: Vec<String>, tech: bool) -> Self {
         Self {
             on,
             chosen,
+            tech,
             ..Self::default()
         }
     }
@@ -103,11 +106,21 @@ pub(super) fn reload_words(app: &mut App) {
         .into_iter()
         .flatten()
         .collect();
-    let words = Words::load(lists.iter().map(PathBuf::as_path));
+    let mut words = Words::load(lists.iter().map(PathBuf::as_path));
+    if app.spelling.tech {
+        words = words.with_tech();
+    }
     if *app.spelling.words != words {
         app.spelling.words = Arc::new(words);
         forget_all(app);
     }
+}
+
+/// The tech list was switched in Preferences: no dictionary is read again for that.
+pub(super) fn set_tech(app: &mut App, ui: &Main, on: bool) {
+    app.spelling.tech = on;
+    reload_words(app);
+    refresh_editor(app, ui);
 }
 
 fn project_words(app: &App) -> Option<PathBuf> {
@@ -121,6 +134,7 @@ pub(super) fn pending(spelling: &Spelling, doc: &Doc) -> bool {
     spelling.speller.is_some()
         && syntax_set().is_some()
         && !doc.editor.buf.read_only
+        && !doc.spell_off
         && doc.spelled != Some(revision)
         && doc.spell_asked.as_ref().is_none_or(|(asked, _)| *asked != revision)
 }
@@ -204,8 +218,19 @@ pub(super) fn open_menu(app: &mut App, ui: &Main, row: i32, col: i32) {
     ui.set_spell_suggestions(model(suggestions.collect::<Vec<slint::SharedString>>()));
 }
 
-/// The menu's `spell-N`, `add-word` and `add-project-word`. False for any other action.
+/// The menu's `spell-N`, `add-word`, `add-project-word` and `spell-file`. False for any other action.
 pub(super) fn action(app: &mut App, ui: &Main, name: &str) -> bool {
+    if name == "spell-file" {
+        // Off for this tab only, and not saved. Forgetting drops the marks and stops a running check; on again, the
+        // text is simply checked afresh.
+        if let Some(doc) = app.tabs.active() {
+            doc.spell_off = !doc.spell_off;
+            doc.forget_spelling();
+        }
+        refresh_chrome(app, ui);
+        refresh_editor(app, ui);
+        return true;
+    }
     let pick = name.strip_prefix("spell-").and_then(|n| n.parse::<usize>().ok());
     let list = match name {
         "add-word" => spell::personal_words(),
@@ -269,7 +294,7 @@ pub(super) fn demo(app: &mut App, ui: &Main) {
 }
 
 /// The rows of Preferences: every installed dictionary, those in use first.
-pub(super) fn choices(installed: &[String], active: &[String]) -> Vec<DictionaryChoice> {
+pub(super) fn choices(installed: &[String], active: &[String], tech: bool) -> Vec<DictionaryChoice> {
     let mut rows: Vec<DictionaryChoice> = installed
         .iter()
         .map(|name| DictionaryChoice {
@@ -279,5 +304,14 @@ pub(super) fn choices(installed: &[String], active: &[String]) -> Vec<Dictionary
         })
         .collect();
     rows.sort_by_key(|r| !r.on);
+    // Not a language: first, so a long list does not hide it, and the window words its label (`spell::TECH`).
+    rows.insert(
+        0,
+        DictionaryChoice {
+            name: spell::TECH.into(),
+            label: "".into(),
+            on: tech,
+        },
+    );
     rows
 }

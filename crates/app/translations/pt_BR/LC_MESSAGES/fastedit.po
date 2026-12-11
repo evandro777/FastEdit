@@ -47,6 +47,54 @@ msgctxt "SettingsDialog"
 msgid "No dictionaries found. Install a Hunspell one, such as hunspell-en-us."
 msgstr "Nenhum dicionário encontrado. Instale um do Hunspell, como o hunspell-pt-br."
 
+msgctxt "SettingsDialog"
+msgid "Tech terms (built in)"
+msgstr "Termos de tecnologia (embutido)"
+
+msgctxt "Main"
+msgid "Dictionaries"
+msgstr "Dicionários"
+
+msgctxt "Main"
+msgid "Tech terms (built in)"
+msgstr "Termos de tecnologia (embutido)"
+
+msgctxt "Main"
+msgid "Dictionary settings…"
+msgstr "Configurar dicionários…"
+
+msgctxt "Main"
+msgid "Spelling"
+msgstr "Ortografia"
+
+msgctxt "Main"
+msgid "Spelling off"
+msgstr "Ortografia desligada"
+
+msgctxt "Main"
+msgid "Spell check"
+msgstr "Verificação ortográfica"
+
+msgctxt "Main"
+msgid "Spell check: {}"
+msgstr "Verificação ortográfica: {}"
+
+msgctxt "Main"
+msgid "Check this file"
+msgstr "Verificar este arquivo"
+
+msgctxt "Main"
+msgid "Check all files"
+msgstr "Verificar todos os arquivos"
+
+msgctxt "Main"
+msgid "Check spelling in this file"
+msgstr "Verificar ortografia neste arquivo"
+
+msgctxt "Main"
+msgid "Don't check this file"
+msgstr "Não verificar este arquivo"
+
 msgctxt "Main"
 msgid "Add to my dictionary"
 msgstr "Adicionar ao meu dicionário"

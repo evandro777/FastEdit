@@ -25,7 +25,7 @@ pub(super) fn problems_list(app: &mut App, ui: &Main, query: &str) {
             };
             // A missing file is named by its target instead of a rule number.
             let code = match p.rule {
-                lint::SYNTAX => doc.editor.language().unwrap_or_default().to_string(),
+                lint::SYNTAX => doc.syntax().map_or("", Syntax::name).to_string(),
                 // Like a missing file, a word is named by itself.
                 0 | lint::SPELL => doc.editor.buf.text()[p.range.clone()].to_string(),
                 rule => format!("MD{rule:03}"),

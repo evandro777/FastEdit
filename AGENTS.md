@@ -18,7 +18,7 @@ crates/code-edit/         the editor without a window, meant to be shared with o
   buffer.rs                 the text: caret, selection, undo/redo, word and line rules, Enter in lists, indent
   wrap.rs                   soft wrap into visual rows (UAX #14, like Slint), incremental per line; row/column <-> byte offset
   editor.rs                 buffer + wrap + highlighter; keys, mouse, shortcuts, the colored runs of each row
-  format.rs                 JSON/XML check and re-indent (`Editor::format_document`); FastApiClient uses it too
+  format.rs                 JSON/XML check and re-indent, duplicate JSON keys (`Editor::format_document`); FastApiClient uses it too
   highlight.rs              syntect -> a few `Role`s, only the lines in view, cached; grammars load on a thread
 crates/code-edit-slint/   the Slint side, shared with other apps (see "Using the editor in another app")
   ui/editor.slint           the text surface (see below)
@@ -32,6 +32,7 @@ crates/core/              UI-independent logic. No Slint here, so it is unit-tes
   spell.rs                  spell check: Hunspell dictionaries (spellbook), what is checked, word splitting, word lists
   lint.rs                   markdownlint's rules and their fixes; runs on every save, so a fuzz test keeps it from panicking or losing a letter
   project.rs                scan a folder, tree rows, fuzzy ranking for Ctrl+E, grep for Ctrl+Shift+F
+  syntax.rs                 the first syntax error of a JSON, XML, TOML or YAML text
   settings.rs, files.rs     settings TOML; private atomic writes (files.rs is the same in every Fast app)
 crates/app/               Slint UI + main.rs; build.rs compiles ui/ and bundles translations/
   src/main.rs               the application state (`App`) and every handler; events from other threads come back through `EVENTS`
@@ -76,7 +77,7 @@ System deps: `libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev
 - **Software renderer only** (`winit` + `software`, forced in `main.rs` and in `Cargo.toml` features with `default-features = false`): ~27 MB RSS versus ~108 MB with the GL renderer.
 - No async runtime. Work (the folder scan, the file dialogs, loading the grammars) runs in threads and comes back as an `Event` in `EVENTS`, with `thread-event` waking the window; the state lives on the window's thread and is not `Send`.
 - Never hold a `RefCell` borrow while calling something that can come back into a handler (`ui.invoke_paste()` ends in `typed`). `relayout` uses `try_borrow_mut` for the same reason.
-- Keep dependencies few and light. The editor adds `syntect` (only `default-syntaxes` + `regex-fancy`, no themes, no `plist-load`), `unicode-linebreak` and `rfd` (only `xdg-portal`, which reuses `zbus`), plus `rustix` (`fs`, already in the tree; the fast binary grew 2 KB) to list a file's ACL and tags before a save, which std cannot, and `x11rb` (already in the tree through winit) to ask which windows are on this workspace, and `ignore` for its `gitignore` matcher only (with `globset`, about 70 KB of code in the fast binary), and `spellbook` (Hunspell dictionaries; the fast binary grew 0.55 MB; pt_BR + en_US add about 28 MB of memory while spell check is on, nothing while it is off).
+- Keep dependencies few and light. The editor adds `syntect` (only `default-syntaxes` + `regex-fancy`, no themes, no `plist-load`), `unicode-linebreak` and `rfd` (only `xdg-portal`, which reuses `zbus`), plus `rustix` (`fs`, already in the tree; the fast binary grew 2 KB) to list a file's ACL and tags before a save, which std cannot, and `x11rb` (already in the tree through winit) to ask which windows are on this workspace, and `ignore` for its `gitignore` matcher only (with `globset`, about 70 KB of code in the fast binary), and `spellbook` (Hunspell dictionaries; the fast binary grew 0.55 MB; pt_BR + en_US add about 28 MB of memory while spell check is on, nothing while it is off), and `saphyr-parser` (YAML events only, to find the first syntax error; TOML uses the `toml` already here).
 
 ### The editor surface (why it is built this way)
 
@@ -121,14 +122,16 @@ FastDB uses it for its SQL editor (one surface wired by hand, like FastEdit) and
 ### Spell check
 
 - Marks are `lint::Problem`s with `rule: lint::SPELL` in `Doc.spelling`, apart from `Doc.problems`, and good only for revision `Doc.spelled`: read them through `Doc::spelling_now` or `spelling::marks`. Whatever changes the answer without changing the text (file type, dictionaries, word lists) calls `Doc::forget_spelling`.
+- `Doc.spell_off` (View > Check spelling in this file, `spelling::action` `spell-file`) switches it off for one tab until it closes, not saved; `spelling::pending` is the one gate, so any new way to start a check must go through it.
 - A check runs on a thread (highlighting a whole file is too slow for the window's) after the lint's pause, once per revision (`Doc.spell_asked`); a newer one cancels it.
 - Dictionaries load on a thread only while the preference is on (about 130 ms for pt_BR + en_US). `pt_BR.aff` starts with a byte order mark, and some `.aff` files are Latin-1 (`spell::encoding`).
 - The grammar splits source into comments (`Role::Muted`) and strings (`Role::Code`); Markdown goes by pulldown-cmark's `Text` events.
+- The built-in tech list (`core/src/tech-words.txt`, from cspell's software-terms, license beside it) is not Hunspell: `Words::with_tech` adds it to the word lists, `Settings::spell_tech` switches it, and Preferences shows it as a first row named `spell::TECH` (its label is worded in `main.slint`; `dictionary_picked` handles it apart from `spell_languages`). It is letters only and 4+ long, because `split_words` splits at digits and humps: `PostgreSQL` is checked as `Postgre` + `SQL`, which no list helps.
 - Snapshots never load the machine's dictionaries (`spelling::demo`, `fixtures::dictionaries`).
 
 ### Markdown lint
 
-- JSON and XML use the same pipeline: `Doc::relint` gives one `lint::SYNTAX` problem (message in `Doc::syntax_error`). `checked` in `main.rs` decides what is checked. `relint` must set `linted` even when it finds nothing or skips the text, or `lint_timer` restarts for ever.
+- JSON, XML, TOML and YAML use the same pipeline: `Doc::relint` gives one `lint::SYNTAX` problem (message in `Doc::syntax_error`) from `core/src/syntax.rs`. `Doc::syntax` says which: JSON and XML by grammar, TOML (no grammar) and YAML by the name. TOML and YAML are check-only, so they are not in `code_edit`'s `Lang`, which formats and FastApiClient uses. A duplicate JSON key is a check of FastEdit's only (`format::json_duplicate_key`), so formatting still works on it. `checked` in `main.rs` decides what is checked. `relint` must set `linted` even when it finds nothing or skips the text, or `lint_timer` restarts for ever.
 - Ctrl+Shift+I on a `formattable` text is taken by the window (`format_document`), not by `code_edit`: FastApiClient has its own rules for when a body may be formatted.
 
 - MD009 keeps what the parser reads as a hard break (`BREAK` flag), and only warns where removing blanks would leave a lone `\` that becomes one.

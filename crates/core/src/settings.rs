@@ -75,12 +75,16 @@ pub struct Settings {
     pub spell_check: bool,
     /// The dictionaries to check with, as `pt_BR`. Empty is the system's language.
     pub spell_languages: Vec<String>,
+    /// The built-in list of product and tool names is accepted too (`spell::TECH`).
+    pub spell_tech: bool,
     /// A save re-indents JSON and XML.
     pub format_json: bool,
     pub format_xml: bool,
-    /// JSON and XML syntax errors are marked while typing.
+    /// Syntax errors in these are marked while typing.
     pub check_json: bool,
     pub check_xml: bool,
+    pub check_toml: bool,
+    pub check_yaml: bool,
     /// A tab without unsaved edits reloads when another program changes its file; off, the notice offers it.
     pub auto_reload: bool,
     /// A bigger file (in MB) is not opened whole; the window offers its last part, read-only.
@@ -133,10 +137,13 @@ impl Default for Settings {
             markdown_format: None,
             spell_check: false,
             spell_languages: Vec::new(),
+            spell_tech: true,
             format_json: false,
             format_xml: false,
             check_json: true,
             check_xml: true,
+            check_toml: true,
+            check_yaml: true,
             auto_reload: true,
             max_file_mb: DEFAULT_FILE_MB,
             font_family: String::new(),
@@ -240,10 +247,13 @@ impl Settings {
             markdown_format,
             spell_check,
             spell_languages,
+            spell_tech,
             format_json,
             format_xml,
             check_json,
             check_xml,
+            check_toml,
+            check_yaml,
             auto_reload,
             max_file_mb,
             font_family,
@@ -288,10 +298,13 @@ impl Settings {
             markdown_format,
             spell_check,
             spell_languages,
+            spell_tech,
             format_json,
             format_xml,
             check_json,
             check_xml,
+            check_toml,
+            check_yaml,
             auto_reload,
             max_file_mb,
             font_family,
@@ -1107,7 +1120,9 @@ mod tests {
             !parsed.spell_check && parsed.spell_languages.is_empty(),
             "off by default"
         );
+        assert!(parsed.spell_tech, "on by default");
         assert!(parsed.check_json && parsed.check_xml, "on by default");
+        assert!(parsed.check_toml && parsed.check_yaml, "on by default");
         assert!(parsed.auto_reload, "on by default");
         // A preference that was removed does not stop an old file from loading.
         assert!(toml::from_str::<Settings>("start_empty = false").is_ok());
@@ -1254,10 +1269,13 @@ mod tests {
             markdown_format: Some(true),
             spell_check: true,
             spell_languages: vec!["pt_BR".into()],
+            spell_tech: false,
             format_json: true,
             format_xml: true,
             check_json: false,
             check_xml: false,
+            check_toml: false,
+            check_yaml: false,
             auto_reload: false,
             max_file_mb: 7,
             font_family: "Fira Code".into(),

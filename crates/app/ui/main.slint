@@ -305,7 +305,9 @@ component LanguageGroup inherits VerticalLayout {
     in property <string> name;
     in-out property <bool> check;
     in-out property <bool> format;
-    // Tighter than other pages' rows, so the whole page fits the default window.
+    // TOML and YAML are only checked.
+    in property <bool> formats: true;
+    // Tighter than other pages' rows: this page has the most, and scrolls.
     spacing: Family.gap-m;
 
     Text { text: root.name; font-size: Family.title; font-weight: Family.section-weight; }
@@ -315,7 +317,7 @@ component LanguageGroup inherits VerticalLayout {
         // The visible label repeats in every group.
         Switch { checked <=> root.check; accessible-label: root.name + ": " + @tr("Check while typing"); }
     }
-    PrefRow {
+    if root.formats: PrefRow {
         height: Family.control-height;
         label: @tr("Format on save");
         Switch { checked <=> root.format; accessible-label: root.name + ": " + @tr("Format on save"); }
@@ -347,6 +349,8 @@ component SettingsDialog inherits Dialog {
     in-out property <bool> markdown-lint;
     in-out property <bool> check-json;
     in-out property <bool> check-xml;
+    in-out property <bool> check-toml;
+    in-out property <bool> check-yaml;
     in-out property <bool> markdown-format;
     in-out property <bool> format-json;
     in-out property <bool> format-xml;
@@ -555,6 +559,16 @@ component SettingsDialog inherits Dialog {
                     }
                 }
             }
+            LanguageGroup {
+                name: "TOML";
+                check <=> root.check-toml;
+                formats: false;
+            }
+            LanguageGroup {
+                name: "YAML";
+                check <=> root.check-yaml;
+                formats: false;
+            }
         }
         files := VerticalLayout {
             padding-right: pages.bar-room;
@@ -670,7 +684,8 @@ component SettingsDialog inherits Dialog {
                 }
             }
             Text { text: @tr("Dictionaries"); }
-            if root.dictionaries.length == 0: Text {
+            // The built-in tech list is always a row, so one row is no Hunspell dictionary at all.
+            if root.dictionaries.length <= 1: Text {
                 text: @tr("No dictionaries found. Install a Hunspell one, such as hunspell-en-us.");
                 color: Family.muted;
                 wrap: word-wrap;
@@ -683,11 +698,12 @@ component SettingsDialog inherits Dialog {
                     padding-right: 14px;
                     for d in root.dictionaries: PrefRow {
                         height: Family.control-height;
-                        label: d.label;
+                        // `tech` is the built-in list of product names, not a Hunspell dictionary.
+                        label: d.name == "tech" ? @tr("Tech terms (built in)") : d.label;
                         Switch {
                             checked: d.on;
                             enabled: root.spell-check;
-                            accessible-label: d.label;
+                            accessible-label: d.name == "tech" ? @tr("Tech terms (built in)") : d.label;
                             toggled => { root.dictionary-picked(d.name, self.checked); }
                         }
                     }
@@ -1108,11 +1124,19 @@ export component Main inherits Window {
     callback dictionary-picked(string, bool);
     // The right-click menu on a word no dictionary has; set by `spell-menu`, which fills them before it shows.
     callback spell-menu(int, int);
+    // Spell check is on for the open tab (the menu's per-file switch).
+    in property <bool> spell-file: true;
+    // The dictionaries in use, worded; filled when the status bar's menu opens.
+    in property <[string]> spell-dicts;
+    in property <bool> spell-tech;
+    callback spell-menu-opening();
     in property <bool> spell-word;
     in property <bool> spell-project;
     in property <[string]> spell-suggestions;
     in-out property <bool> check-json: true;
     in-out property <bool> check-xml: true;
+    in-out property <bool> check-toml: true;
+    in-out property <bool> check-yaml: true;
     in-out property <bool> markdown-format: true;
     in-out property <bool> format-json;
     in-out property <bool> format-xml;
@@ -1310,6 +1334,7 @@ export component Main inherits Window {
                 { title: @tr("Preview"), shortcut: "Ctrl+M", kind: 0, key: "m", shift: false, enabled: root.can-view, checked: root.viewing },
                 { title: @tr("Word wrap"), shortcut: "", kind: 6, key: "wrap", shift: false, enabled: true, checked: root.wrap, separator: true },
                 { title: @tr("Line numbers"), shortcut: "", kind: 6, key: "line-numbers", shift: false, enabled: true, checked: root.line-numbers },
+                { title: @tr("Check spelling in this file"), shortcut: "", kind: 2, key: "spell-file", shift: false, enabled: root.spell-check && root.tabs.length > 0, checked: root.spell-check && root.spell-file },
                 { title: @tr("Zoom in"),shortcut: "Ctrl++", kind: 0, key: "+", shift: false, enabled: true, separator: true },
                 { title: @tr("Zoom out"), shortcut: "Ctrl+-", kind: 0, key: "-", shift: false, enabled: true },
                 { title: @tr("Reset zoom"), shortcut: "Ctrl+0", kind: 0, key: "0", shift: false, enabled: true },
@@ -1356,7 +1381,8 @@ export component Main inherits Window {
     private property <length> text-left: root.has-project && root.sidebar-visible ? root.tree-width + 5px : 0px;
     // The status bar is short of room. From the window's width: its own would be a binding loop.
     private property <bool> narrow-status: root.width - root.text-left
-        < 580px + (root.status-indent-manual ? 60px : 0px) + (root.status-ending-manual ? 60px : 0px);
+        < 580px + (root.status-indent-manual ? 60px : 0px) + (root.status-ending-manual ? 60px : 0px)
+        + 80px;
     // Scrolls the tab row so the open tab (at `x`, `width` wide) is in it. The open tab calls this itself: only it
     // knows where it is, as tabs are as wide as their names.
     function reveal-tab(x: length, width: length, more: bool) {
@@ -1425,6 +1451,8 @@ export component Main inherits Window {
     changed spell-check => { root.editor-settings-changed(); }
     changed check-json => { root.editor-settings-changed(); }
     changed check-xml => { root.editor-settings-changed(); }
+    changed check-toml => { root.editor-settings-changed(); }
+    changed check-yaml => { root.editor-settings-changed(); }
     changed markdown-format => { root.editor-settings-changed(); }
     changed format-json => { root.editor-settings-changed(); }
     changed format-xml => { root.editor-settings-changed(); }
@@ -1871,6 +1899,7 @@ export component Main inherits Window {
                                 }
                                 if root.spell-word: MenuItem { title: @tr("Add to my dictionary"); activated => { editor.run("add-word"); } }
                                 if root.spell-word && root.spell-project: MenuItem { title: @tr("Add to project words"); activated => { editor.run("add-project-word"); } }
+                                if root.spell-word: MenuItem { title: @tr("Don't check this file"); activated => { editor.run("spell-file"); } }
                                 if root.spell-word: MenuSeparator { }
                                 MenuItem { title: @tr("Cut"); activated => { editor.shortcut("x", false); } }
                                 MenuItem { title: @tr("Copy"); activated => { editor.shortcut("c", false); } }
@@ -2105,6 +2134,19 @@ export component Main inherits Window {
                                 text: root.lint-count == 1 ? @tr("1 problem") : @tr("{} problems", root.lint-count);
                                 warning: true;
                                 clicked => { root.open-problems(); }
+                            }
+                        }
+                        // Explains the marks, so it sits beside the count; also there while off, to switch it on again.
+                        if root.has-doc && !root.viewing && !root.narrow-status: VerticalLayout {
+                            alignment: center;
+                            StatusButton {
+                                text: root.spell-check && root.spell-file ? @tr("Spelling") : @tr("Spelling off");
+                                label: @tr("Spell check: {}", self.text);
+                                tip: @tr("Spell check");
+                                clicked => {
+                                    root.spell-menu-opening();
+                                    spell-menu.show({ x: self.absolute-position.x, y: self.absolute-position.y });
+                                }
                             }
                         }
                         // How the file is written; a click changes it. The first to go when there is no room.
@@ -2376,6 +2418,47 @@ export component Main inherits Window {
         }
     }
 
+    spell-menu := ContextMenuArea {
+        x: 0px;
+        y: 0px;
+        width: 0px;
+        height: 0px;
+        Menu {
+            MenuItem {
+                title: @tr("Check all files");
+                checkable: true;
+                checked: root.spell-check;
+                activated => {
+                    root.spell-check = !root.spell-check;
+                    editor.focus-editor();
+                }
+            }
+            MenuItem {
+                title: @tr("Check this file");
+                enabled: root.spell-check;
+                checkable: true;
+                checked: root.spell-check && root.spell-file;
+                activated => {
+                    root.editor-action("spell-file");
+                    editor.focus-editor();
+                }
+            }
+            // What is in use, to read; changing it is in Preferences.
+            if root.spell-check: MenuSeparator { }
+            if root.spell-check: MenuItem { title: @tr("Dictionaries"); enabled: false; }
+            for name in root.spell-check ? root.spell-dicts : []: MenuItem { title: name; enabled: false; }
+            if root.spell-check && root.spell-tech: MenuItem { title: @tr("Tech terms (built in)"); enabled: false; }
+            MenuSeparator { }
+            MenuItem {
+                title: @tr("Dictionary settings…");
+                activated => {
+                    root.settings-tab = 5;
+                    root.settings-open = true;
+                }
+            }
+        }
+    }
+
     tree-menu := ContextMenuArea {
         x: 0px;
         y: 0px;
@@ -2568,6 +2651,8 @@ export component Main inherits Window {
         dictionary-picked(name, on) => { root.dictionary-picked(name, on); }
         check-json <=> root.check-json;
         check-xml <=> root.check-xml;
+        check-toml <=> root.check-toml;
+        check-yaml <=> root.check-yaml;
         markdown-format <=> root.markdown-format;
         format-json <=> root.format-json;
         format-xml <=> root.format-xml;

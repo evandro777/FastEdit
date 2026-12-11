@@ -23,8 +23,9 @@ use crate::{
     files::backup_path,
     lint::Problem,
     settings::DEFAULT_FILE_MB,
+    syntax::{self, Syntax},
 };
-use code_edit::format::{self, Lang, ProblemKind};
+use code_edit::format::{Lang, ProblemKind};
 
 /// The search in all files and the link completion skip bigger files: they read on every key, so the preference
 /// for opening does not apply to them.
@@ -433,6 +434,8 @@ pub struct Doc {
     pub preview_scroll: f32,
     /// Showing the rendered Markdown instead of the text. Per tab, not saved.
     pub view: bool,
+    /// Spell check is off for this tab until it is closed. Per tab, not saved.
+    pub spell_off: bool,
     /// Cannot be closed by itself until unpinned. Set it through `Tabs::set_pinned`: pinned tabs come first.
     pub pinned: bool,
     /// The offer to convert to UTF-8 was dismissed.
@@ -506,6 +509,7 @@ impl Doc {
             scroll: 0.0,
             preview_scroll: 0.0,
             view: false,
+            spell_off: false,
             pinned: false,
             noted: false,
             auto_format: AutoFormat::default(),
@@ -793,11 +797,20 @@ impl Doc {
         (self.editor.buf.revision(), self.editor.indent())
     }
 
-    /// `missing` says whether a link target names no file; each such link is a problem of rule 0. A JSON or XML text
-    /// gets its parser's first error instead.
+    /// The data format this text is checked as, if any. By the name it is read as, so a picked type counts.
+    pub fn syntax(&self) -> Option<Syntax> {
+        match self.editor.format_lang() {
+            Some(Lang::Json) => Some(Syntax::Json),
+            Some(Lang::Xml) => Some(Syntax::Xml),
+            None => Syntax::of_name(self.editor.name()),
+        }
+    }
+
+    /// `missing` says whether a link target names no file; each such link is a problem of rule 0. A text of a data
+    /// format gets its parser's first error instead.
     pub fn relint(&mut self, missing: impl Fn(&str) -> bool) {
-        if let Some(lang) = self.editor.format_lang() {
-            self.problems = self.syntax_problem(lang).into_iter().collect();
+        if let Some(syntax) = self.syntax() {
+            self.problems = self.syntax_problem(syntax).into_iter().collect();
             self.linted = Some(self.lint_key());
             return;
         }
@@ -815,12 +828,14 @@ impl Doc {
     }
 
     /// An empty text is not an error yet, a read-only one cannot be mended and XML with a DTD cannot be checked.
-    fn syntax_problem(&mut self, lang: Lang) -> Option<Problem> {
+    fn syntax_problem(&mut self, syntax: Syntax) -> Option<Problem> {
         let text = self.editor.buf.text();
         if self.editor.buf.read_only || text.len() > crate::lint::MAX_BYTES || text.trim().is_empty() {
             return None;
         }
-        let error = format::check(text, lang).err().filter(|e| e.kind != ProblemKind::Dtd)?;
+        let error = syntax::check(text, syntax)
+            .err()
+            .filter(|e| e.kind != ProblemKind::Dtd)?;
         // One character is marked. The end of the text or of a line has none to show: the last one before it is.
         let at = match text[error.offset..].chars().next() {
             Some(c) if c != '\n' => error.offset,

@@ -28,7 +28,21 @@ pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
             ui.set_settings_open(true);
         }
         // Marked words, without the system's dictionaries: one made of the text's own words but a few.
-        Ok("spell") => spelling::demo(&mut app.borrow_mut(), ui),
+        // The status bar's Spelling button needs the switch on; `spell-off` is the same file switched off.
+        Ok(page @ ("spell" | "spell-off")) => {
+            ui.set_spell_check(true);
+            let (weak, app, off) = (ui.as_weak(), app.clone(), page == "spell-off");
+            // After the switch's own handler, which drops the marks.
+            slint::Timer::single_shot(Duration::from_millis(200), move || {
+                if let Some(ui) = weak.upgrade() {
+                    let mut a = app.borrow_mut();
+                    spelling::demo(&mut a, &ui);
+                    if off {
+                        spelling::action(&mut a, &ui, "spell-file");
+                    }
+                }
+            });
+        }
         // The screen with nothing open, with the recent lists of the mode.
         Ok("welcome") => {
             let mut a = app.borrow_mut();
@@ -178,7 +192,7 @@ pub fn dictionaries() -> Vec<DictionaryChoice> {
     ];
     let count = [0, 1, names.len()][mode().unwrap_or(0)];
     let installed: Vec<String> = names.iter().take(count).map(|n| n.to_string()).collect();
-    spelling::choices(&installed, &["en_US".to_string()])
+    spelling::choices(&installed, &["en_US".to_string()], true)
 }
 
 /// 0 empty, 1 single, 2 many; `None` when the variable is unset or unknown.

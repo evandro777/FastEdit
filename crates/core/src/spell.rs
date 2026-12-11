@@ -217,6 +217,10 @@ impl Speller {
     }
 }
 
+/// The name of the built-in tech list among the dictionaries (`Settings::spell_tech`): not a Hunspell one.
+pub const TECH: &str = "tech";
+const TECH_WORDS: &str = include_str!("tech-words.txt");
+
 /// The words the person and the project accept, in any case.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Words(HashSet<String>);
@@ -226,10 +230,20 @@ impl Words {
     pub fn load<'a>(lists: impl IntoIterator<Item = &'a Path>) -> Self {
         let mut words = HashSet::new();
         for path in lists {
-            let text = crate::doc::read_text(path).unwrap_or_default();
-            words.extend(text.lines().map(|w| Self::key(w.trim())).filter(|w| !w.is_empty()));
+            Self::add(&mut words, &crate::doc::read_text(path).unwrap_or_default());
         }
         Self(words)
+    }
+
+    /// Adds the built-in tech list (product and tool names).
+    pub fn with_tech(mut self) -> Self {
+        Self::add(&mut self.0, TECH_WORDS);
+        self
+    }
+
+    fn add(words: &mut HashSet<String>, text: &str) {
+        let lines = text.lines().map(str::trim).filter(|w| !w.starts_with('#'));
+        words.extend(lines.map(Self::key).filter(|w| !w.is_empty()));
     }
 
     fn has(&self, word: &str) -> bool {
@@ -578,6 +592,18 @@ mod tests {
             [] as [&str; 0]
         );
         assert_eq!(split("//comment either/other"), ["comment", "either", "other"]);
+    }
+
+    #[test]
+    fn the_tech_list_knows_products() {
+        let words = Words::default().with_tech();
+        for w in ["MySQL", "nginx", "rabbitmq", "Elasticsearch"] {
+            assert!(words.has(w), "{w}");
+        }
+        assert!(
+            !words.has("wrold") && !words.has("# Built-in tech terms"),
+            "comments are not words"
+        );
     }
 
     #[test]

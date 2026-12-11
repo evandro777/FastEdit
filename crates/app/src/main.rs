@@ -1,4 +1,4 @@
-use code_edit_slint::code_edit::format::{FormatError, Lang};
+use code_edit_slint::code_edit::format::FormatError;
 use code_edit_slint::keys::{Clipboard, KeyOutcome, ctrl_letter, handle_key, special_key};
 use fastedit_core::{
     buffer::{Stats, selection_stats, stats, words},
@@ -12,6 +12,7 @@ use fastedit_core::{
     markdown,
     project::{self, Hit, Project, TreeStep},
     settings::{FONT_SIZES, Recent, Recovery, Session, Settings},
+    syntax::Syntax,
 };
 use slint::winit_030::{
     EventResult, WinitWindowAccessor,
@@ -581,6 +582,7 @@ fn refresh_bars(app: &mut App, ui: &Main) {
     let markdown = app.tabs.active().is_some_and(|d| d.is_markdown());
     ui.set_can_view(markdown);
     ui.set_viewing(markdown && app.tabs.active().is_some_and(|d| d.view));
+    ui.set_spell_file(app.tabs.active().is_some_and(|d| !d.spell_off));
     if let Some(doc) = app.tabs.active().filter(|d| d.view) {
         let all = stats(doc.editor.buf.text());
         ui.set_status_words(i32::try_from(all.words).unwrap_or(i32::MAX));
@@ -736,9 +738,11 @@ fn refresh_editor(app: &mut App, ui: &Main) {
 
 /// Whether Preferences have the open text checked while it is typed.
 fn checked(ui: &Main, doc: &Doc) -> bool {
-    match doc.editor.format_lang() {
-        Some(Lang::Json) => ui.get_check_json(),
-        Some(Lang::Xml) => ui.get_check_xml(),
+    match doc.syntax() {
+        Some(Syntax::Json) => ui.get_check_json(),
+        Some(Syntax::Xml) => ui.get_check_xml(),
+        Some(Syntax::Toml) => ui.get_check_toml(),
+        Some(Syntax::Yaml) => ui.get_check_yaml(),
         None => ui.get_markdown_lint() && doc.is_markdown(),
     }
 }
@@ -2214,6 +2218,8 @@ fn main() {
     ui.set_spell_check(settings.spell_check);
     ui.set_check_json(settings.check_json);
     ui.set_check_xml(settings.check_xml);
+    ui.set_check_toml(settings.check_toml);
+    ui.set_check_yaml(settings.check_yaml);
     ui.set_markdown_format(settings.markdown_format.unwrap_or(settings.markdown_lint));
     ui.set_format_json(settings.format_json);
     ui.set_format_xml(settings.format_xml);
@@ -2233,7 +2239,11 @@ fn main() {
 
     let app = Rc::new(RefCell::new(App {
         cols: 80,
-        spelling: spelling::Spelling::new(settings.spell_check, settings.spell_languages.clone()),
+        spelling: spelling::Spelling::new(
+            settings.spell_check,
+            settings.spell_languages.clone(),
+            settings.spell_tech,
+        ),
         restore: settings.restore_tabs && !fixture_run,
         keep_recent: settings.show_recent && !fixture_run,
         scan_rules: project::ScanRules {

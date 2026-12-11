@@ -55,15 +55,40 @@ pub(super) fn wire(
             let installed = spell::dictionaries();
             let active = spell::languages(&settings.borrow().spell_languages, &installed, &spelling::locale());
             let names: Vec<String> = installed.into_iter().map(|(name, _)| name).collect();
-            ui.set_dictionaries(model(spelling::choices(&names, &active)));
+            ui.set_dictionaries(model(spelling::choices(&names, &active, settings.borrow().spell_tech)));
+        }
+    });
+    // The status bar's menu lists what is in use, read when it opens.
+    ui.on_spell_menu_opening({
+        let (weak, settings) = (weak.clone(), settings.clone());
+        move || {
+            let ui = weak.unwrap();
+            let s = settings.borrow();
+            ui.set_spell_tech(s.spell_tech);
+            #[cfg(debug_assertions)]
+            if fixture_run {
+                let on = fixtures::dictionaries()
+                    .into_iter()
+                    .filter(|d| d.on && d.name != spell::TECH);
+                return ui.set_spell_dicts(model(on.map(|d| d.label).collect::<Vec<slint::SharedString>>()));
+            }
+            let installed = spell::dictionaries();
+            let active = spell::languages(&s.spell_languages, &installed, &spelling::locale());
+            let labels = active.iter().map(|n| slint::SharedString::from(spell::label(n)));
+            ui.set_spell_dicts(model(labels.collect::<Vec<slint::SharedString>>()));
         }
     });
     ui.on_dictionary_picked({
         let (weak, settings, saved, app) = (weak.clone(), settings.clone(), saved.clone(), app.clone());
         move |name, on| {
             let ui = weak.unwrap();
-            let installed = spell::dictionaries();
             let mut s = settings.borrow_mut();
+            if name == spell::TECH {
+                s.spell_tech = on;
+                s.save_changes(&mut saved.borrow_mut());
+                return spelling::set_tech(&mut app.borrow_mut(), &ui, on);
+            }
+            let installed = spell::dictionaries();
             // What is on screen, the system's language included when nothing was picked yet.
             let mut languages = spell::languages(&s.spell_languages, &installed, &spelling::locale());
             languages.retain(|l| l != name.as_str());
@@ -77,7 +102,9 @@ pub(super) fn wire(
             let rows = ui.get_dictionaries();
             for i in 0..rows.row_count() {
                 if let Some(mut row) = rows.row_data(i) {
-                    row.on = active.iter().any(|l| l == row.name.as_str());
+                    if row.name != spell::TECH {
+                        row.on = active.iter().any(|l| l == row.name.as_str());
+                    }
                     rows.set_row_data(i, row);
                 }
             }
@@ -110,8 +137,10 @@ pub(super) fn wire(
             // Read at each save, so nothing on screen changes.
             s.markdown_format = Some(ui.get_markdown_format());
             (s.format_json, s.format_xml) = (ui.get_format_json(), ui.get_format_xml());
-            if (s.check_json, s.check_xml) != (ui.get_check_json(), ui.get_check_xml()) {
-                (s.check_json, s.check_xml) = (ui.get_check_json(), ui.get_check_xml());
+            let (json, xml) = (ui.get_check_json(), ui.get_check_xml());
+            let (toml, yaml) = (ui.get_check_toml(), ui.get_check_yaml());
+            if (s.check_json, s.check_xml, s.check_toml, s.check_yaml) != (json, xml, toml, yaml) {
+                (s.check_json, s.check_xml, s.check_toml, s.check_yaml) = (json, xml, toml, yaml);
                 refresh_editor(&mut app.borrow_mut(), &ui);
             }
             s.limit_editor_width = ui.get_limit_editor_width();

@@ -1,5 +1,7 @@
 //! JSON and XML: check and re-indent. Source tokens are kept; serializing a parsed tree changes values.
 
+use std::collections::HashSet;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
     Json,
@@ -36,7 +38,7 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn at(text: &str, kind: ProblemKind, offset: usize, detail: String) -> Self {
+    pub fn at(text: &str, kind: ProblemKind, offset: usize, detail: String) -> Self {
         let offset = text.floor_char_boundary(offset);
         let (line, column) = location(text, offset);
         Self {
@@ -124,19 +126,71 @@ fn xml_problem(text: &str, error: roxmltree::Error) -> Problem {
     if matches!(error, roxmltree::Error::DtdDetected) {
         return Problem::at(text, ProblemKind::Dtd, 0, String::new());
     }
-    // The parser counts the column in chars.
     let pos = error.pos();
+    let column = pos.col.saturating_sub(1) as usize;
+    let offset = offset_of(text, pos.row as usize, column);
+    Problem::at(text, ProblemKind::Parse, offset, error.to_string())
+}
+
+/// The byte of a line (from 1) and a column in chars (from 0), as parsers report them.
+pub fn offset_of(text: &str, line: usize, column: usize) -> usize {
     let start: usize = text
         .split_inclusive('\n')
-        .take(pos.row.saturating_sub(1) as usize)
+        .take(line.saturating_sub(1))
         .map(str::len)
         .sum();
-    let column = pos.col.saturating_sub(1) as usize;
     let within = text[start..]
         .char_indices()
         .nth(column)
         .map_or(text.len() - start, |(i, _)| i);
-    Problem::at(text, ProblemKind::Parse, start + within, error.to_string())
+    start + within
+}
+
+/// The second use of a key in one object: valid JSON, but a value is silently lost. Only for a text `check` accepts.
+pub fn json_duplicate_key(text: &str) -> Option<Problem> {
+    let masked = json_without_comments(text).ok()?;
+    let bytes = masked.as_bytes();
+    // The keys of each open object; None is an array.
+    let mut open: Vec<Option<HashSet<String>>> = Vec::new();
+    // Whether the next string is a key, in an object.
+    let mut key = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'{' => {
+                open.push(Some(HashSet::new()));
+                key = true;
+            }
+            b'[' => {
+                open.push(None);
+                key = false;
+            }
+            b'}' | b']' => {
+                open.pop();
+                key = false;
+            }
+            b',' => key = matches!(open.last(), Some(Some(_))),
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                if key && let Some(Some(keys)) = open.last_mut() {
+                    // Decoded, so that an escaped spelling of the same name counts.
+                    let name: String = serde_json::from_str(masked.get(start..=i)?).ok()?;
+                    let detail = format!("duplicate key {name:?}");
+                    if !keys.insert(name) {
+                        return Some(Problem::at(text, ProblemKind::Parse, start, detail));
+                    }
+                }
+                key = false;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 fn location(text: &str, offset: usize) -> (usize, usize) {
@@ -506,6 +560,29 @@ mod tests {
         let text = "<a>\n<é></b></é></a>";
         let at = check(text, Lang::Xml).unwrap_err();
         assert_eq!((at.column, &text[at.offset..at.offset + 4]), (4, "</b>"));
+    }
+
+    #[test]
+    fn a_key_used_twice_in_one_object_is_found() {
+        for text in [
+            r#"{"a":1,"a":2}"#,
+            r#"{"ab":1,"ab":2}"#,
+            r#"[{"x":{},"x":1}]"#,
+            "{\"a\":[1,2], /* c */ \"a\":3}",
+        ] {
+            assert!(check(text, Lang::Json).is_ok(), "{text}");
+            assert!(json_duplicate_key(text).is_some(), "{text}");
+        }
+        for text in [
+            r#"{"a":{"a":1}}"#,
+            r#"[{"a":1},{"a":1}]"#,
+            r#"{"a":"{\"a\":1,","b":["a","a"]}"#,
+            r#""a""#,
+        ] {
+            assert!(json_duplicate_key(text).is_none(), "{text}");
+        }
+        let p = json_duplicate_key("{\n \"é\": 1,\n \"é\": 2\n}").unwrap();
+        assert_eq!((p.line, p.column, p.detail.as_str()), (3, 2, "duplicate key \"é\""));
     }
 
     #[test]
