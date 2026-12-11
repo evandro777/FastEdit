@@ -211,10 +211,6 @@ msgctxt "QuickOpen"
 msgid "No problems found."
 msgstr "Nenhum problema encontrado."
 
-msgctxt "Tr"
-msgid "Ln {}, {}"
-msgstr "Lin {}, {}"
-
 msgctxt "Main"
 msgid "Problems…"
 msgstr "Problemas…"

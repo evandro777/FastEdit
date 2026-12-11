@@ -10,44 +10,87 @@ const GREP_RESULTS: usize = 500;
 const GREP_MIN_CHARS: usize = 2;
 const GREP_DELAY: Duration = Duration::from_millis(200);
 
-/// The problems of the open text whose message or code holds `query`.
+/// The problems of the open text whose message or code holds `query`, grouped by what is wrong (a rule, or one word or
+/// target) with one row for each line under a header. A header opens the group's first line.
 pub(super) fn problems_list(app: &mut App, ui: &Main, query: &str) {
     let tr = ui.global::<Tr>();
     let query = query.to_lowercase();
     app.problem_at.clear();
-    let mut items = Vec::new();
+    // (header, code, where each of its lines starts, is spelling), in the order the groups first appear.
+    let mut groups: Vec<(SharedString, String, Vec<usize>, bool)> = Vec::new();
+    let mut index: HashMap<(u16, String), usize> = HashMap::new();
+    let mut shown = 0;
     if let Some(doc) = app.tabs.active() {
         let linted = doc.linted == Some(doc.lint_key());
+        let text = doc.editor.buf.text();
         for p in spelling::marks(doc, linted) {
-            let message = match p.rule {
+            let message: SharedString = match p.rule {
                 lint::SYNTAX => doc.syntax_error.as_str().into(),
                 rule => tr.invoke_lint(rule.into()),
             };
-            // A missing file is named by its target instead of a rule number.
-            let code = match p.rule {
-                lint::SYNTAX => doc.syntax().map_or("", Syntax::name).to_string(),
-                // Like a missing file, a word is named by itself.
-                0 | lint::SPELL => doc.editor.buf.text()[p.range.clone()].to_string(),
-                rule => format!("MD{rule:03}"),
+            // A missing file is named by its target instead of a rule number, a word by itself.
+            let (code, named) = match p.rule {
+                lint::SYNTAX => (doc.syntax().map_or("", Syntax::name).to_string(), false),
+                0 | lint::SPELL => (text[p.range.clone()].to_string(), true),
+                rule => (format!("MD{rule:03}"), false),
             };
             if !format!("{code} {message}").to_lowercase().contains(&query) {
                 continue;
             }
-            let line = doc.editor.buf.line_col(p.range.start).0;
-            app.problem_at.push(p.range.start);
-            let run = NameRun {
-                text: message,
-                hit: false,
-            };
+            let at = *index.entry((p.rule, code.clone())).or_insert_with(|| {
+                // What names the group goes first; the other half is its small print.
+                let (title, small) = if named {
+                    (code.as_str().into(), message)
+                } else {
+                    (message, code.as_str().into())
+                };
+                groups.push((title, small.to_string(), Vec::new(), p.rule == lint::SPELL));
+                groups.len() - 1
+            });
+            let starts = &mut groups[at].2;
+            // Two problems on one line are one row.
+            if starts
+                .last()
+                .is_none_or(|&s| doc.editor.buf.line_start(s) != doc.editor.buf.line_start(p.range.start))
+            {
+                starts.push(p.range.start);
+            }
+            shown += 1;
+            if shown == GREP_RESULTS {
+                break;
+            }
+        }
+    }
+    let mut items = Vec::new();
+    if let Some(doc) = app.tabs.active() {
+        let buf = &doc.editor.buf;
+        // Misspellings are the least urgent: after every other group (the sort is stable).
+        groups.sort_by_key(|g| g.3);
+        for (title, small, starts, _) in groups {
+            app.problem_at.push(starts[0]);
             items.push(QuickItem {
-                count: 0,
-                runs: model(vec![run]),
-                dir: tr.invoke_lint_where(line as i32, code.into()),
-                header: false,
+                count: starts.len() as i32,
+                runs: model(vec![NameRun {
+                    text: title,
+                    hit: false,
+                }]),
+                dir: small.into(),
+                header: true,
                 kind: 0,
             });
-            if items.len() == GREP_RESULTS {
-                break;
+            for start in starts {
+                app.problem_at.push(start);
+                let line = buf.text()[buf.line_range(start)].trim();
+                items.push(QuickItem {
+                    count: 0,
+                    runs: model(vec![NameRun {
+                        text: line.into(),
+                        hit: false,
+                    }]),
+                    dir: (buf.line_col(start).0).to_string().into(),
+                    header: false,
+                    kind: 0,
+                });
             }
         }
     }

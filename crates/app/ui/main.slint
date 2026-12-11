@@ -242,7 +242,6 @@ export global Tr {
     public pure function trash-failed(name: string, why: string) -> string { return @tr("Could not move {} to the Trash: {}", name, why); }
     public pure function no-heading() -> string { return @tr("No heading"); }
     public pure function words-failed(path: string, why: string) -> string { return @tr("Could not add the word to {}: {}", path, why); }
-    public pure function lint-where(line: int, code: string) -> string { return @tr("Ln {}, {}", line, code); }
     // What each markdownlint rule (40 is MD040) complains about.
     public pure function lint(rule: int) -> string {
         // `lint::SPELL`.

@@ -62,7 +62,6 @@ T = [
     ("QuickOpen", "Filter problems", ["Filtrar problemas"]),
     ("QuickOpen", "No problem matches “{}”", ["Nenhum problema corresponde a “{}”"]),
     ("QuickOpen", "No problems found.", ["Nenhum problema encontrado."]),
-    ("Tr", "Ln {}, {}", ["Lin {}, {}"]),
     ("Main", "Problems…", ["Problemas…"]),
     ("Main", "Export as HTML…", ["Exportar como HTML…"]),    ("Main", "Go to heading…", ["Ir para título…"]),
     ("QuickOpen", "Go to heading", ["Ir para título"]),

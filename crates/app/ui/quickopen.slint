@@ -214,10 +214,11 @@ export component QuickOpen inherits Rectangle {
                             spacing: 10px;
                             // No icon on a row of the file type list (it is not a file) or on a found line, which is
                             // indented under its file's header instead.
-                            if root.problems: VerticalLayout {
+                            if root.problems && item.header: VerticalLayout {
                                 alignment: center;
                                 AlertIcon { width: 14px; height: 12px; }
                             }
+                            if root.problems && !item.header: Rectangle { width: 24px; }
                             if !root.commands && !root.types && !root.headings && !root.problems &&(!root.lines || item.header): VerticalLayout {
                                 alignment: center;
                                 FileIcon { kind: item.kind; }
@@ -235,7 +236,7 @@ export component QuickOpen inherits Rectangle {
                                     min-width: run.text == "" || ((root.lines || root.headings) && r == 2) || root.problems ? 0px : self.preferred-width;
                                     overflow: ((root.lines || root.headings) && r == 2) || root.problems ? elide : clip;
                                     font-weight: run.hit ? Family.page-weight : item.header ? Family.section-weight : 400;
-                                    font-family: root.lines && !item.header ? root.mono-family : root.headings && r == 1 ? root.emoji-family : "";
+                                    font-family: (root.lines || root.problems) && !item.header ? root.mono-family : root.headings && r == 1 ? root.emoji-family : "";
                                     color: Palette.foreground;
                                     vertical-alignment: center;
                                 }
@@ -259,7 +260,7 @@ export component QuickOpen inherits Rectangle {
                                 overflow: elide;
                                 horizontal-stretch: 1;
                             }
-                            if root.lines && item.header: Text {
+                            if (root.lines || root.problems) && item.header: Text {
                                 text: item.count == 1 ? @tr("1 line") : @tr("{} lines", item.count);
                                 color: Family.muted;
                                 font-size: Family.caption;
