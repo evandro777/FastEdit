@@ -1,5 +1,7 @@
 //! Saving what the person changes in Preferences and the View menu, as soon as it changes.
 
+use fastedit_core::spell;
+
 use super::*;
 
 /// Wires the callbacks. Returns the settings and what was last read or written, for the save on exit.
@@ -41,6 +43,49 @@ pub(super) fn wire(
             }
         }
     });
+    // The dictionaries are listed when their page can be seen: it reads the head of each.
+    ui.on_spelling_opened({
+        let (weak, settings) = (weak.clone(), settings.clone());
+        move || {
+            let ui = weak.unwrap();
+            #[cfg(debug_assertions)]
+            if fixture_run {
+                return ui.set_dictionaries(model(fixtures::dictionaries()));
+            }
+            let installed = spell::dictionaries();
+            let active = spell::languages(&settings.borrow().spell_languages, &installed, &spelling::locale());
+            let names: Vec<String> = installed.into_iter().map(|(name, _)| name).collect();
+            ui.set_dictionaries(model(spelling::choices(&names, &active)));
+        }
+    });
+    ui.on_dictionary_picked({
+        let (weak, settings, saved, app) = (weak.clone(), settings.clone(), saved.clone(), app.clone());
+        move |name, on| {
+            let ui = weak.unwrap();
+            let installed = spell::dictionaries();
+            let mut s = settings.borrow_mut();
+            // What is on screen, the system's language included when nothing was picked yet.
+            let mut languages = spell::languages(&s.spell_languages, &installed, &spelling::locale());
+            languages.retain(|l| l != name.as_str());
+            if on {
+                languages.push(name.to_string());
+            }
+            s.spell_languages = languages;
+            s.save_changes(&mut saved.borrow_mut());
+            // None left is the system's language again, and its switch comes back on.
+            let active = spell::languages(&s.spell_languages, &installed, &spelling::locale());
+            let rows = ui.get_dictionaries();
+            for i in 0..rows.row_count() {
+                if let Some(mut row) = rows.row_data(i) {
+                    row.on = active.iter().any(|l| l == row.name.as_str());
+                    rows.set_row_data(i, row);
+                }
+            }
+            let mut a = app.borrow_mut();
+            a.spelling.chosen = s.spell_languages.clone();
+            spelling::reload(&mut a, &ui);
+        }
+    });
     // Word wrap, text size and the sidebar are saved as soon as they change, too.
     // The sidebar width changes on every pixel of a drag, so the write waits until it has been still for a moment.
     let save_timer = Rc::new(slint::Timer::default());
@@ -55,6 +100,12 @@ pub(super) fn wire(
             if s.markdown_lint != ui.get_markdown_lint() {
                 s.markdown_lint = ui.get_markdown_lint();
                 refresh_editor(&mut app.borrow_mut(), &ui);
+            }
+            if s.spell_check != ui.get_spell_check() {
+                s.spell_check = ui.get_spell_check();
+                let mut a = app.borrow_mut();
+                a.spelling.on = s.spell_check;
+                spelling::reload(&mut a, &ui);
             }
             // Read at each save, so nothing on screen changes.
             s.markdown_format = Some(ui.get_markdown_format());

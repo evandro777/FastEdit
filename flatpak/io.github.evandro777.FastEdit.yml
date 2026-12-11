@@ -19,6 +19,8 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --filesystem=home
+  # Spell check reads the host's Hunspell dictionaries, in /run/host/usr/share/hunspell.
+  - --filesystem=host-os:ro
   # The sandbox has no cursor theme, so the resize and text pointers fall back to the plain arrow. Share the host's
   # themes (read-only) and point the cursor loader at them; /run/host/share is the host's /usr/share.
   - --filesystem=xdg-data/icons:ro

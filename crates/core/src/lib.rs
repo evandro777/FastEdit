@@ -11,3 +11,4 @@ pub mod lint;
 pub mod markdown;
 pub mod project;
 pub mod settings;
+pub mod spell;

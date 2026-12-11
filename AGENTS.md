@@ -29,6 +29,7 @@ crates/core/              UI-independent logic. No Slint here, so it is unit-tes
   doc.rs                    reading and saving a file safely; the list of tabs
   complete.rs               what to offer inside a Markdown link target: folders, files, a file's headings
   editorconfig.rs           `.editorconfig`: indent rules on open and Save As, trim/newline/line ending read again at each save
+  spell.rs                  spell check: Hunspell dictionaries (spellbook), what is checked, word splitting, word lists
   lint.rs                   markdownlint's rules and their fixes; runs on every save, so a fuzz test keeps it from panicking or losing a letter
   project.rs                scan a folder, tree rows, fuzzy ranking for Ctrl+E, grep for Ctrl+Shift+F
   settings.rs, files.rs     settings TOML; private atomic writes (files.rs is the same in every Fast app)
@@ -75,7 +76,7 @@ System deps: `libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev
 - **Software renderer only** (`winit` + `software`, forced in `main.rs` and in `Cargo.toml` features with `default-features = false`): ~27 MB RSS versus ~108 MB with the GL renderer.
 - No async runtime. Work (the folder scan, the file dialogs, loading the grammars) runs in threads and comes back as an `Event` in `EVENTS`, with `thread-event` waking the window; the state lives on the window's thread and is not `Send`.
 - Never hold a `RefCell` borrow while calling something that can come back into a handler (`ui.invoke_paste()` ends in `typed`). `relayout` uses `try_borrow_mut` for the same reason.
-- Keep dependencies few and light. The editor adds `syntect` (only `default-syntaxes` + `regex-fancy`, no themes, no `plist-load`), `unicode-linebreak` and `rfd` (only `xdg-portal`, which reuses `zbus`), plus `rustix` (`fs`, already in the tree; the fast binary grew 2 KB) to list a file's ACL and tags before a save, which std cannot, and `x11rb` (already in the tree through winit) to ask which windows are on this workspace, and `ignore` for its `gitignore` matcher only (with `globset`, about 70 KB of code in the fast binary).
+- Keep dependencies few and light. The editor adds `syntect` (only `default-syntaxes` + `regex-fancy`, no themes, no `plist-load`), `unicode-linebreak` and `rfd` (only `xdg-portal`, which reuses `zbus`), plus `rustix` (`fs`, already in the tree; the fast binary grew 2 KB) to list a file's ACL and tags before a save, which std cannot, and `x11rb` (already in the tree through winit) to ask which windows are on this workspace, and `ignore` for its `gitignore` matcher only (with `globset`, about 70 KB of code in the fast binary), and `spellbook` (Hunspell dictionaries; the fast binary grew 0.55 MB; pt_BR + en_US add about 28 MB of memory while spell check is on, nothing while it is off).
 
 ### The editor surface (why it is built this way)
 
@@ -109,13 +110,21 @@ Slint has no editable rich text, and one `TextInput` holding the whole file was 
 
 ### Using the editor in another app
 
-FastApiClient uses it (`crates/app/src/code_host.rs` there; its core and app also use `code_edit::format`, and the window knows `ProblemKind`'s numbers). A change to `code-edit` or `code-edit-slint` can break it: build and test it too.
+FastDB uses it for its SQL editor (one surface wired by hand, like FastEdit) and FastApiClient too (`crates/app/src/code_host.rs` there; its core and app also use `code_edit::format`, and the window knows `ProblemKind`'s numbers). A change to `code-edit` or `code-edit-slint` can break it: build and test both.
 
 - Depend on `code-edit-slint` (it re-exports `code_edit`), and as a build dependency with `default-features = false`. `build.rs` passes `UI_DIR` to `with_library_paths` as `code-edit`.
 - One editor wired by hand (as FastEdit does): import `@code-edit/editor.slint`, feed it from `Editor::frame` and `keys::handle_key`.
 - Several: re-export `EditorHost, EditorView, KeyReply, Span, SelRect, GutterRow` from `@code-edit/host.slint` in the root file, place `HostedEditor { slot: n; }`, and call `host!(&ui, count)`. It returns the `Host`: `set_text`, `text`, `set_language`, `replace` (one undo step), `listen` for what the person does.
 - Slint compiles the shared files inside each app, so the app owns the generated types: shared Rust that names them can only be a macro.
 - The surface's own strings are in the gettext context `Editor`. An app with `custom-menu` shows none of them.
+
+### Spell check
+
+- Marks are `lint::Problem`s with `rule: lint::SPELL` in `Doc.spelling`, apart from `Doc.problems`, and good only for revision `Doc.spelled`: read them through `Doc::spelling_now` or `spelling::marks`. Whatever changes the answer without changing the text (file type, dictionaries, word lists) calls `Doc::forget_spelling`.
+- A check runs on a thread (highlighting a whole file is too slow for the window's) after the lint's pause, once per revision (`Doc.spell_asked`); a newer one cancels it.
+- Dictionaries load on a thread only while the preference is on (about 130 ms for pt_BR + en_US). `pt_BR.aff` starts with a byte order mark, and some `.aff` files are Latin-1 (`spell::encoding`).
+- The grammar splits source into comments (`Role::Muted`) and strings (`Role::Code`); Markdown goes by pulldown-cmark's `Text` events.
+- Snapshots never load the machine's dictionaries (`spelling::demo`, `fixtures::dictionaries`).
 
 ### Markdown lint
 
@@ -227,7 +236,7 @@ Release gotchas (each one broke a first release):
 App id `io.github.evandro777.FastEdit`; `flatpak/build.sh --devel` installs `...FastEdit.Devel` next to a release. Needs `flatpak-builder` and `org.freedesktop.Sdk//26.08` + `org.freedesktop.Sdk.Extension.rust-stable//26.08`. The runtime version `26.08` appears in five places (the manifest, the container image tag, the rust-stable install and its `GITHUB_PATH` line in `flatpak.yml`, and the header of `flatpak/build.sh`): bump them together.
 
 - Auto-update = our own signed OSTree remote on GitHub Pages (`flatpak.yml`: `bundle` + `test` → `pages` → `release`), deployed on `v*` tags only. Every deploy replaces the whole site, so never deploy Pages from another trigger. The public key is `flatpak/signing-key.b64` (base64 of the binary export, made by `flatpak/new-signing-key.sh`); the private half is the secret `FLATPAK_GPG_PRIVATE_KEY`. See `docs/FLATPAK-SIGNING.md`.
-- `finish-args` has `--filesystem=home` on purpose (an editor reads and writes the person's projects; the file-chooser portal grants one file at a time). Nothing else beyond display and IPC. The build vendors crates (`cargo vendor`), `flatpak/vendor` is skipped in the `..` source and added back by its own `dir` source as `vendor`, where `cargo-config.toml` looks.
+- `finish-args` has `--filesystem=home` on purpose (an editor reads and writes the person's projects; the file-chooser portal grants one file at a time). `--filesystem=host-os:ro` is for spell check: the host's Hunspell dictionaries (untested in a real Flatpak). Nothing else beyond display and IPC. The build vendors crates (`cargo vendor`), `flatpak/vendor` is skipped in the `..` source and added back by its own `dir` source as `vendor`, where `cargo-config.toml` looks.
 - Inside the sandbox `FLATPAK_ID` is set. The single-instance sockets live in `$XDG_RUNTIME_DIR/app/$FLATPAK_ID/`, the only directory shared between `flatpak run`s (`instance.rs` does this).
 - **Flathub policy:** manifests must NOT contain AI-generated content and AI must not open the submission PR. Do not write a Flathub manifest or submission text for the owner; `docs/FLATHUB.md` explains the process.
 

@@ -7,17 +7,28 @@ use super::*;
 pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
     match std::env::var("FASTEDIT_PAGE").as_deref() {
         Ok(
-            page @ ("settings" | "settings-editor" | "settings-languages" | "settings-files" | "settings-whitespace"),
+            page @ ("settings"
+            | "settings-editor"
+            | "settings-languages"
+            | "settings-files"
+            | "settings-whitespace"
+            | "settings-spelling"),
         ) => {
             ui.set_settings_tab(match page {
                 "settings-editor" => 1,
                 "settings-languages" => 2,
                 "settings-files" => 3,
                 "settings-whitespace" => 4,
+                "settings-spelling" => 5,
                 _ => 0,
             });
+            if page == "settings-spelling" {
+                ui.set_spell_check(true);
+            }
             ui.set_settings_open(true);
         }
+        // Marked words, without the system's dictionaries: one made of the text's own words but a few.
+        Ok("spell") => spelling::demo(&mut app.borrow_mut(), ui),
         // The screen with nothing open, with the recent lists of the mode.
         Ok("welcome") => {
             let mut a = app.borrow_mut();
@@ -151,6 +162,23 @@ pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
         }
         _ => {}
     }
+}
+
+/// The dictionaries of Preferences: none, one, or more than fit.
+pub fn dictionaries() -> Vec<DictionaryChoice> {
+    let names = [
+        "en_US",
+        "pt_BR",
+        "pt_PT",
+        "es_DO",
+        "fr_CH",
+        "it_CH",
+        "de_DE_frami",
+        "ru_RU",
+    ];
+    let count = [0, 1, names.len()][mode().unwrap_or(0)];
+    let installed: Vec<String> = names.iter().take(count).map(|n| n.to_string()).collect();
+    spelling::choices(&installed, &["en_US".to_string()])
 }
 
 /// 0 empty, 1 single, 2 many; `None` when the variable is unset or unknown.

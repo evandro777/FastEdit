@@ -19,6 +19,42 @@ msgctxt "Main"
 msgid "Convert to UTF-8"
 msgstr "Converter para UTF-8"
 
+msgctxt "Tr"
+msgid "Unknown word"
+msgstr "Palavra desconhecida"
+
+msgctxt "Tr"
+msgid "Could not add the word to {}: {}"
+msgstr "Não foi possível adicionar a palavra a {}: {}"
+
+msgctxt "SettingsDialog"
+msgid "Spelling"
+msgstr "Ortografia"
+
+msgctxt "SettingsDialog"
+msgid "Check spelling"
+msgstr "Verificar ortografia"
+
+msgctxt "SettingsDialog"
+msgid "In source files, only comments and strings."
+msgstr "Em arquivos de código, só comentários e textos."
+
+msgctxt "SettingsDialog"
+msgid "Dictionaries"
+msgstr "Dicionários"
+
+msgctxt "SettingsDialog"
+msgid "No dictionaries found. Install a Hunspell one, such as hunspell-en-us."
+msgstr "Nenhum dicionário encontrado. Instale um do Hunspell, como o hunspell-pt-br."
+
+msgctxt "Main"
+msgid "Add to my dictionary"
+msgstr "Adicionar ao meu dicionário"
+
+msgctxt "Main"
+msgid "Add to project words"
+msgstr "Adicionar às palavras do projeto"
+
 msgctxt "BlockView"
 msgid "Page break"
 msgstr "Quebra de página"

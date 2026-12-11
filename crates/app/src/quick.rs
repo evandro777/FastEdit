@@ -17,7 +17,8 @@ pub(super) fn problems_list(app: &mut App, ui: &Main, query: &str) {
     app.problem_at.clear();
     let mut items = Vec::new();
     if let Some(doc) = app.tabs.active() {
-        for p in &doc.problems {
+        let linted = doc.linted == Some(doc.lint_key());
+        for p in spelling::marks(doc, linted) {
             let message = match p.rule {
                 lint::SYNTAX => doc.syntax_error.as_str().into(),
                 rule => tr.invoke_lint(rule.into()),
@@ -25,7 +26,8 @@ pub(super) fn problems_list(app: &mut App, ui: &Main, query: &str) {
             // A missing file is named by its target instead of a rule number.
             let code = match p.rule {
                 lint::SYNTAX => doc.editor.language().unwrap_or_default().to_string(),
-                0 => doc.editor.buf.text()[p.range.clone()].to_string(),
+                // Like a missing file, a word is named by itself.
+                0 | lint::SPELL => doc.editor.buf.text()[p.range.clone()].to_string(),
                 rule => format!("MD{rule:03}"),
             };
             if !format!("{code} {message}").to_lowercase().contains(&query) {

@@ -26,6 +26,8 @@ pub const MAX_BYTES: usize = 1024 * 1024;
 
 /// The `rule` of a JSON or XML parser error; markdownlint's numbers stay far below. Its message is `Doc::syntax_error`.
 pub const SYNTAX: u16 = u16::MAX;
+/// The `rule` of a word no dictionary has (`spell`).
+pub const SPELL: u16 = u16::MAX - 1;
 
 // What a line is part of.
 const CODE: u8 = 1;
@@ -39,7 +41,7 @@ const BREAK: u8 = 64;
 /// Lines whose text the line rules must not touch.
 const VERBATIM: u8 = CODE | HTML | FRONT;
 
-fn parser_options() -> Options {
+pub(crate) fn parser_options() -> Options {
     options() | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
 }
 

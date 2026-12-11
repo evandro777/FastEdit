@@ -197,6 +197,9 @@ export component Editor inherits Rectangle {
     // `context-menu` at a point of the editor; its items call `shortcut` and `run`. Else Cut, Copy, Paste, Select all.
     in property <bool> custom-menu;
     callback context-menu(length, length);
+    // The row and column the menu was asked on; below 0 for the Menu key, which means the caret.
+    out property <int> menu-row: -1;
+    out property <int> menu-col;
     function open-menu(x: length, y: length) {
         if root.custom-menu { root.context-menu(x, y); } else { menu.show({ x: x, y: y }); }
     }
@@ -509,6 +512,8 @@ export component Editor inherits Rectangle {
                 // Leaves the caret and the selection where they are: Cut and Copy act on them.
                 if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                     sink.focus();
+                    root.menu-row = root.row-at(self.mouse-y);
+                    root.menu-col = root.col-at(self.mouse-x);
                     root.open-menu(root.gutter + self.mouse-x + flick.content-x, self.mouse-y + flick.content-y);
                 }
                 if e.button != PointerEventButton.left { return; }
@@ -543,6 +548,7 @@ export component Editor inherits Rectangle {
             font-size: root.font-size;
             key-pressed(event) => {
                 if event.text == Key.Menu {
+                    root.menu-row = -1;
                     root.open-menu(root.gutter + self.x + flick.content-x, self.y + self.height + flick.content-y);
                     return accept;
                 }

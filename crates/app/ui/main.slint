@@ -22,6 +22,9 @@ export struct TabInfo { title: string, dirty: bool, pinned: bool, path: string, 
 // The counts come as text, with their thousands grouped.
 export struct DocStats { lines: string, words: string, chars: string, chars-no-spaces: string, paragraphs: string, bytes: string, minutes: int }
 
+// A row of the dictionaries in Preferences: `name` is the dictionary (`pt_BR`), `label` what is read.
+export struct DictionaryChoice { name: string, label: string, on: bool }
+
 // A recent file or folder on the empty screen: its name, the folder it is in (to read) and its full path (to open).
 export struct RecentItem { name: string, dir: string, path: string, kind: int }
 
@@ -238,9 +241,12 @@ export global Tr {
     public pure function trash() -> string { return @tr("Move to Trash"); }
     public pure function trash-failed(name: string, why: string) -> string { return @tr("Could not move {} to the Trash: {}", name, why); }
     public pure function no-heading() -> string { return @tr("No heading"); }
+    public pure function words-failed(path: string, why: string) -> string { return @tr("Could not add the word to {}: {}", path, why); }
     public pure function lint-where(line: int, code: string) -> string { return @tr("Ln {}, {}", line, code); }
     // What each markdownlint rule (40 is MD040) complains about.
     public pure function lint(rule: int) -> string {
+        // `lint::SPELL`.
+        if rule == 65534 { return @tr("Unknown word"); }
         // 0 is not markdownlint's: a link to a file that is not there.
         return rule == 0 ? @tr("Link to a missing file")
             : rule == 1 ? @tr("Heading level skipped")
@@ -353,29 +359,33 @@ component SettingsDialog inherits Dialog {
     in-out property <bool> limit-width;
     in-out property <int> markdown-width;
     in-out property <bool> limit-editor-width;
-    // The page on screen: 0 general, 1 editor, 2 languages, 3 files, 4 whitespace.
+    in-out property <bool> spell-check;
+    in property <[DictionaryChoice]> dictionaries;
+    callback dictionary-picked(string, bool);
+    // The page on screen: 0 general, 1 editor, 2 languages, 3 files, 4 whitespace, 5 spelling.
     in-out property <int> tab;
     callback show-about();
-    // Five tabs do not fit the usual card.
-    card-width: 440px;
+    // Six tabs do not fit the usual card.
+    card-width: 540px;
     // Wraps around.
     turn-page(forward) => {
-        root.tab = Math.mod(root.tab + (forward ? 1 : 4), 5);
+        root.tab = Math.mod(root.tab + (forward ? 1 : 5), 6);
         return true;
     }
 
     Text { text: @tr("Preferences"); font-size: Family.page-title; font-weight: Family.page-weight; }
     // One list was taller than the window. The pages are only hidden; the card fits the one shown and keeps the top
     // of the tallest, so the tabs do not move under the pointer.
-    property <length> tallest: max(general.preferred-height, editing.preferred-height, languages.preferred-height, files.preferred-height, whitespace.preferred-height);
+    property <length> tallest: max(general.preferred-height, editing.preferred-height, languages.preferred-height, files.preferred-height, whitespace.preferred-height, spelling.preferred-height);
     property <length> shown: root.tab == 0 ? general.preferred-height
         : root.tab == 1 ? editing.preferred-height
         : root.tab == 2 ? languages.preferred-height
         : root.tab == 3 ? files.preferred-height
-        : whitespace.preferred-height;
+        : root.tab == 4 ? whitespace.preferred-height
+        : spelling.preferred-height;
     spare-height: root.tallest - root.shown;
     TabBar {
-        for name[i] in [@tr("General"), @tr("Editor"), @tr("Languages"), @tr("Files"), @tr("Whitespace")]: TabItem {
+        for name[i] in [@tr("General"), @tr("Editor"), @tr("Languages"), @tr("Files"), @tr("Whitespace"), @tr("Spelling")]: TabItem {
             title: name;
             active: i == root.tab;
             clicked => { root.tab = i; }
@@ -638,6 +648,50 @@ component SettingsDialog inherits Dialog {
                 height: Family.control-height;
                 label: @tr("Show line breaks");
                 Switch { checked <=> root.show-newlines; }
+            }
+        }
+        spelling := VerticalLayout {
+            padding-right: pages.bar-room;
+            visible: root.tab == 5;
+            y: 0px;
+            alignment: start;
+            spacing: 12px;
+            VerticalLayout {
+                PrefRow {
+                    height: Family.control-height;
+                    label: @tr("Check spelling");
+                    Switch { checked <=> root.spell-check; }
+                }
+                Text {
+                    text: @tr("In source files, only comments and strings.");
+                    font-size: Family.caption;
+                    color: Family.muted;
+                    wrap: word-wrap;
+                }
+            }
+            Text { text: @tr("Dictionaries"); }
+            if root.dictionaries.length == 0: Text {
+                text: @tr("No dictionaries found. Install a Hunspell one, such as hunspell-en-us.");
+                color: Family.muted;
+                wrap: word-wrap;
+            }
+            // Its own scroll: a system can have dozens.
+            if root.dictionaries.length > 0: ScrollView {
+                height: min(6, root.dictionaries.length) * Family.control-height;
+                VerticalLayout {
+                    alignment: start;
+                    padding-right: 14px;
+                    for d in root.dictionaries: PrefRow {
+                        height: Family.control-height;
+                        label: d.label;
+                        Switch {
+                            checked: d.on;
+                            enabled: root.spell-check;
+                            accessible-label: d.label;
+                            toggled => { root.dictionary-picked(d.name, self.checked); }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1048,6 +1102,15 @@ export component Main inherits Window {
     // The gear at the top right: only when the menu bar (which has Preferences) is hidden and no sidebar header has one.
     private property <bool> corner-gear: !root.menu-bar && !(root.has-project && root.sidebar-visible);
     in-out property <bool> markdown-lint: true;
+    in-out property <bool> spell-check;
+    in property <[DictionaryChoice]> dictionaries;
+    callback spelling-opened();
+    callback dictionary-picked(string, bool);
+    // The right-click menu on a word no dictionary has; set by `spell-menu`, which fills them before it shows.
+    callback spell-menu(int, int);
+    in property <bool> spell-word;
+    in property <bool> spell-project;
+    in property <[string]> spell-suggestions;
     in-out property <bool> check-json: true;
     in-out property <bool> check-xml: true;
     in-out property <bool> markdown-format: true;
@@ -1333,6 +1396,7 @@ export component Main inherits Window {
     changed settings-open => {
         if root.settings-open {
             root.settings-opened();
+            root.spelling-opened();
         }
     }
     changed font-index => {
@@ -1358,6 +1422,7 @@ export component Main inherits Window {
     changed sidebar-width => { root.editor-settings-changed(); }
     changed restore-tabs => { root.editor-settings-changed(); }
     changed markdown-lint => { root.editor-settings-changed(); }
+    changed spell-check => { root.editor-settings-changed(); }
     changed check-json => { root.editor-settings-changed(); }
     changed check-xml => { root.editor-settings-changed(); }
     changed markdown-format => { root.editor-settings-changed(); }
@@ -1790,13 +1855,23 @@ export component Main inherits Window {
                         complete-dismiss => { root.complete-dismiss(); }
                         // FastEdit's right-click menu: the picks go the editor's way, so they keep the keyboard on it.
                         custom-menu: true;
-                        context-menu(x, y) => { text-menu.show({ x: x, y: y }); }
+                        context-menu(x, y) => {
+                            root.spell-menu(self.menu-row, self.menu-col);
+                            text-menu.show({ x: x, y: y });
+                        }
                         text-menu := ContextMenuArea {
                             x: 0px;
                             y: 0px;
                             width: 0px;
                             height: 0px;
                             Menu {
+                                for word[i] in root.spell-suggestions: MenuItem {
+                                    title: word;
+                                    activated => { editor.run("spell-" + i); }
+                                }
+                                if root.spell-word: MenuItem { title: @tr("Add to my dictionary"); activated => { editor.run("add-word"); } }
+                                if root.spell-word && root.spell-project: MenuItem { title: @tr("Add to project words"); activated => { editor.run("add-project-word"); } }
+                                if root.spell-word: MenuSeparator { }
                                 MenuItem { title: @tr("Cut"); activated => { editor.shortcut("x", false); } }
                                 MenuItem { title: @tr("Copy"); activated => { editor.shortcut("c", false); } }
                                 MenuItem { title: @tr("Paste"); activated => { editor.shortcut("v", false); } }
@@ -2488,6 +2563,9 @@ export component Main inherits Window {
         restore-tabs <=> root.restore-tabs;
         menu-bar <=> root.menu-bar;
         markdown-lint <=> root.markdown-lint;
+        spell-check <=> root.spell-check;
+        dictionaries: root.dictionaries;
+        dictionary-picked(name, on) => { root.dictionary-picked(name, on); }
         check-json <=> root.check-json;
         check-xml <=> root.check-xml;
         markdown-format <=> root.markdown-format;

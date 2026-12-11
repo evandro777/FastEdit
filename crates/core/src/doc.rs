@@ -10,7 +10,10 @@ use std::{
     io::{ErrorKind, Read, Seek, SeekFrom, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
 };
 
 use crate::{
@@ -440,6 +443,11 @@ pub struct Doc {
     /// revision.
     pub problems: Vec<Problem>,
     pub linted: Option<(u64, usize)>,
+    /// The words no dictionary has, found at revision `spelled`.
+    pub spelling: Vec<Problem>,
+    pub spelled: Option<u64>,
+    /// The check on its way: its revision, and the flag that tells its thread to give up.
+    pub spell_asked: Option<(u64, Arc<AtomicBool>)>,
     /// The parser's message for the `lint::SYNTAX` problem.
     pub syntax_error: String,
     /// What `.editorconfig` said when last read.
@@ -503,6 +511,9 @@ impl Doc {
             auto_format: AutoFormat::default(),
             problems: Vec::new(),
             linted: None,
+            spelling: Vec::new(),
+            spelled: None,
+            spell_asked: None,
             syntax_error: String::new(),
             rules: Style::default(),
             own_indent: false,
@@ -535,6 +546,7 @@ impl Doc {
         // Markdown problems are of the old type, and the text did not change to say so.
         self.problems.clear();
         self.linted = None;
+        self.forget_spelling();
     }
 
     pub fn format(&self) -> Format {
@@ -758,6 +770,24 @@ impl Doc {
         doc
     }
 
+    /// The spelling marks, none once the text has changed under them.
+    pub fn spelling_now(&self) -> &[Problem] {
+        if self.spelled == Some(self.editor.buf.revision()) {
+            &self.spelling
+        } else {
+            &[]
+        }
+    }
+
+    /// Drops the marks and any check on its way: the file type, a dictionary or a word list changed.
+    pub fn forget_spelling(&mut self) {
+        if let Some((_, cancel)) = self.spell_asked.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.spelling = Vec::new();
+        self.spelled = None;
+    }
+
     /// What `problems` must have been found with to still be true.
     pub fn lint_key(&self) -> (u64, usize) {
         (self.editor.buf.revision(), self.editor.indent())
@@ -840,6 +870,7 @@ impl Doc {
             self.editor.replace_all_text(&normalized);
             self.problems.clear();
             self.linted = None;
+            self.forget_spelling();
         }
         // The text is the disk's, whatever it was before.
         self.editor.buf.mark_saved();
@@ -962,6 +993,7 @@ impl Doc {
         self.view &= self.is_markdown();
         self.problems.clear();
         self.linted = None;
+        self.forget_spelling();
     }
 
     fn metadata_only(&self, path: &Path, new: DiskVersion) -> bool {

@@ -44,6 +44,7 @@ mod mdview;
 mod prefs;
 mod quick;
 mod routing;
+mod spelling;
 mod system;
 mod tree;
 mod watch;
@@ -104,6 +105,18 @@ enum Event {
         hits: Vec<Hit>,
     },
     DiskChanged(Vec<u64>),
+    /// The dictionaries of load number `wanted`.
+    Speller {
+        wanted: u64,
+        speller: Arc<fastedit_core::spell::Speller>,
+    },
+    /// The words of document `doc` at `revision` that no dictionary has.
+    Spelled {
+        doc: u64,
+        revision: u64,
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+        found: Vec<Problem>,
+    },
     DiskProbe(watch::Request, watch::Outcome),
     /// The Trash finished with `path` (`rel` below the project root).
     Trashed {
@@ -202,6 +215,7 @@ struct App {
     lint_timer: slint::Timer,
     /// Copies of the unsaved texts, for after a crash. None in fixture runs.
     recovery: Option<Recovery>,
+    spelling: spelling::Spelling,
     /// Where each row of the problems list is in the text.
     problem_at: Vec<usize>,
     /// Where each row of "Go to heading" is: a byte of the text, or a block of the Markdown view.
@@ -395,7 +409,7 @@ fn missing(path: &Path) -> bool {
 
 /// Pushes what the editor holds into the window: the row count, the colored rows in view, the selection and the caret.
 /// Runs after every edit and every change of width or scroll position. `problems` must fit the text as it is now.
-fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem]) {
+fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: [&[Problem]; 2]) {
     let opts = FrameOpts {
         ligatures: ui.get_ligatures(),
         whitespace: Whitespace {
@@ -477,7 +491,8 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: &[Problem
     let shown_to = wrapped.rows(from, to).last().map_or(end, |r| r.bytes.end);
     // Rule 0, a missing file, has its red line already.
     let in_view = problems
-        .iter()
+        .into_iter()
+        .flatten()
         .filter(|p| p.rule != 0 && p.range.start <= shown_to && p.range.end >= shown_from);
     let marks = in_view.flat_map(|p| {
         // The missing last line break is nowhere to see: its mark goes under the last character.
@@ -675,7 +690,7 @@ fn refresh_editor(app: &mut App, ui: &Main) {
                 (doc.problems, doc.linted) = (Vec::new(), None);
             }
             let current = on && doc.linted == Some(doc.lint_key());
-            if on && !current {
+            if (on && !current) || spelling::pending(&app.spelling, doc) {
                 // Never on the key itself; started again by each one, so it waits for a pause.
                 let weak = ui.as_weak();
                 app.lint_timer.start(slint::TimerMode::SingleShot, LINT_DELAY, move || {
@@ -684,13 +699,17 @@ fn refresh_editor(app: &mut App, ui: &Main) {
                     }
                 });
             }
-            let found: &[Problem] = if current { &doc.problems } else { &[] };
-            show(ui, &mut doc.editor, doc.path.as_deref(), found);
             // The count stays while the new one is on its way; the message of the caret's line does not.
-            ui.set_lint_count(doc.problems.len() as i32);
+            ui.set_lint_count((doc.problems.len() + doc.spelling.len()) as i32);
+            // The fields by name: `show` borrows the editor beside them mutably.
+            let linted: &[Problem] = if current { &doc.problems } else { &[] };
+            let spelled = doc.spelled == Some(doc.editor.buf.revision());
+            let spelling: &[Problem] = if spelled { &doc.spelling } else { &[] };
+            show(ui, &mut doc.editor, doc.path.as_deref(), [linted, spelling]);
             let line = doc.editor.buf.line_range(doc.editor.buf.cursor());
-            let here = found
+            let here = linted
                 .iter()
+                .chain(spelling)
                 .find(|p| line.contains(&p.range.start) || p.range.start == line.start);
             let message = here.map(|p| lint_text(ui, &doc.syntax_error, p));
             ui.set_lint_message(message.unwrap_or_default().into());
@@ -728,7 +747,7 @@ fn lint_text(ui: &Main, syntax_error: &str, p: &Problem) -> String {
     let message = ui.global::<Tr>().invoke_lint(p.rule.into());
     match p.rule {
         lint::SYNTAX => syntax_error.to_string(),
-        0 => message.to_string(),
+        0 | lint::SPELL => message.to_string(),
         rule => format!("MD{rule:03} {message}"),
     }
 }
@@ -736,11 +755,13 @@ fn lint_text(ui: &Main, syntax_error: &str, p: &Problem) -> String {
 /// Shows what the lint says about the mark at a visual row and column, or hides it.
 fn hover_lint(ui: &Main, doc: &Doc, row: usize, col: usize) {
     let wrapped = doc.editor.wrapped();
-    let current = doc.linted == Some(doc.lint_key()) && row < wrapped.total_rows();
+    let inside = row < wrapped.total_rows();
+    let linted = doc.linted == Some(doc.lint_key());
     // A messy file has thousands of problems and the pointer moves often: only this row's are measured.
     let bytes = wrapped.rows(row, row + 1).next().map_or(0..0, |r| r.bytes);
-    let near = |p: &&Problem| current && p.range.start <= bytes.end && p.range.end >= bytes.start;
-    let found = doc.problems.iter().filter(near).find_map(|p| {
+    let near = |p: &&Problem| inside && p.range.start <= bytes.end && p.range.end >= bytes.start;
+    let lint: &[Problem] = if linted { &doc.problems } else { &[] };
+    let found = lint.iter().chain(doc.spelling_now()).filter(near).find_map(|p| {
         // An empty problem (a blank line) is marked one column wide, as it is drawn.
         let rects = if p.range.is_empty() {
             let (r, c) = wrapped.locate(p.range.start);
@@ -1882,6 +1903,13 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             }
         }
         Event::DiskProbe(request, outcome) => apply_disk_probe(app, ui, request, outcome),
+        Event::Speller { wanted, speller } => spelling::loaded(app, ui, wanted, speller),
+        Event::Spelled {
+            doc,
+            revision,
+            cancel,
+            found,
+        } => spelling::checked_text(app, ui, doc, revision, &cancel, found),
         Event::PickedFile(path) => open_path(app, ui, &path),
         Event::PickedFolder(dir) => open_folder(app, ui, weak, &dir),
         Event::DroppedPath(path) if !ui.get_overlay_open() => {
@@ -1964,7 +1992,11 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 None => {}
             }
         }
-        Event::Rescan => scan_again(app, weak),
+        Event::Rescan => {
+            spelling::reload_words(app);
+            refresh_editor(app, ui);
+            scan_again(app, weak);
+        }
         Event::Scanned {
             root,
             files,
@@ -1999,6 +2031,8 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 }
                 app.project = Some(p);
                 refresh_tree(app, ui);
+                spelling::reload_words(app);
+                refresh_editor(app, ui);
             }
             if std::mem::take(&mut app.rescan) {
                 scan_again(app, weak);
@@ -2177,6 +2211,7 @@ fn main() {
     ui.set_restore_tabs(settings.restore_tabs);
     ui.set_menu_bar(settings.menu_bar);
     ui.set_markdown_lint(settings.markdown_lint);
+    ui.set_spell_check(settings.spell_check);
     ui.set_check_json(settings.check_json);
     ui.set_check_xml(settings.check_xml);
     ui.set_markdown_format(settings.markdown_format.unwrap_or(settings.markdown_lint));
@@ -2198,6 +2233,7 @@ fn main() {
 
     let app = Rc::new(RefCell::new(App {
         cols: 80,
+        spelling: spelling::Spelling::new(settings.spell_check, settings.spell_languages.clone()),
         restore: settings.restore_tabs && !fixture_run,
         keep_recent: settings.show_recent && !fixture_run,
         scan_rules: project::ScanRules {
@@ -2237,6 +2273,8 @@ fn main() {
     fastedit_core::highlight::load_in_background(move || {
         let _ = grammar_weak.upgrade_in_event_loop(|ui| ui.invoke_grammars_ready());
     });
+
+    spelling::reload(&mut app.borrow_mut(), &ui);
 
     // Open what was asked for. A folder is claimed first, so a second start for it finds this window.
     {
@@ -2454,6 +2492,7 @@ fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
                 "stats" => ask_stats(&mut a, &ui),
                 "export-html" => ask_export(&mut a, &ui),
                 "format" => format_document(&mut a, &ui),
+                name if spelling::action(&mut a, &ui, name) => {}
                 name => {
                     if let Some(doc) = a.tabs.active() {
                         doc.editor.action(name);
@@ -2461,6 +2500,14 @@ fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
                         edited(&mut a, &ui);
                     }
                 }
+            }
+        }
+    });
+    ui.on_spell_menu({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |row, col| {
+            if let Ok(mut a) = app.try_borrow_mut() {
+                spelling::open_menu(&mut a, &weak.unwrap(), row, col);
             }
         }
     });
@@ -2479,6 +2526,7 @@ fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
             let (r, c) = (row.max(0) as usize, col.max(0) as usize);
             // The pointer moved with no button down: underline the link under it.
             if kind == 3 {
+                a.spelling.pointer = (r, c);
                 let Some(doc) = a.tabs.active() else { return };
                 hover_lint(&weak.unwrap(), doc, r, c);
                 let wrapped = doc.editor.wrapped();
@@ -2550,9 +2598,12 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
             let ui = weak.unwrap();
             if let Some(doc) = a.tabs.active()
                 && checked(&ui, doc)
+                // Spell check shares the timer: a lint that is still good is not run again.
+                && doc.linted != Some(doc.lint_key())
             {
                 relint(doc);
             }
+            spelling::start(&mut a, &ui);
             refresh_editor(&mut a, &ui);
         }
     });

@@ -71,6 +71,10 @@ pub struct Settings {
     /// A save fixes what the lint can. None only in a file from before it had its own switch: `normalize` then takes
     /// `markdown_lint`, which did both, so nobody who turned that off gets files rewritten.
     pub markdown_format: Option<bool>,
+    /// Words no dictionary has are marked while typing (`spell`).
+    pub spell_check: bool,
+    /// The dictionaries to check with, as `pt_BR`. Empty is the system's language.
+    pub spell_languages: Vec<String>,
     /// A save re-indents JSON and XML.
     pub format_json: bool,
     pub format_xml: bool,
@@ -127,6 +131,8 @@ impl Default for Settings {
             menu_bar: true,
             markdown_lint: true,
             markdown_format: None,
+            spell_check: false,
+            spell_languages: Vec::new(),
             format_json: false,
             format_xml: false,
             check_json: true,
@@ -155,7 +161,7 @@ fn parse(text: &str) -> Result<Settings, toml::de::Error> {
 }
 
 /// `None` without `XDG_DATA_HOME` or `HOME`: better no settings than a folder dropped in the current directory.
-fn data_dir() -> Option<PathBuf> {
+pub(crate) fn data_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
@@ -232,6 +238,8 @@ impl Settings {
             menu_bar,
             markdown_lint,
             markdown_format,
+            spell_check,
+            spell_languages,
             format_json,
             format_xml,
             check_json,
@@ -278,6 +286,8 @@ impl Settings {
             menu_bar,
             markdown_lint,
             markdown_format,
+            spell_check,
+            spell_languages,
             format_json,
             format_xml,
             check_json,
@@ -1093,6 +1103,10 @@ mod tests {
         assert!(parsed.restore_tabs, "on by default");
         assert!(parsed.menu_bar, "on by default");
         assert!(parsed.markdown_lint, "on by default");
+        assert!(
+            !parsed.spell_check && parsed.spell_languages.is_empty(),
+            "off by default"
+        );
         assert!(parsed.check_json && parsed.check_xml, "on by default");
         assert!(parsed.auto_reload, "on by default");
         // A preference that was removed does not stop an old file from loading.
@@ -1238,6 +1252,8 @@ mod tests {
             menu_bar: false,
             markdown_lint: false,
             markdown_format: Some(true),
+            spell_check: true,
+            spell_languages: vec!["pt_BR".into()],
             format_json: true,
             format_xml: true,
             check_json: false,
