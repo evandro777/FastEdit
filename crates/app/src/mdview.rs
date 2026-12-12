@@ -247,7 +247,8 @@ mod tests {
 
     #[test]
     fn the_view_code_colors_are_the_editors() {
-        let slint = include_str!("../../code-edit-slint/ui/editor.slint");
+        let slint =
+            std::fs::read_to_string(std::path::Path::new(code_edit_slint::UI_DIR).join("editor.slint")).unwrap();
         for (role, (light, dark)) in SYNTAX.iter().enumerate().filter(|(_, c)| !c.0.is_empty()) {
             let line = format!("if role == {role} {{ return Kit.dark ? {dark} : {light}; }}");
             assert!(slint.contains(&line), "{line}");

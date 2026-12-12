@@ -7,7 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
-code-edit = { path = "../code-edit" }
+code-edit = { git = "https://github.com/evandro777/FastCodeEdit", tag = "v0.1.0" }
 ignore = "0.4"
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

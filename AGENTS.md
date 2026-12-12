@@ -14,16 +14,9 @@ The notice bar has a tone: `notice` is a failure (red), `warn` something to know
 
 ```txt
 Cargo.toml                workspace, release/fast profiles
-crates/code-edit/         the editor without a window, meant to be shared with other apps: knows nothing of FastEdit
-  buffer.rs                 the text: caret, selection, undo/redo, word and line rules, Enter in lists, indent
-  wrap.rs                   soft wrap into visual rows (UAX #14, like Slint), incremental per line; row/column <-> byte offset
-  editor.rs                 buffer + wrap + highlighter; keys, mouse, shortcuts, the colored runs of each row
-  format.rs                 JSON/XML check and re-indent, duplicate JSON keys (`Editor::format_document`); FastApiClient uses it too
-  highlight.rs              syntect -> a few `Role`s, only the lines in view, cached; grammars load on a thread
-crates/code-edit-slint/   the Slint side, shared with other apps (see "Using the editor in another app")
-  ui/editor.slint           the text surface (see below)
-  ui/host.slint             `HostedEditor` + the `EditorHost` global, for several editors in one app
-  src/keys.rs, host.rs      what Slint keys mean to the editor; the slots behind `HostedEditor` (`host!` binds them)
+(the editor itself is the FastCodeEdit repo, `../FastCodeEdit`, a git dependency pinned by tag: see "The editor in FastCodeEdit")
+  code-edit                 the editor without a window, shared with other apps and unaware of FastEdit: text and undo (buffer.rs), soft wrap (wrap.rs), keys, mouse and the colored runs (editor.rs), JSON/XML format (format.rs), syntect (highlight.rs)
+  code-edit-slint           the Slint side: ui/editor.slint (the text surface, see below), ui/host.slint, src/keys.rs, host.rs
 crates/core/              UI-independent logic. No Slint here, so it is unit-tested without a window
   editor.rs                 re-exports `code_edit::editor` and adds the Markdown editing (`MarkdownEditing`, `new_editor`)
   doc.rs                    reading and saving a file safely; the list of tabs
@@ -109,15 +102,9 @@ Slint has no editable rich text, and one `TextInput` holding the whole file was 
 - Lines over 10 000 bytes are not parsed for colors (`LONG_LINE`): it was 286 ms per key on a 500 KB line.
 - Highlighting is parsed lazily (`highlight.rs`): the parser state is saved every 16 lines, the tokens of the lines in view are cached, and a view more than 2 000 lines past the last saved state starts afresh 100 lines above (a fence opened further up is then missed until the next one). The bundled Markdown grammar does not hand fenced code to the language's grammar, so `highlight.rs` parses the body with that grammar itself (`Snapshot::fence`), opening and closing where the Markdown grammar's `markup.raw.code-fence` scope does (it differs from CommonMark: no fences in quotes, and some indented openings are missed). What the inner grammar leaves plain stays `Role::Code`. It also does not see a heading that directly follows a paragraph line.
 
-### Using the editor in another app
+### The editor in FastCodeEdit
 
-FastDB uses it for its SQL editor (one surface wired by hand, like FastEdit) and FastApiClient too (`crates/app/src/code_host.rs` there; its core and app also use `code_edit::format`, and the window knows `ProblemKind`'s numbers). A change to `code-edit` or `code-edit-slint` can break it: build and test both.
-
-- Depend on `code-edit-slint` (it re-exports `code_edit`), and as a build dependency with `default-features = false`. `build.rs` passes `UI_DIR` to `with_library_paths` as `code-edit`.
-- One editor wired by hand (as FastEdit does): import `@code-edit/editor.slint`, feed it from `Editor::frame` and `keys::handle_key`.
-- Several: re-export `EditorHost, EditorView, KeyReply, Span, SelRect, GutterRow` from `@code-edit/host.slint` in the root file, place `HostedEditor { slot: n; }`, and call `host!(&ui, count)`. It returns the `Host`: `set_text`, `text`, `set_language`, `replace` (one undo step), `listen` for what the person does.
-- Slint compiles the shared files inside each app, so the app owns the generated types: shared Rust that names them can only be a macro.
-- The surface's own strings are in the gettext context `Editor`. An app with `custom-menu` shows none of them.
+`code-edit` and `code-edit-slint` live in `../FastCodeEdit` (its README says how an app uses them). `crates/core` and `crates/app` depend on them by `git` + `tag` (three entries in `Cargo.toml`, plus the same tag in `flatpak/cargo-config.toml`, which must be changed together). FastDB and FastApiClient use the same crates, so a change there can break all three: build and test each. `FastApps/.cargo/config.toml`, a folder above the repos that CI never sees, patches the two crates to the sibling folder, so an edit there shows up here without a tag. It needs the git source to be loadable too: until the tag is pushed, build with a throwaway clone and git's `url.<clone>.insteadOf` and `CARGO_NET_GIT_FETCH_WITH_CLI=true`. After a new tag, bump it and run `cargo update -p code-edit -p code-edit-slint` with that override moved aside, so `Cargo.lock` names the git source.
 
 ### Spell check
 
