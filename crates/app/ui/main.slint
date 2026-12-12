@@ -4,6 +4,8 @@ import { Button, ComboBox, LineEdit, Palette, ScrollView, SpinBox, Switch, TextE
 import { Dialog } from "dialog.slint";
 import { Editor, GutterRow, SelRect, Span } from "@code-edit/editor.slint";
 import { MarkdownView, TableCell, TableRow, ViewBlock } from "mdview.slint";
+import { CompareBand, ComparePanes } from "compare.slint";
+import { HostedEditor } from "@code-edit/host.slint";
 import { Family } from "family.slint";
 import { NameRun, QuickItem, QuickMode, QuickOpen } from "quickopen.slint";
 import { FindBar } from "find.slint";
@@ -13,6 +15,7 @@ import { Sidebar, SidebarToggle, TreeItem } from "sidebar.slint";
 import { ChangeItem, Changes } from "changes.slint";
 import { AppMenuBar, BarItem, BarMenu } from "menubar.slint";
 
+export { EditorHost, EditorView, KeyReply } from "@code-edit/host.slint";
 export { BarItem, BarMenu, GutterRow, NameRun, QuickItem, QuickMode, SelRect, Span, TableCell, TableRow, TreeItem }
 
 // An open file in the tab row. An empty `title` is an untitled text.
@@ -247,6 +250,8 @@ export global Tr {
     public pure function git-missing() -> string { return @tr("The git program was not found."); }
     public pure function committed() -> string { return @tr("Committed."); }
     public pure function no-differences() -> string { return @tr("No differences to show."); }
+    public pure function compare-marked(name: string) -> string { return @tr("Selected for compare: {}", name); }
+    public pure function cannot-compare() -> string { return @tr("This file cannot be compared: it is binary, too big or not readable."); }
     public pure function discard-question(name: string) -> string { return @tr("Discard the changes to {}?", name); }
     public pure function discard-body() -> string { return @tr("The file goes back to what the index has. This cannot be undone."); }
     public pure function discard-new-body() -> string { return @tr("It is not in git, so it is moved to the Trash. You can restore it from there."); }
@@ -1201,6 +1206,42 @@ export component Main inherits Window {
     in property <bool> viewing: false;
     in property <bool> can-view: false;
     in property <[ViewBlock]> view-blocks;
+    // The open tab is compared with an older text: `comparing` while it is shown at the left of the editor.
+    in property <bool> can-compare: false;
+    in property <bool> comparing: false;
+    in property <[CompareBand]> compare-bands;
+    in property <[SelRect]> compare-left-tints;
+    in property <[SelRect]> compare-right-tints;
+    in property <bool> compare-live: false;
+    in property <string> compare-title;
+    in property <string> compare-right-title;
+    callback compare-take(int);
+    callback compare-close();
+    // Either editor was scrolled: Rust moves the other one level with it. Only while `comparing`.
+    callback compare-scrolled();
+    out property <length> compare-right-scroll: editor.scroll;
+    out property <length> compare-left-scroll: left-editor.scroll;
+    out property <int> compare-left-first: left-editor.first-row;
+    out property <int> compare-left-rows: left-editor.visible-rows;
+    // Where line 0 starts in each editor: its padding (`pad` in editor.slint) and, in the file's, the find box's room.
+    out property <length> compare-left-top: 16px;
+    out property <length> compare-right-top: 16px + editor.cover;
+    out property <length> compare-line-height: editor.line-height;
+    out property <length> compare-view-height: editor.height;
+    public function compare-set-left(y: length) { left-editor.scroll-to(y); }
+    public function compare-set-right(y: length) { editor.scroll-to(y); }
+    // F6 and View > Switch compare pane: the keyboard goes to the other side of the compare.
+    public function switch-pane() {
+        if root.comparing {
+            if left-editor.has-focus { editor.focus-editor(); } else { left-editor.focus-editor(); }
+        }
+    }
+    // The first file of a compare is picked (tree or tab menu); the next one is compared against it.
+    in property <bool> has-compare-mark: false;
+    callback compare-mark(string);
+    callback compare-with(string);
+    callback compare-mark-tab(int);
+    callback compare-with-tab(int);
     callback toggle-view();
     callback link-clicked(string);
     public function focus-editor() { editor.focus-editor(); }
@@ -1291,6 +1332,7 @@ export component Main inherits Window {
                 { title: @tr("File type…"), shortcut: "", kind: 2, key: "file-type", shift: false, enabled: root.has-doc, separator: true },
                 { title: @tr("Document statistics…"), shortcut: "", kind: 2, key: "stats", shift: false, enabled: root.has-doc },
                 { title: @tr("Export as HTML…"), shortcut: "", kind: 2, key: "export-html", shift: false, enabled: root.can-view },
+                { title: @tr("Compare with…"), shortcut: "", kind: 2, key: "compare", shift: false, enabled: root.has-doc },
                 { title: @tr("Close tab"), shortcut: "Ctrl+W", kind: 0, key: "w", shift: false, enabled: root.has-doc, separator: true },
                 { title: @tr("Reopen closed tab"), shortcut: "Ctrl+Shift+T", kind: 0, key: "t", shift: true, enabled: root.can-reopen },
                 { title: @tr("Quit"), shortcut: "Ctrl+Q", kind: 0, key: "q", shift: false, enabled: true, separator: true },
@@ -1357,6 +1399,8 @@ export component Main inherits Window {
                 { title: @tr("Go to file tree"), shortcut: "Alt+1", kind: 4, key: "1", shift: false, enabled: root.has-project },
                 { title: @tr("Source control"), shortcut: "Ctrl+Shift+G", kind: 0, key: "g", shift: true, enabled: root.has-project },
                 { title: @tr("Preview"), shortcut: "Ctrl+M", kind: 0, key: "m", shift: false, enabled: root.can-view, checked: root.viewing },
+                { title: @tr("Compare"), shortcut: "Ctrl+Shift+D", kind: 0, key: "d", shift: true, enabled: root.can-compare, checked: root.comparing },
+                { title: @tr("Switch compare pane"), shortcut: "F6", kind: 8, key: "", shift: false, enabled: root.comparing },
                 { title: @tr("Word wrap"), shortcut: "", kind: 6, key: "wrap", shift: false, enabled: true, checked: root.wrap, separator: true },
                 { title: @tr("Line numbers"), shortcut: "", kind: 6, key: "line-numbers", shift: false, enabled: true, checked: root.line-numbers },
                 { title: @tr("Check spelling in this file"), shortcut: "", kind: 2, key: "spell-file", shift: false, enabled: root.spell-check && root.tabs.length > 0, checked: root.spell-check && root.spell-file },
@@ -1389,6 +1433,8 @@ export component Main inherits Window {
             editor.focus-editor();
         } else if entry.kind == 6 {
             if entry.key == "wrap" { root.wrap = !root.wrap; } else { root.line-numbers = !root.line-numbers; }
+        } else if entry.kind == 8 {
+            root.switch-pane();
         } else {
             root.about-from-settings = false;
             root.about-open = true;
@@ -1501,6 +1547,10 @@ export component Main inherits Window {
         height: root.height - self.y;
         capture-key-pressed(event) => {
             if root.overlay-open { return reject; }
+            if event.text == Key.F6 && root.comparing {
+                root.switch-pane();
+                return accept;
+            }
             // AltGr is another key; Ctrl+Alt and Shift+Alt belong to the desktop.
             root.alt-armed = event.text == Key.Alt && !event.modifiers.control && !event.modifiers.shift;
             return root.app-key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject;
@@ -1887,15 +1937,22 @@ export component Main inherits Window {
                 }
                 // Takes no room: its `y` places the find box, as a long notice above it is taller than one line.
                 find-slot := Rectangle { height: 0px; }
-                Rectangle {
+                editor-area := Rectangle {
                     vertical-stretch: 1;
                     min-height: 0px;
                     min-width: 0px;
+                    // While comparing: a header, then the old text, a gutter and the editor.
+                    private property <length> compare-left-w: max(120px, (self.width - 44px) / 2);
                     editor := Editor {
+                        x: root.comparing ? parent.compare-left-w + 44px : 0px;
+                        y: root.comparing ? 24px : 0px;
+                        width: parent.width - self.x;
+                        height: parent.height - self.y;
                         zoom(key) => { root.app-key(key, true, false, false); }
                         finding: root.find-open;
                         cover: !root.find-open ? 0px : root.find-replacing ? 92px : 48px;
-                        wrap: root.wrap;
+                        wrap: root.wrap && !root.comparing;
+                        changed scroll => { if root.comparing { root.compare-scrolled(); } }
                         line-numbers: root.line-numbers;
                         caret-line: root.status-line;
                         font-size: root.text-size * 1px;
@@ -2000,6 +2057,47 @@ export component Main inherits Window {
                             editor.copy-text(code);
                             editor.focus-editor();
                         }
+                    }
+                    // The old text of a compare: an editor of its own (read-only, no wrap), level with the file's.
+                    left-editor := HostedEditor {
+                        slot: 0;
+                        visible: root.comparing;
+                        x: 0px;
+                        y: 24px;
+                        width: parent.compare-left-w;
+                        height: parent.height - self.y;
+                        wrap: false;
+                        line-numbers: root.line-numbers;
+                        max-chars: root.can-view && root.limit-editor-width ? root.markdown-width : 0;
+                        font-size: root.text-size * 1px;
+                        font-family: editor.font-family;
+                        emoji-family: editor.emoji-family;
+                        changed scroll => { if root.comparing { root.compare-scrolled(); } }
+                        changed first-row => { if root.comparing { root.compare-scrolled(); } }
+                    }
+                    ComparePanes {
+                        visible: root.comparing;
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: parent.height;
+                        left-width: parent.compare-left-w;
+                        left-top: root.compare-left-top;
+                        right-top: root.compare-right-top;
+                        left-scroll: left-editor.scroll;
+                        right-scroll: editor.scroll;
+                        line-height: editor.line-height;
+                        bands: root.compare-bands;
+                        left-tints: root.compare-left-tints;
+                        right-tints: root.compare-right-tints;
+                        live: root.compare-live;
+                        left-title: root.compare-title;
+                        right-title: root.compare-right-title;
+                        close-label: @tr("Hide compare (Ctrl+Shift+D)");
+                        take-label: @tr("Take the left lines");
+                        take(i) => { root.compare-take(i); }
+                        close => { root.compare-close(); editor.focus-editor(); }
+                        scrolled(dy) => { editor.scroll-to(editor.scroll + dy); }
                     }
                     // Nothing is open: an invitation to open something, over the empty editor.
                     if !root.has-doc: Rectangle {
@@ -2316,6 +2414,22 @@ export component Main inherits Window {
             }
             MenuSeparator { }
             MenuItem {
+                title: @tr("Select for compare");
+                activated => {
+                    root.compare-mark-tab(root.menu-tab);
+                    editor.focus-editor();
+                }
+            }
+            MenuItem {
+                title: @tr("Compare with selected");
+                enabled: root.has-compare-mark;
+                activated => {
+                    root.compare-with-tab(root.menu-tab);
+                    editor.focus-editor();
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
                 title: @tr("Open in file manager");
                 enabled: root.tabs[root.menu-tab].path != "";
                 activated => {
@@ -2536,6 +2650,22 @@ export component Main inherits Window {
                 title: @tr("Copy relative path");
                 activated => {
                     editor.copy-text(root.menu-rel);
+                    editor.focus-editor();
+                }
+            }
+            if root.menu-rel != "": MenuSeparator { }
+            if root.menu-rel != "": MenuItem {
+                title: @tr("Select for compare");
+                activated => {
+                    root.compare-mark(root.menu-rel);
+                    editor.focus-editor();
+                }
+            }
+            if root.menu-rel != "": MenuItem {
+                title: @tr("Compare with selected");
+                enabled: root.has-compare-mark;
+                activated => {
+                    root.compare-with(root.menu-rel);
                     editor.focus-editor();
                 }
             }

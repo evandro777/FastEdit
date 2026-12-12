@@ -78,7 +78,10 @@ pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
         Ok("tree") => ui.set_tree_focus(true),
         // The Changes panel with canned `git status` (the demo folder is not a repository on disk), its question
         // before a discard, the tree's badges and a diff tab.
-        Ok(page @ ("changes" | "changes-norepo" | "discard" | "tree-git" | "diff")) => {
+        Ok(
+            page @ ("changes" | "changes-norepo" | "discard" | "tree-git" | "diff" | "diff-find" | "diff-staged"
+            | "diff-selected" | "diff-scrolled"),
+        ) => {
             let mut a = app.borrow_mut();
             if a.project.is_none() {
                 let files = ["README.md", "docs/soil.md"].map(String::from).to_vec();
@@ -88,10 +91,54 @@ pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
             git::show(&mut a, ui);
             match page {
                 "tree-git" => ui.set_tree_focus(true),
-                "diff" => {
+                "diff" | "diff-find" | "diff-staged" | "diff-selected" | "diff-scrolled" => {
                     let cols = a.cols;
-                    a.tabs.add(Doc::from_diff("docs/soil.md", DIFF, cols));
+                    // Long: the same text with two lines added early and one removed late, to see the panes follow.
+                    let filler = (1..=60).map(|i| format!("Line {i}\n")).collect::<String>();
+                    let (old, new) = if page == "diff-scrolled" {
+                        (
+                            format!("{DIFF_OLD}{filler}end\n"),
+                            format!("{DIFF_NEW}{filler}extra\nend\n"),
+                        )
+                    } else {
+                        (DIFF_OLD.to_string(), DIFF_NEW.to_string())
+                    };
+                    let mut doc = if page == "diff-staged" {
+                        Doc::read_only_text("docs/soil.md (staged)", "docs/soil.md", DIFF_NEW, cols)
+                    } else {
+                        Doc::demo("docs/soil.md", &new, cols)
+                    };
+                    doc.attach_compare(
+                        "demo",
+                        if page == "diff-staged" { "HEAD" } else { "index" },
+                        "docs/soil.md",
+                        &old,
+                    );
+                    a.tabs.add(doc);
                     arrive(&mut a, ui);
+                    if page == "diff-selected" {
+                        // The old editor's own selection, from "two" on line 3 to the start of line 5.
+                        let (host, from) = (a.left.clone(), DIFF_OLD.find("two parts").unwrap_or(0));
+                        let to = DIFF_OLD.find("Water").unwrap_or(0) + 6;
+                        // Once the old text is in the editor (it is loaded by the first frame).
+                        slint::Timer::single_shot(Duration::from_millis(300), move || {
+                            if let Some(host) = &host {
+                                host.select(0, from..to);
+                            }
+                        });
+                    }
+                    if page == "diff-scrolled" {
+                        // Once laid out: the file's editor is scrolled and the old text must follow.
+                        let weak = ui.as_weak();
+                        slint::Timer::single_shot(Duration::from_millis(400), move || {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.invoke_compare_set_right(-600.0);
+                            }
+                        });
+                    }
+                    if page == "diff-find" {
+                        ui.set_find_open(true);
+                    }
                 }
                 _ => {
                     ui.set_sidebar_mode(1);
@@ -266,7 +313,8 @@ fn canned_changes(no_repo: bool) -> (git::Repo, Vec<fastedit_core::git::Change>)
     (git::Repo::Yes, list)
 }
 
-const DIFF: &str = "diff --git a/docs/soil.md b/docs/soil.md\nindex 3f2a1c4..9b8e7d2 100644\n--- a/docs/soil.md\n+++ b/docs/soil.md\n@@ -1,6 +1,7 @@ # Soil\n # Soil\n \n-Mix two parts compost with one part sand.\n+Mix two parts compost with one part sand,\n+and a handful of perlite for drainage.\n \n Water lightly after planting.\n";
+const DIFF_OLD: &str = "# Soil\n\nMix two parts compost with one part sand.\n\nWater lightly after planting.\n\nKeep it out of direct sun until the second week, then move the pots to a bright windowsill and turn them a quarter every few days.\n\nRemoved line.\n";
+const DIFF_NEW: &str = "# Soil\n\nMix two parts compost with one part sand,\nand a handful of perlite for drainage.\n\nWater lightly after planting.\n\nKeep it out of direct sun until the second week, then move the pots to a bright windowsill and turn them a quarter every few days.\n";
 
 /// The font picker's families, the same on every machine.
 pub fn font_families() -> Vec<String> {

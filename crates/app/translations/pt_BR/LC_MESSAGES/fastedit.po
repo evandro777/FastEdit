@@ -1176,6 +1176,42 @@ msgid "No differences to show."
 msgstr "Não há diferenças para mostrar."
 
 msgctxt "Tr"
+msgid "Selected for compare: {}"
+msgstr "Selecionado para comparar: {}"
+
+msgctxt "Tr"
+msgid "This file cannot be compared: it is binary, too big or not readable."
+msgstr "Este arquivo não pode ser comparado: é binário, grande demais ou não pode ser lido."
+
+msgctxt "Main"
+msgid "Compare"
+msgstr "Comparar"
+
+msgctxt "Main"
+msgid "Hide compare (Ctrl+Shift+D)"
+msgstr "Ocultar comparação (Ctrl+Shift+D)"
+
+msgctxt "Main"
+msgid "Take the left lines"
+msgstr "Trazer as linhas da esquerda"
+
+msgctxt "Main"
+msgid "Switch compare pane"
+msgstr "Alternar painel da comparação"
+
+msgctxt "Main"
+msgid "Compare with…"
+msgstr "Comparar com…"
+
+msgctxt "Main"
+msgid "Select for compare"
+msgstr "Selecionar para comparar"
+
+msgctxt "Main"
+msgid "Compare with selected"
+msgstr "Comparar com o selecionado"
+
+msgctxt "Tr"
 msgid "Discard the changes to {}?"
 msgstr "Descartar as alterações de {}?"
 

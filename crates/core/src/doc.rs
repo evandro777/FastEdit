@@ -208,6 +208,12 @@ pub fn read_text(path: &Path) -> Option<String> {
     (!file.read_only).then_some(file.text)
 }
 
+/// Bytes read as `read_text` reads a file (UTF-16, UTF-8, else Windows-1252); None for binary or broken text.
+pub fn decode_text(bytes: Vec<u8>) -> Option<String> {
+    let file = contents(bytes);
+    (!file.read_only).then_some(file.text)
+}
+
 /// The metadata of a file that may be read: a pipe or a device reports size 0 and may never end, and reading it would
 /// freeze the window.
 fn regular(path: &Path) -> Result<fs::Metadata, OpenError> {
@@ -401,6 +407,21 @@ pub struct AutoFormat {
     pub xml: bool,
 }
 
+/// A compare on a tab: the old text (the left side) against the tab's own text. `key` names the pair, so asking again
+/// for the same pair brings the tab forward. `rev` is the revision of the text the rows are for.
+pub struct Compare {
+    pub key: String,
+    pub left_title: String,
+    /// The name of the old text's file, which picks its grammar.
+    pub left_name: String,
+    /// With every line ending as `\n`, so the old editor's rows are exactly the diff's lines.
+    pub old: String,
+    pub diff: crate::compare::Diff,
+    pub rev: u64,
+    /// Counts the times a compare was put on this tab, so a window showing the old text knows it is another one.
+    pub generation: u64,
+}
+
 pub struct Doc {
     pub editor: Editor,
     pub path: Option<PathBuf>,
@@ -439,6 +460,9 @@ pub struct Doc {
     /// A git diff shown as a read-only text: its tab name. It has no path, so it is never saved, recovered or kept
     /// in the session.
     pub diff: Option<String>,
+    /// The old text this tab is compared with, shown at the left of the editor while `compare_shown`.
+    pub compare: Option<Compare>,
+    pub compare_shown: bool,
     /// Cannot be closed by itself until unpinned. Set it through `Tabs::set_pinned`: pinned tabs come first.
     pub pinned: bool,
     /// The offer to convert to UTF-8 was dismissed.
@@ -514,6 +538,8 @@ impl Doc {
             view: false,
             spell_off: false,
             diff: None,
+            compare: None,
+            compare_shown: false,
             pinned: false,
             noted: false,
             auto_format: AutoFormat::default(),
@@ -866,15 +892,53 @@ impl Doc {
             .unwrap_or_default()
     }
 
-    /// A read-only text of a git diff, named `name`. The `.diff` name picks the Diff grammar.
-    pub fn from_diff(name: &str, text: &str, cols: usize) -> Self {
+    /// A read-only text with no file behind it (what git has staged, or a file that was deleted): `title` is the
+    /// tab's name and `name` the file's, which picks the grammar.
+    pub fn read_only_text(title: &str, name: &str, text: &str, cols: usize) -> Self {
         let mut doc = Self::untitled(cols);
         doc.editor.load(text);
-        doc.editor.set_name(&format!("{name}.diff"));
+        doc.editor.set_name(name);
         doc.editor.buf.read_only = true;
         doc.spell_off = true;
-        doc.diff = Some(format!("{name}.diff"));
+        doc.diff = Some(title.to_string());
         doc
+    }
+
+    /// Shows this tab's text against `old` at its left. Preview would cover the editor, so it goes off.
+    pub fn attach_compare(&mut self, key: &str, left_title: &str, left_name: &str, old: &str) {
+        let old = old.replace("\r\n", "\n").replace('\r', "\n");
+        let generation = self.compare.as_ref().map_or(1, |c| c.generation + 1);
+        self.compare = Some(Compare {
+            key: key.to_string(),
+            left_title: left_title.to_string(),
+            left_name: left_name.to_string(),
+            diff: crate::compare::Diff::new(&old, self.editor.buf.text()),
+            old,
+            rev: self.editor.buf.revision(),
+            generation,
+        });
+        self.compare_shown = true;
+        self.view = false;
+    }
+
+    /// The rows are for the text as it is now: after an edit they are not, until `refresh_compare`.
+    pub fn compare_current(&self) -> bool {
+        self.compare
+            .as_ref()
+            .is_some_and(|c| c.rev == self.editor.buf.revision())
+    }
+
+    /// Makes the rows of the compare again for the text as it is. True when they changed.
+    pub fn refresh_compare(&mut self) -> bool {
+        let rev = self.editor.buf.revision();
+        match &mut self.compare {
+            Some(c) if c.rev != rev => {
+                c.diff = crate::compare::Diff::new(&c.old, self.editor.buf.text());
+                c.rev = rev;
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Can be shown rendered: an untitled text (it is Markdown until saved under another name) or a .md file.
@@ -2406,5 +2470,18 @@ mod tests {
         tabs.add(Doc::untitled(80));
         tabs.active().unwrap().editor.insert("x");
         assert_eq!(tabs.dirty(), [1]);
+    }
+
+    #[test]
+    fn compare_rows_are_stale_after_an_edit_until_made_again() {
+        let mut doc = Doc::untitled(80);
+        doc.editor.load("a\nb\n");
+        doc.attach_compare("k", "old", "a.md", "a\r\nc\n");
+        assert!(doc.compare_current() && doc.compare_shown && !doc.view);
+        // A hunk taken now would point at the lines of the old text: the app drops the click while this is false.
+        doc.editor.replace_range(0..0, "x\n");
+        assert!(!doc.compare_current());
+        assert!(doc.refresh_compare() && doc.compare_current());
+        assert!(!doc.refresh_compare());
     }
 }

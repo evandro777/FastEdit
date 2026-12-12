@@ -329,53 +329,96 @@ pub(super) fn wire(ui: &Main, app: &Rc<RefCell<App>>) {
     });
 }
 
-/// Asks for the diff of one file; `Event::GitDiff` brings it.
+/// A file as git has it, `spec` being `HEAD:./rel` or `:./rel` (the index). `./` makes the path relative to the
+/// project folder, which may be below the repository's top. `cat-file blob` runs no textconv and no filter.
+fn blob(root: &Path, spec: &str) -> Result<String, GitError> {
+    let bytes = git(root, &["cat-file", "blob", spec])?;
+    fastedit_core::doc::decode_text(bytes).ok_or_else(|| GitError::Failed("binary file".into()))
+}
+
+/// The two texts of one file's change: what is staged against HEAD, or the working file against the index.
+fn texts(root: &Path, rel: &str, staged: bool, change: &Change) -> Result<(String, String), GitError> {
+    let (old, new) = if staged {
+        let old = if change.staged == 'A' {
+            Ok(String::new())
+        } else {
+            blob(root, &format!("HEAD:./{rel}"))
+        };
+        let new = if change.staged == 'D' {
+            Ok(String::new())
+        } else {
+            blob(root, &format!(":./{rel}"))
+        };
+        (old, new)
+    } else {
+        let old = blob(root, &format!(":./{rel}"));
+        let new = if change.unstaged == 'D' {
+            Ok(String::new())
+        } else {
+            std::fs::read(root.join(rel))
+                .map_err(|e| GitError::Failed(e.to_string()))
+                .and_then(|b| fastedit_core::doc::decode_text(b).ok_or_else(|| GitError::Failed("binary file".into())))
+        };
+        (old, new)
+    };
+    Ok((old?, new?))
+}
+
+/// Asks for the two texts of one file; `Event::GitDiff` brings them.
 pub(super) fn diff(app: &mut App, weak: &slint::Weak<Main>, rel: &str, staged: bool) {
     let Some(p) = &app.project else { return };
+    let Some(change) = app.git.changes.iter().find(|c| c.rel == rel).cloned() else {
+        return;
+    };
     let (root, rel, weak) = (p.root.clone(), rel.to_string(), weak.clone());
     std::thread::spawn(move || {
-        let mut args = vec!["diff", "--no-ext-diff", "--no-textconv"];
-        if staged {
-            args.push("--cached");
-        }
-        args.extend(["--", &rel]);
-        let result = git(&root, &args).map(|out| String::from_utf8_lossy(&out).into_owned());
+        let result = texts(&root, &rel, staged, &change);
         post(&weak, Event::GitDiff { rel, staged, result });
     });
 }
 
-pub(super) fn diff_arrived(app: &mut App, ui: &Main, rel: &str, staged: bool, result: Result<String, GitError>) {
+pub(super) fn diff_arrived(
+    app: &mut App,
+    ui: &Main,
+    rel: &str,
+    staged: bool,
+    result: Result<(String, String), GitError>,
+) {
     let tr = ui.global::<Tr>();
-    let text = match result {
-        Ok(text) if !text.trim().is_empty() => text,
-        Ok(_) => return toned(ui, 2, tr.invoke_no_differences()),
+    let (old, new) = match result {
+        Ok(texts) => texts,
         Err(GitError::Failed(why)) => return notice(ui, tr.invoke_git_failed(why.into())),
         Err(_) => return notice(ui, tr.invoke_git_missing()),
     };
-    let name = if staged {
-        format!("{rel}.staged")
-    } else {
-        rel.to_string()
-    };
-    // A second click on the same file brings its tab forward with the text as it is now, not another tab.
-    let title = format!("{name}.diff");
-    match app
-        .tabs
-        .docs()
-        .iter()
-        .position(|d| d.diff.as_deref() == Some(title.as_str()))
-    {
-        Some(i) => {
-            app.tabs.activate(i);
-            if let Some(doc) = app.tabs.doc_mut(i) {
-                doc.editor.load(&text);
-            }
+    let key = format!("git:{rel}:{staged}");
+    let deleted = !staged && app.git.changes.iter().any(|c| c.rel == rel && c.unstaged == 'D');
+    let root = app.project.as_ref().map(|p| p.root.clone());
+    match root {
+        // The working file is an ordinary tab, edited and saved as any other; the index is what it is compared with.
+        Some(root) if !staged && !deleted => super::compare::open_file_right(
+            app,
+            ui,
+            &super::compare::Mark::Path(root.join(rel)),
+            &key,
+            "index",
+            rel,
+            &old,
+        ),
+        // What is staged, or a file that is gone, has no file to edit: a read-only text.
+        _ => {
+            let title = format!("{rel} ({})", if staged { "staged" } else { "deleted" });
+            let text = super::compare::Text {
+                title: &title,
+                name: rel,
+                key: &key,
+                left_title: if staged { "HEAD" } else { "index" },
+                left_name: rel,
+                old: &old,
+                new: &new,
+            };
+            super::compare::open_text_right(app, ui, text)
         }
-        None => app
-            .tabs
-            .add(fastedit_core::doc::Doc::from_diff(&name, &text, app.cols.max(1))),
     }
-    super::arrive(app, ui);
 }
 
 #[cfg(test)]
@@ -425,6 +468,19 @@ mod tests {
             (rels(&all, true), rels(&all, false)),
             (vec!["a.md"], vec!["new file.md"])
         );
+
+        // The two sides of a staged change, from the subfolder, as the compare shows them.
+        let change = all.iter().find(|c| c.rel == "a.md").unwrap();
+        assert_eq!(
+            texts(&root, "a.md", true, change).unwrap(),
+            ("one\n".into(), "two\n".into())
+        );
+        std::fs::write(root.join("a.md"), "three\n").unwrap();
+        assert_eq!(
+            texts(&root, "a.md", false, change).unwrap(),
+            ("two\n".into(), "three\n".into())
+        );
+        std::fs::write(root.join("a.md"), "two\n").unwrap();
 
         git(&root, &Action::Unstage("a.md".into()).args()).unwrap();
         git(&root, &Action::Discard("a.md".into()).args()).unwrap();

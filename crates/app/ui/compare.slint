@@ -1,0 +1,168 @@
+// The compare, drawn over two editors: the old text in a read-only editor at the left (a `HostedEditor`, placed by
+// main.slint), the file's own editor at the right, and between them a gutter with one band per change and its →
+// button. This only draws the header, the gutter and the tints; Rust (`app/src/compare.rs`) says what is in view.
+// Each pane has its own scroll, so every y is `top + line * line-height + that pane's scroll`.
+import { Palette } from "std-widgets.slint";
+import { Family } from "family.slint";
+import { CloseButton } from "controls.slint";
+import { SelRect } from "@code-edit/editor.slint";
+
+// One change, in lines: `l0..l1` of the old text, `r0..r1` of the file's. An empty range is where the other side's
+// lines would go. `index` is the change's number.
+export struct CompareBand { l0: int, l1: int, r0: int, r1: int, index: int }
+
+export component ComparePanes inherits Rectangle {
+    in property <length> left-width;
+    in property <length> gutter-width: 44px;
+    in property <length> header: 24px;
+    // Where line 0 starts in each editor (its padding, and for the right one the room the find box takes).
+    in property <length> left-top;
+    in property <length> right-top;
+    // How far each editor is scrolled (0 or less).
+    in property <length> left-scroll;
+    in property <length> right-scroll;
+    in property <length> line-height;
+    in property <[CompareBand]> bands;
+    // The changed lines in view, in each editor.
+    in property <[SelRect]> left-tints;
+    in property <[SelRect]> right-tints;
+    // The arrows work: the right side is a text that can be changed and the changes shown are for it as it is now.
+    in property <bool> live;
+    in property <string> left-title;
+    in property <string> right-title;
+    in property <string> close-label;
+    in property <string> take-label;
+    callback take(int);
+    callback close();
+    // The wheel over the gutter: scrolls the file's editor, and the old text follows.
+    callback scrolled(length);
+    private property <color> gone: Family.danger.with-alpha(Family.dark ? 0.22 : 0.14);
+    private property <color> fresh: Family.success.with-alpha(Family.dark ? 0.22 : 0.14);
+    pure function left-y(line: int) -> length { return root.left-top + line * root.line-height + root.left-scroll; }
+    pure function right-y(line: int) -> length { return root.right-top + line * root.line-height + root.right-scroll; }
+    background: transparent;
+
+    // The names of the two sides.
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.header;
+        background: Palette.background;
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: root.left-width;
+            height: parent.height;
+            Text {
+                x: 12px;
+                width: parent.width - 12px - 28px;
+                height: parent.height;
+                text: root.left-title;
+                color: Family.muted;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+            CloseButton {
+                x: parent.width - self.width - 2px;
+                y: (parent.height - self.height) / 2;
+                label: root.close-label;
+                clicked => { root.close(); }
+            }
+        }
+        Text {
+            x: root.left-width + root.gutter-width + 12px;
+            width: parent.width - self.x - 12px;
+            height: parent.height;
+            text: root.right-title;
+            font-size: 12px;
+            font-weight: Family.section-weight;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            x: 0px;
+            y: parent.height - 1px;
+            width: parent.width;
+            height: 1px;
+            background: Family.hairline;
+        }
+    }
+
+    body := Rectangle {
+        x: 0px;
+        y: root.header;
+        width: parent.width;
+        height: parent.height - root.header;
+        clip: true;
+        TouchArea {
+            x: root.left-width;
+            y: 0px;
+            width: root.gutter-width;
+            height: parent.height;
+            scroll-event(e) => {
+                root.scrolled(e.delta-y);
+                accept
+            }
+        }
+        // The changed lines of each editor, over its text (see through, and no touch: clicks go on to the editor).
+        for t in root.left-tints: Rectangle {
+            x: 0px;
+            y: root.left-y(t.row);
+            width: root.left-width;
+            height: t.len * root.line-height;
+            background: root.gone;
+        }
+        for t in root.right-tints: Rectangle {
+            x: root.left-width + root.gutter-width;
+            y: root.right-y(t.row);
+            width: parent.width - self.x;
+            height: t.len * root.line-height;
+            background: root.fresh;
+        }
+        // A band joins the lines of a change at the left to the lines it has at the right.
+        for b in root.bands: Path {
+            x: root.left-width;
+            y: 0px;
+            width: root.gutter-width;
+            height: parent.height;
+            // The commands are in pixels of the gutter, not stretched to fit it.
+            viewbox-x: 0;
+            viewbox-y: 0;
+            viewbox-width: root.gutter-width / 1px;
+            viewbox-height: self.height / 1px;
+            fill: b.r0 == b.r1 ? root.gone : b.l0 == b.l1 ? root.fresh : Family.info.with-alpha(0.2);
+            commands: "M 0 \{root.left-y(b.l0) / 1px} L \{root.gutter-width / 1px} \{root.right-y(b.r0) / 1px} L \{root.gutter-width / 1px} \{root.right-y(b.r1) / 1px} L 0 \{root.left-y(b.l1) / 1px} Z";
+        }
+        for b in root.bands: Rectangle {
+            visible: root.live;
+            width: 20px;
+            height: 20px;
+            x: root.left-width + root.gutter-width - 22px;
+            y: root.right-y(b.r0) + (b.r0 == b.r1 ? -10px : (root.line-height - 20px) / 2);
+            border-radius: 4px;
+            background: arrow.pressed ? Palette.foreground.with-alpha(0.22) : arrow.has-hover ? Palette.foreground.with-alpha(0.14) : Palette.background;
+            border-width: 1px;
+            border-color: Family.hairline;
+            accessible-role: button;
+            accessible-label: root.take-label;
+            accessible-action-default => { root.take(b.index); }
+            Text {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                text: "→";
+                font-size: 13px;
+                color: Palette.foreground;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            arrow := TouchArea {
+                enabled: root.live;
+                mouse-cursor: pointer;
+                clicked => { root.take(b.index); }
+            }
+            Tooltip { text: @markdown("\{root.take-label}"); }
+        }
+    }
+}

@@ -36,6 +36,7 @@ use std::{
 
 slint::include_modules!();
 
+mod compare;
 mod desktop;
 mod disk;
 #[cfg(debug_assertions)]
@@ -134,8 +135,13 @@ enum Event {
     GitDiff {
         rel: String,
         staged: bool,
-        result: Result<String, git::GitError>,
+        /// The old and the new text.
+        result: Result<(String, String), git::GitError>,
     },
+    /// A file picked to compare the open tab with.
+    PickedCompare(PathBuf),
+    /// The old editor of a compare had time to take its text.
+    CompareLoaded,
     /// The Trash finished with `path` (`rel` below the project root).
     Trashed {
         path: PathBuf,
@@ -245,6 +251,17 @@ struct App {
     renaming: String,
     /// What that dialog makes: 0 nothing (a rename), 1 a file, 2 a folder.
     creating: i32,
+    /// The editor that shows the old text of a compare (one slot), and which compare its text is: tab, pair, generation.
+    left: Option<Rc<code_edit_slint::host::Host>>,
+    left_for: Option<(u64, String, u64)>,
+    /// What the old editor was last told about how to draw: ligatures, the four whitespace marks, the tab width.
+    left_look: Option<(bool, [bool; 4], usize)>,
+    /// The old editor was just given its text and has not reset its scroll yet: the file's editor leads until then.
+    compare_loading: bool,
+    /// The scroll of the file's editor and of the old one as the compare last left them.
+    compare_synced: (f32, f32),
+    /// The file chosen as the left side of a compare, until a second one is picked.
+    compare_mark: Option<compare::Mark>,
 }
 
 fn record(app: &mut App, step: Step) {
@@ -428,18 +445,26 @@ fn missing(path: &Path) -> bool {
     !path.exists()
 }
 
+/// The preferences that change how text is drawn; the compare's old editor takes the same ones.
+fn look(ui: &Main) -> (bool, Whitespace) {
+    let whitespace = Whitespace {
+        leading: ui.get_show_leading(),
+        inner: ui.get_show_inner(),
+        trailing: ui.get_show_trailing(),
+        newlines: ui.get_show_newlines(),
+    };
+    (ui.get_ligatures(), whitespace)
+}
+
 /// Pushes what the editor holds into the window: the row count, the colored rows in view, the selection and the caret.
 /// Runs after every edit and every change of width or scroll position. `problems` must fit the text as it is now.
 fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: [&[Problem]; 2]) {
+    let (ligatures, whitespace) = look(ui);
     let opts = FrameOpts {
-        ligatures: ui.get_ligatures(),
-        whitespace: Whitespace {
-            leading: ui.get_show_leading(),
-            inner: ui.get_show_inner(),
-            trailing: ui.get_show_trailing(),
-            newlines: ui.get_show_newlines(),
-        },
-        wrap: ui.get_wrap(),
+        ligatures,
+        whitespace,
+        // One row a line while comparing: the old text is level with the editor by lines.
+        wrap: ui.get_wrap() && !ui.get_comparing(),
         line_numbers: ui.get_line_numbers(),
         finding: ui.get_find_open(),
     };
@@ -603,6 +628,13 @@ fn refresh_bars(app: &mut App, ui: &Main) {
     let markdown = app.tabs.active().is_some_and(|d| d.is_markdown());
     ui.set_can_view(markdown);
     ui.set_viewing(markdown && app.tabs.active().is_some_and(|d| d.view));
+    ui.set_can_compare(app.tabs.active().is_some_and(|d| d.compare.is_some()));
+    // Preview covers the editor, so the old text waits for it to go.
+    ui.set_comparing(
+        app.tabs
+            .active()
+            .is_some_and(|d| d.compare.is_some() && d.compare_shown && !d.view),
+    );
     ui.set_spell_file(app.tabs.active().is_some_and(|d| !d.spell_off));
     if let Some(doc) = app.tabs.active().filter(|d| d.view) {
         let all = stats(doc.editor.buf.text());
@@ -714,7 +746,8 @@ fn refresh_editor(app: &mut App, ui: &Main) {
                 (doc.problems, doc.linted) = (Vec::new(), None);
             }
             let current = on && doc.linted == Some(doc.lint_key());
-            if (on && !current) || spelling::pending(&app.spelling, doc) {
+            let stale_compare = doc.compare.is_some() && !doc.compare_current();
+            if (on && !current) || spelling::pending(&app.spelling, doc) || stale_compare {
                 // Never on the key itself; started again by each one, so it waits for a pause.
                 let weak = ui.as_weak();
                 app.lint_timer.start(slint::TimerMode::SingleShot, LINT_DELAY, move || {
@@ -756,6 +789,7 @@ fn refresh_editor(app: &mut App, ui: &Main) {
             ui.set_caret_col(0);
         }
     }
+    compare::frame(app, ui);
 }
 
 /// Whether Preferences have the open text checked while it is typed.
@@ -1301,6 +1335,14 @@ fn pick_file(weak: slint::Weak<Main>, dir: Option<PathBuf>) {
     std::thread::spawn(move || {
         if let Some(path) = dialog_dir(dir).pick_file() {
             post(&weak, Event::PickedFile(path));
+        }
+    });
+}
+
+fn pick_compare(weak: slint::Weak<Main>, dir: Option<PathBuf>) {
+    std::thread::spawn(move || {
+        if let Some(path) = dialog_dir(dir).pick_file() {
+            post(&weak, Event::PickedCompare(path));
         }
     });
 }
@@ -1943,6 +1985,8 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             found,
         } => spelling::checked_text(app, ui, doc, revision, &cancel, found),
         Event::PickedFile(path) => open_path(app, ui, &path),
+        Event::PickedCompare(path) => compare::with_file(app, ui, path),
+        Event::CompareLoaded => compare::loaded(app, ui),
         Event::PickedFolder(dir) => open_folder(app, ui, weak, &dir),
         Event::DroppedPath(path) if !ui.get_overlay_open() => {
             if path.is_dir() {
@@ -2272,6 +2316,8 @@ fn main() {
 
     let app = Rc::new(RefCell::new(App {
         cols: 80,
+        // The editor of a compare's old text: one slot, wired to its `HostedEditor`.
+        left: Some(code_edit_slint::host!(&ui, 1)),
         spelling: spelling::Spelling::new(
             settings.spell_check,
             settings.spell_languages.clone(),
@@ -2535,6 +2581,10 @@ fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
                 "file-type" => types_open(&mut a, &ui),
                 "stats" => ask_stats(&mut a, &ui),
                 "export-html" => ask_export(&mut a, &ui),
+                "compare" => {
+                    let dir = start_dir(&mut a);
+                    pick_compare(weak.clone(), dir);
+                }
                 "format" => format_document(&mut a, &ui),
                 name if spelling::action(&mut a, &ui, name) => {}
                 name => {
@@ -2648,7 +2698,11 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
                 relint(doc);
             }
             spelling::start(&mut a, &ui);
+            let remade = a.tabs.active().is_some_and(|d| d.refresh_compare());
             refresh_editor(&mut a, &ui);
+            if remade {
+                compare::refreshed(&mut a, &ui);
+            }
         }
     });
     ui.on_grep_due({
@@ -2746,6 +2800,7 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
                     ui.set_menu_bar(!ui.get_menu_bar());
                 }
                 Some('m') => toggle_view(&mut a, &ui),
+                Some('d') if shift => compare::toggle(&mut a, &ui),
                 // Here, before the editor, so neither is ever part of a macro.
                 Some('r') if shift => toggle_recording(&mut a, &ui),
                 Some('l') if shift => ui.set_repeat_open(can_play(&mut a)),
@@ -2760,6 +2815,59 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
             }
             true
         }
+    });
+    ui.on_compare_mark({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |rel| {
+            let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            if let Some(path) = a.project.as_ref().map(|p| p.root.join(rel.as_str())) {
+                compare::mark(&mut a, &ui, compare::Mark::Path(path));
+            }
+        }
+    });
+    ui.on_compare_with({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |rel| {
+            let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            if let Some(path) = a.project.as_ref().map(|p| p.root.join(rel.as_str())) {
+                compare::against(&mut a, &ui, compare::Mark::Path(path));
+            }
+        }
+    });
+    ui.on_compare_mark_tab({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |i| {
+            let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            if let Some(id) = a.tabs.docs().get(i as usize).map(|d| d.id) {
+                compare::mark(&mut a, &ui, compare::Mark::Doc(id));
+            }
+        }
+    });
+    ui.on_compare_with_tab({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |i| {
+            let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            if let Some(id) = a.tabs.docs().get(i as usize).map(|d| d.id) {
+                compare::against(&mut a, &ui, compare::Mark::Doc(id));
+            }
+        }
+    });
+    ui.on_compare_scrolled({
+        let (weak, app) = (weak.clone(), app.clone());
+        // A scroll can come while an event is being handled: the next one picks it up.
+        move || {
+            if let Ok(mut a) = app.try_borrow_mut() {
+                compare::scrolled(&mut a, &weak.unwrap());
+            }
+        }
+    });
+    ui.on_compare_take({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |i| compare::take_change(&mut app.borrow_mut(), &weak.unwrap(), i as usize)
+    });
+    ui.on_compare_close({
+        let (weak, app) = (weak.clone(), app.clone());
+        move || compare::toggle(&mut app.borrow_mut(), &weak.unwrap())
     });
     ui.on_toggle_view({
         let (weak, app) = (weak.clone(), app.clone());

@@ -1,6 +1,7 @@
 //! UI-independent logic: settings now, scanners/models later. Keep Slint out of this crate so a CLI can reuse it.
 pub use code_edit::{buffer, highlight, wrap};
 
+pub mod compare;
 pub mod complete;
 pub mod doc;
 pub mod editor;
