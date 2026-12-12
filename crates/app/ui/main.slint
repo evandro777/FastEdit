@@ -252,6 +252,10 @@ export global Tr {
     public pure function no-differences() -> string { return @tr("No differences to show."); }
     public pure function compare-marked(name: string) -> string { return @tr("Selected for compare: {}", name); }
     public pure function cannot-compare() -> string { return @tr("This file cannot be compared: it is binary, too big or not readable."); }
+    public pure function staged-title(rel: string) -> string { return @tr("{} (staged)", rel); }
+    public pure function deleted-title(rel: string) -> string { return @tr("{} (deleted)", rel); }
+    public pure function last-commit() -> string { return @tr("Last commit"); }
+    public pure function staged-side() -> string { return @tr("Staged"); }
     public pure function discard-question(name: string) -> string { return @tr("Discard the changes to {}?", name); }
     public pure function discard-body() -> string { return @tr("The file goes back to what the index has. This cannot be undone."); }
     public pure function discard-new-body() -> string { return @tr("It is not in git, so it is moved to the Trash. You can restore it from there."); }

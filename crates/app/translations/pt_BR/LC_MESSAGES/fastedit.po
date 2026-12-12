@@ -1112,6 +1112,26 @@ msgid "Message"
 msgstr "Mensagem"
 
 msgctxt "Changes"
+msgid "Stage files to commit"
+msgstr "Adicione arquivos ao stage para fazer commit"
+
+msgctxt "Tr"
+msgid "{} (staged)"
+msgstr "{} (no stage)"
+
+msgctxt "Tr"
+msgid "{} (deleted)"
+msgstr "{} (excluído)"
+
+msgctxt "Tr"
+msgid "Last commit"
+msgstr "Último commit"
+
+msgctxt "Tr"
+msgid "Staged"
+msgstr "No stage"
+
+msgctxt "Changes"
 msgid "Commit"
 msgstr "Commit"
 

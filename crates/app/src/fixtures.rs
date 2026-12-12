@@ -104,13 +104,22 @@ pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
                         (DIFF_OLD.to_string(), DIFF_NEW.to_string())
                     };
                     let mut doc = if page == "diff-staged" {
-                        Doc::read_only_text("docs/soil.md (staged)", "docs/soil.md", DIFF_NEW, cols)
+                        Doc::read_only_text(
+                            &ui.global::<Tr>().invoke_staged_title("docs/soil.md".into()),
+                            "docs/soil.md",
+                            DIFF_NEW,
+                            cols,
+                        )
                     } else {
                         Doc::demo("docs/soil.md", &new, cols)
                     };
                     doc.attach_compare(
                         "demo",
-                        if page == "diff-staged" { "HEAD" } else { "index" },
+                        &if page == "diff-staged" {
+                            ui.global::<Tr>().invoke_last_commit()
+                        } else {
+                            ui.global::<Tr>().invoke_staged_side()
+                        },
                         "docs/soil.md",
                         &old,
                     );

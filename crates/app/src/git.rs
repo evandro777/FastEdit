@@ -400,18 +400,27 @@ pub(super) fn diff_arrived(
             ui,
             &super::compare::Mark::Path(root.join(rel)),
             &key,
-            "index",
+            tr.invoke_staged_side().as_str(),
             rel,
             &old,
         ),
         // What is staged, or a file that is gone, has no file to edit: a read-only text.
         _ => {
-            let title = format!("{rel} ({})", if staged { "staged" } else { "deleted" });
+            let title = if staged {
+                tr.invoke_staged_title(rel.into())
+            } else {
+                tr.invoke_deleted_title(rel.into())
+            };
+            let left_title = if staged {
+                tr.invoke_last_commit()
+            } else {
+                tr.invoke_staged_side()
+            };
             let text = super::compare::Text {
-                title: &title,
+                title: title.as_str(),
                 name: rel,
                 key: &key,
-                left_title: if staged { "HEAD" } else { "index" },
+                left_title: left_title.as_str(),
                 left_name: rel,
                 old: &old,
                 new: &new,

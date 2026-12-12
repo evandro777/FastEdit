@@ -73,11 +73,11 @@ export component Changes inherits Rectangle {
                 }
             }
         }
-        VerticalLayout {
+        if root.state < 2: VerticalLayout {
             padding: 8px;
             spacing: 6px;
             message-box := LineEdit {
-                placeholder-text: @tr("Message");
+                placeholder-text: root.staged-count == 0 ? @tr("Stage files to commit") : @tr("Message");
                 text <=> root.message;
                 accepted => { if root.can-commit { root.commit(root.message); } }
             }
