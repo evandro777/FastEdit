@@ -436,6 +436,9 @@ pub struct Doc {
     pub view: bool,
     /// Spell check is off for this tab until it is closed. Per tab, not saved.
     pub spell_off: bool,
+    /// A git diff shown as a read-only text: its tab name. It has no path, so it is never saved, recovered or kept
+    /// in the session.
+    pub diff: Option<String>,
     /// Cannot be closed by itself until unpinned. Set it through `Tabs::set_pinned`: pinned tabs come first.
     pub pinned: bool,
     /// The offer to convert to UTF-8 was dismissed.
@@ -510,6 +513,7 @@ impl Doc {
             preview_scroll: 0.0,
             view: false,
             spell_off: false,
+            diff: None,
             pinned: false,
             noted: false,
             auto_format: AutoFormat::default(),
@@ -855,7 +859,22 @@ impl Doc {
 
     /// The file name, or empty for an untitled text (the window says "Untitled" in the person's language).
     pub fn title(&self) -> String {
-        self.path.as_deref().map(file_name).unwrap_or_default()
+        self.path
+            .as_deref()
+            .map(file_name)
+            .or_else(|| self.diff.clone())
+            .unwrap_or_default()
+    }
+
+    /// A read-only text of a git diff, named `name`. The `.diff` name picks the Diff grammar.
+    pub fn from_diff(name: &str, text: &str, cols: usize) -> Self {
+        let mut doc = Self::untitled(cols);
+        doc.editor.load(text);
+        doc.editor.set_name(&format!("{name}.diff"));
+        doc.editor.buf.read_only = true;
+        doc.spell_off = true;
+        doc.diff = Some(format!("{name}.diff"));
+        doc
     }
 
     /// Can be shown rendered: an untitled text (it is Markdown until saved under another name) or a .md file.

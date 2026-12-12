@@ -76,6 +76,32 @@ pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
         Ok("repeat") => ui.set_repeat_open(true),
         Ok("goto") => ask_goto(&mut app.borrow_mut(), ui),
         Ok("tree") => ui.set_tree_focus(true),
+        // The Changes panel with canned `git status` (the demo folder is not a repository on disk), its question
+        // before a discard, the tree's badges and a diff tab.
+        Ok(page @ ("changes" | "changes-norepo" | "discard" | "tree-git" | "diff")) => {
+            let mut a = app.borrow_mut();
+            if a.project.is_none() {
+                let files = ["README.md", "docs/soil.md"].map(String::from).to_vec();
+                a.project = Some(Project::new(PathBuf::from("/demo/garden"), files));
+            }
+            (a.git.repo, a.git.changes) = canned_changes(page == "changes-norepo");
+            git::show(&mut a, ui);
+            match page {
+                "tree-git" => ui.set_tree_focus(true),
+                "diff" => {
+                    let cols = a.cols;
+                    a.tabs.add(Doc::from_diff("docs/soil.md", DIFF, cols));
+                    arrive(&mut a, ui);
+                }
+                _ => {
+                    ui.set_sidebar_mode(1);
+                    ui.set_changes_focus(true);
+                    if page == "discard" {
+                        git::ask_discard(&mut a, ui, "docs/soil.md");
+                    }
+                }
+            }
+        }
         Ok("stats") => {
             let mut a = app.borrow_mut();
             if let Some(doc) = a.tabs.active() {
@@ -204,6 +230,43 @@ pub fn mode() -> Option<usize> {
         _ => None,
     }
 }
+
+/// What `git status` says in the fixtures: nothing, one change, or one of each kind (the mode, as for every page).
+fn canned_changes(no_repo: bool) -> (git::Repo, Vec<fastedit_core::git::Change>) {
+    use fastedit_core::git::Change;
+    if no_repo {
+        return (git::Repo::No, Vec::new());
+    }
+    let change = |rel: &str, pair: &str| {
+        let mut c = pair.chars();
+        Change {
+            rel: rel.into(),
+            staged: c.next().unwrap_or(' '),
+            unstaged: c.next().unwrap_or(' '),
+        }
+    };
+    let mut list = match mode().unwrap_or(2) {
+        0 => vec![],
+        1 => vec![change("docs/soil.md", " M")],
+        _ => vec![
+            change("Cargo.toml", "M "),
+            change("README.md", "MM"),
+            change("docs/soil.md", " M"),
+            change(
+                "docs/a-rather-long-file-name-for-the-watering-calendar-of-spring.md",
+                "??",
+            ),
+            change("docs/watering.md", " D"),
+            change("plan.md", "A "),
+            change("seeds/basil.md", "??"),
+            change("src/main.rs", "UU"),
+        ],
+    };
+    list.sort_by(|a, b| a.rel.cmp(&b.rel));
+    (git::Repo::Yes, list)
+}
+
+const DIFF: &str = "diff --git a/docs/soil.md b/docs/soil.md\nindex 3f2a1c4..9b8e7d2 100644\n--- a/docs/soil.md\n+++ b/docs/soil.md\n@@ -1,6 +1,7 @@ # Soil\n # Soil\n \n-Mix two parts compost with one part sand.\n+Mix two parts compost with one part sand,\n+and a handful of perlite for drainage.\n \n Water lightly after planting.\n";
 
 /// The font picker's families, the same on every machine.
 pub fn font_families() -> Vec<String> {

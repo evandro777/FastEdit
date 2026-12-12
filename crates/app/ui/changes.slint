@@ -1,0 +1,228 @@
+import { Button, LineEdit, ListView, Palette } from "std-widgets.slint";
+import { Family } from "family.slint";
+import { IconButton } from "controls.slint";
+import { FileIcon } from "fileicon.slint";
+
+// One line of the Changes panel: a header ("Staged changes", "Changes") or a file. `rel` is the path below the project
+// folder, `dir` the folder part of it. `badge` is M, A, D, U (new, not in git yet) or ! (a conflict).
+export struct ChangeItem { name: string, dir: string, rel: string, badge: string, staged: bool, header: bool, kind: int, count: int, conflict: bool, untracked: bool }
+
+// The files git sees as changed, to stage, unstage, discard and commit (Ctrl+Shift+G). Shown in the sidebar's place.
+export component Changes inherits Rectangle {
+    in property <[ChangeItem]> rows;
+    // 0 the list, 1 nothing changed, 2 not a repository, 3 no git program.
+    in property <int> state;
+    in property <int> staged-count;
+    in-out property <string> message;
+    in-out property <bool> take-focus;
+    callback clicked(string, bool);
+    // Stage a row, or unstage one that is staged.
+    callback toggle(string, bool);
+    // Stage everything (false), or unstage everything (true).
+    callback all(bool);
+    callback discard(string);
+    callback commit(string);
+    // Back to the file tree.
+    callback files();
+    // Esc: the keyboard goes back to the text.
+    callback leave();
+    private property <int> cursor: 1;
+    private property <bool> can-commit: root.staged-count > 0 && root.message != "";
+    function grab() {
+        if !root.take-focus { return; }
+        root.take-focus = false;
+        root.cursor = root.rows.length > 1 ? 1 : 0;
+        keys.focus();
+    }
+    changed take-focus => { root.grab(); }
+    init => { root.grab(); }
+    // One step through the rows, over the headers.
+    function step(d: int) {
+        let n = root.cursor + d;
+        let m = n >= 0 && n < root.rows.length && root.rows[n].header ? n + d : n;
+        if m >= 0 && m < root.rows.length {
+            root.cursor = m;
+            list.ensure-row-visible(m, ScrollBehavior.instant);
+        }
+    }
+    background: Palette.alternate-background;
+    VerticalLayout {
+        Rectangle {
+            height: 32px;
+            Rectangle { y: parent.height - 1px; height: 1px; background: Family.hairline; }
+            HorizontalLayout {
+                padding: 2px;
+                padding-left: 12px;
+                spacing: 4px;
+                Text {
+                    text: @tr("Changes");
+                    font-weight: Family.section-weight;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        width: 28px;
+                        height: 28px;
+                        glyph: @image-url("icons/folder.svg");
+                        label: @tr("Files");
+                        clicked => { root.files(); }
+                    }
+                }
+            }
+        }
+        VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            message-box := LineEdit {
+                placeholder-text: @tr("Message");
+                text <=> root.message;
+                accepted => { if root.can-commit { root.commit(root.message); } }
+            }
+            Button {
+                text: @tr("Commit");
+                primary: true;
+                enabled: root.can-commit;
+                clicked => { root.commit(root.message); }
+            }
+        }
+        if root.state != 0: VerticalLayout {
+            padding: 12px;
+            Text {
+                text: root.state == 1 ? @tr("No changes")
+                    : root.state == 2 ? @tr("This folder is not a git repository")
+                    : @tr("git was not found");
+                color: Palette.foreground.with-alpha(0.62);
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        keys := FocusScope {
+            focus-on-click: false;
+            focus-on-tab-navigation: false;
+            key-pressed(e) => {
+                if e.modifiers.control || e.modifiers.alt || root.rows.length == 0 { return reject; }
+                root.cursor = min(root.cursor, root.rows.length - 1);
+                let row = root.rows[root.cursor];
+                if e.text == Key.Escape {
+                    root.leave();
+                } else if e.text == Key.UpArrow {
+                    root.step(-1);
+                } else if e.text == Key.DownArrow {
+                    root.step(1);
+                } else if e.text == Key.Return && !row.header {
+                    root.clicked(row.rel, row.staged);
+                } else if e.text == " " && !row.header {
+                    root.toggle(row.rel, row.staged);
+                } else if e.text == Key.Delete && !row.header && !row.staged && !row.conflict {
+                    root.discard(row.rel);
+                } else {
+                    return reject;
+                }
+                return accept;
+            }
+            list := ListView {
+                for row[i] in root.rows: Rectangle {
+                    height: 26px;
+                    accessible-role: list-item;
+                    accessible-label: row.name;
+                    property <bool> at-keys: keys.has-focus && i == root.cursor;
+                    background: !row.header && touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
+                    if self.at-keys: Rectangle {
+                        border-width: 1px;
+                        border-color: Palette.accent-background;
+                    }
+                    touch := TouchArea {
+                        mouse-cursor: row.header ? default : pointer;
+                        clicked => { if !row.header { root.clicked(row.rel, row.staged); } }
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 6px;
+                            if row.header: Text {
+                                text: row.name;
+                                font-size: Family.caption;
+                                font-weight: Family.section-weight;
+                                color: Palette.foreground.with-alpha(0.7);
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            if row.header: Text {
+                                text: row.count;
+                                font-size: Family.caption;
+                                color: Palette.foreground.with-alpha(0.62);
+                                vertical-alignment: center;
+                                horizontal-stretch: 0;
+                            }
+                            if row.header && touch.has-hover: VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    width: 22px;
+                                    height: 22px;
+                                    glyph: row.staged ? @image-url("icons/minus.svg") : @image-url("icons/plus.svg");
+                                    label: row.staged ? @tr("Unstage all") : @tr("Stage all");
+                                    clicked => { root.all(row.staged); }
+                                }
+                            }
+                            if !row.header: VerticalLayout {
+                                width: 20px;
+                                alignment: center;
+                                FileIcon { kind: row.kind; }
+                            }
+                            if !row.header: Text {
+                                text: row.name;
+                                font-size: Family.body;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 0;
+                            }
+                            if !row.header: Text {
+                                text: row.dir;
+                                font-size: Family.caption;
+                                color: Palette.foreground.with-alpha(0.55);
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                            }
+                            if !row.header && touch.has-hover && !row.staged && !row.conflict: VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    width: 22px;
+                                    height: 22px;
+                                    danger: true;
+                                    glyph: @image-url("icons/undo.svg");
+                                    label: row.untracked ? @tr("Move to Trash") : @tr("Discard changes");
+                                    clicked => { root.discard(row.rel); }
+                                }
+                            }
+                            if !row.header && touch.has-hover: VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    width: 22px;
+                                    height: 22px;
+                                    glyph: row.staged ? @image-url("icons/minus.svg") : @image-url("icons/plus.svg");
+                                    label: row.staged ? @tr("Unstage") : @tr("Stage");
+                                    clicked => { root.toggle(row.rel, row.staged); }
+                                }
+                            }
+                            if !row.header: Text {
+                                text: row.badge;
+                                font-size: Family.caption;
+                                font-weight: Family.section-weight;
+                                vertical-alignment: center;
+                                horizontal-alignment: center;
+                                width: 14px;
+                                horizontal-stretch: 0;
+                                color: row.badge == "D" || row.badge == "!" ? Family.danger : row.badge == "M" ? Family.warning : Family.success;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

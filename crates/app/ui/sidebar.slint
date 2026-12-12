@@ -4,7 +4,7 @@ import { IconButton, MenuButton } from "controls.slint";
 import { FileIcon } from "fileicon.slint";
 
 // One line of the project tree. `rel` is the path below the project folder, with `/`.
-export struct TreeItem { name: string, rel: string, depth: int, is-dir: bool, expanded: bool, active: bool, kind: int }
+export struct TreeItem { name: string, rel: string, depth: int, is-dir: bool, expanded: bool, active: bool, kind: int, badge: string }
 
 // Shows or hides the file tree. It stays in the same place (the left end of the tab row), so the same click undoes it.
 export component SidebarToggle inherits Rectangle {
@@ -55,6 +55,8 @@ export component Sidebar inherits Rectangle {
     callback menu();
     // Quick open (Ctrl+E).
     callback go-to-file();
+    // The Changes panel (Ctrl+Shift+G).
+    callback show-changes();
     // A right click on a row (or the Menu key): its `rel` and where in the window.
     callback context(string, length, length);
     // Set to give the tree the keyboard; it takes it and sets this back.
@@ -139,6 +141,16 @@ export component Sidebar inherits Rectangle {
                                     glyph: @image-url("icons/search.svg");
                                     label: @tr("Go to file (Ctrl+E)");
                                     clicked => { root.go-to-file(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    width: 28px;
+                                    height: 28px;
+                                    glyph: @image-url("icons/git-branch.svg");
+                                    label: @tr("Changes (Ctrl+Shift+G)");
+                                    clicked => { root.show-changes(); }
                                 }
                             }
                             VerticalLayout {
@@ -246,6 +258,15 @@ export component Sidebar inherits Rectangle {
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;
+                    }
+                    // What git says about the file: M changed, A new in the index, U untracked, D deleted, ! conflict.
+                    if row.badge != "": Text {
+                        text: row.badge;
+                        font-size: Family.caption;
+                        font-weight: Family.section-weight;
+                        vertical-alignment: center;
+                        horizontal-stretch: 0;
+                        color: row.badge == "D" || row.badge == "!" ? Family.danger : row.badge == "M" ? Family.warning : Family.success;
                     }
                 }
                 touch := TouchArea {

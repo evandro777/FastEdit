@@ -78,6 +78,7 @@ Page: <https://evandro777.github.io/FastEdit/>
 | Ctrl+, | Preferences. In it, Tab walks the controls, Ctrl+Tab and Ctrl+Shift+Tab turn the page |
 | Ctrl+Q | Quit (asks first when something is unsaved) |
 | Ctrl+Shift+B | Show or hide the file tree (also the button at the left of the tab row). Drag the line beside it to resize it |
+| Ctrl+Shift+G | Git changes (needs `git` installed): changed and staged files, stage/unstage (Space), discard (Delete, asks first), commit, and a file's diff (Enter, opens a read-only `.diff` tab). Staging and committing act on the saved file, not on unsaved text. The tree marks files with M, A, D, U (not in git yet) or ! (conflict) |
 | Ctrl+Shift+T | Reopen the tab closed last, then the one before it (also File > Reopen closed tab). Not untitled texts or files that are gone; changes you chose not to save do not come back; forgotten on quit |
 | Alt+1 | Put the keyboard in the file tree: Up, Down, Home and End move, Right and Left open and close folders (Left on a file goes to its folder), Enter opens, the Menu key or Shift+F10 shows the row's menu, Esc returns to the text |
 | Ctrl+G | Go to a line (also Find > Go to line…, or "Ln, Col" in the status bar) |

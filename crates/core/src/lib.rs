@@ -6,6 +6,7 @@ pub mod doc;
 pub mod editor;
 pub mod editorconfig;
 pub mod files;
+pub mod git;
 pub mod html;
 pub mod lint;
 pub mod markdown;

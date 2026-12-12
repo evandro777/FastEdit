@@ -40,6 +40,7 @@ mod desktop;
 mod disk;
 #[cfg(debug_assertions)]
 mod fixtures;
+mod git;
 mod instance;
 mod mdview;
 mod prefs;
@@ -119,6 +120,22 @@ enum Event {
         found: Vec<Problem>,
     },
     DiskProbe(watch::Request, watch::Outcome),
+    /// The status of the project's repository, asked for as number `generation`.
+    GitStatus {
+        generation: u64,
+        result: Result<Vec<fastedit_core::git::Change>, git::GitError>,
+    },
+    /// A stage, unstage, discard or commit finished.
+    GitDone {
+        committed: bool,
+        result: Result<(), git::GitError>,
+    },
+    /// The diff of `rel`, staged or not.
+    GitDiff {
+        rel: String,
+        staged: bool,
+        result: Result<String, git::GitError>,
+    },
     /// The Trash finished with `path` (`rel` below the project root).
     Trashed {
         path: PathBuf,
@@ -146,6 +163,8 @@ enum Pending {
     OpenTail(PathBuf),
     /// Moving this tree row (its path below the project) to the Trash.
     Trash(String),
+    /// Throwing away the changes of this file (its path below the project).
+    Discard(String),
     /// Exporting this document as HTML: the answer says what to do with its images.
     Export(u64),
 }
@@ -156,6 +175,7 @@ struct App {
     watcher: Option<watch::Watcher>,
     disk_issues: HashMap<u64, (DiskIssue, bool)>,
     project: Option<Project>,
+    git: git::State,
     /// The socket a window without a folder is found by, for a start with no arguments (`desktop.rs`).
     loose: Option<String>,
     /// Columns the text is wrapped at, from the width of the window.
@@ -550,7 +570,8 @@ fn refresh_bars(app: &mut App, ui: &Main) {
         .into_iter()
         .zip(docs)
         .map(|(title, d)| TabInfo {
-            title: title.into(),
+            // A git diff has no path to name it by.
+            title: d.diff.as_deref().map_or(title.clone(), shorten).into(),
             path: d
                 .path
                 .as_deref()
@@ -644,6 +665,7 @@ fn refresh_tree(app: &mut App, ui: &Main) {
         .map(|r| TreeItem {
             active: !r.is_dir && active_rel.as_deref() == Some(r.rel.as_str()),
             kind: project::file_kind(&r.name),
+            badge: if r.is_dir { "" } else { git::badge(app, &r.rel) }.into(),
             name: r.name.into(),
             rel: r.rel.into(),
             depth: r.depth as i32,
@@ -1051,7 +1073,7 @@ fn arrive(app: &mut App, ui: &Main) {
         if let Some(cut) = doc.partial {
             // The size it was cut to, whatever the preference says by now.
             warn(ui, tr.invoke_opened_end(name, (cut >> 20) as i32));
-        } else if doc.editor.buf.read_only {
+        } else if doc.editor.buf.read_only && doc.diff.is_none() {
             warn(ui, tr.invoke_opened_read_only(name));
         } else if doc.lone_cr {
             warn(ui, tr.invoke_lone_cr(name));
@@ -1374,6 +1396,8 @@ fn list_in_project(app: &mut App, ui: &Main, path: &Path) {
         p.add_file(&rel);
         p.reveal(&rel);
         refresh_tree(app, ui);
+        // A save is what changes `git status`.
+        git::refresh(app, &ui.as_weak());
     }
 }
 
@@ -1493,6 +1517,7 @@ enum Answer {
     Nothing,
     OpenTail(PathBuf),
     Trash(String),
+    Discard(String),
     Export { doc: u64, embed: bool },
     Close(u64),
     SaveAndClose(u64),
@@ -1512,6 +1537,7 @@ fn decide(pending: Pending, choice: i32) -> Answer {
         // Only the question's own button: one these two do not have must never delete or open anything.
         (Pending::OpenTail(path), 2) => Answer::OpenTail(path),
         (Pending::Trash(rel), 2) => Answer::Trash(rel),
+        (Pending::Discard(rel), 2) => Answer::Discard(rel),
         (Pending::CloseTab(id), 1) => Answer::Close(id),
         (Pending::CloseTab(id), 2) => Answer::SaveAndClose(id),
         (Pending::CloseWindow, 1) => Answer::Quit,
@@ -1521,6 +1547,7 @@ fn decide(pending: Pending, choice: i32) -> Answer {
             Pending::Nothing
             | Pending::OpenTail(_)
             | Pending::Trash(_)
+            | Pending::Discard(_)
             | Pending::Export(_)
             | Pending::CloseTab(_)
             | Pending::CloseWindow,
@@ -1536,6 +1563,7 @@ fn answer(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, choice: i32) {
         Answer::Nothing => {}
         Answer::OpenTail(path) => show_opened(app, ui, &path, Tabs::open_tail),
         Answer::Trash(rel) => trash_row(app, weak, &rel),
+        Answer::Discard(rel) => git::run(app, weak, git::Action::Discard(rel)),
         Answer::Export { doc, embed } => export_to(app, weak, doc, embed),
         Answer::Close(id) => {
             if let Some(i) = app.tabs.index_of(id) {
@@ -1951,6 +1979,9 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             });
         }
         Event::Trashed { path, rel, result } => trashed(app, ui, &path, &rel, result),
+        Event::GitStatus { generation, result } => git::status_arrived(app, ui, generation, result),
+        Event::GitDone { committed, result } => git::done(app, ui, weak, committed, result),
+        Event::GitDiff { rel, staged, result } => git::diff_arrived(app, ui, &rel, staged, result),
         Event::Exported { path, error } => {
             let (tr, name) = (ui.global::<Tr>(), file_name(&path).into());
             match error {
@@ -2000,6 +2031,7 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             spelling::reload_words(app);
             refresh_editor(app, ui);
             scan_again(app, weak);
+            git::refresh(app, weak);
         }
         Event::Scanned {
             root,
@@ -2035,6 +2067,7 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 }
                 app.project = Some(p);
                 refresh_tree(app, ui);
+                git::refresh(app, weak);
                 spelling::reload_words(app);
                 refresh_editor(app, ui);
             }
@@ -2378,6 +2411,7 @@ fn main() {
     wire_window(&ui, &app);
     wire_tabs(&ui, &app);
     wire_tree(&ui, &app);
+    git::wire(&ui, &app);
     wire_search_and_dialogs(&ui, &app);
     run(&ui, &app, settings, fixture_run);
 }
@@ -2716,6 +2750,7 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
                 Some('r') if shift => toggle_recording(&mut a, &ui),
                 Some('l') if shift => ui.set_repeat_open(can_play(&mut a)),
                 Some('g') if !shift => ask_goto(&mut a, &ui),
+                Some('g') => git::open_panel(&mut a, &ui, &weak),
                 Some('t') if shift => {
                     if let Some(path) = a.tabs.reopen_next() {
                         open_path(&mut a, &ui, &path);

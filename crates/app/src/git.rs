@@ -1,0 +1,441 @@
+//! Git through the `git` program: the list of changed files, stage, unstage, discard, commit and one file's diff.
+//! Every call runs on a thread and comes back as an `Event`. No library: it keeps the binary small, and it is the
+//! user's own git, with their config and hooks.
+use super::{
+    App, ChangeItem, ComponentHandle, Event, Main, Pending, SharedString, Tr, model, notice, open_path, post, project,
+    system, toned,
+};
+use fastedit_core::git::{Change, parse_status};
+use std::cell::RefCell;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+
+#[derive(Debug)]
+pub(crate) enum GitError {
+    /// No `git` program.
+    Missing,
+    NotRepo,
+    Failed(String),
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Repo {
+    /// The first answer has not come yet.
+    #[default]
+    Unknown,
+    Yes,
+    No,
+    Missing,
+}
+
+#[derive(Default)]
+pub(crate) struct State {
+    pub changes: Vec<Change>,
+    pub repo: Repo,
+    /// The status asked for last: an older answer is dropped.
+    generation: u64,
+}
+
+/// What a button asks for. Paths are below the project folder.
+#[derive(Clone, Debug)]
+pub(crate) enum Action {
+    Stage(String),
+    Unstage(String),
+    StageAll,
+    UnstageAll,
+    Discard(String),
+    Commit(String),
+}
+
+impl Action {
+    fn args(&self) -> Vec<&str> {
+        match self {
+            Action::Stage(rel) => vec!["add", "--", rel],
+            Action::Unstage(rel) => vec!["restore", "--staged", "--", rel],
+            Action::StageAll => vec!["add", "-A", "--", "."],
+            Action::UnstageAll => vec!["restore", "--staged", "--", "."],
+            Action::Discard(rel) => vec!["restore", "--", rel],
+            Action::Commit(message) => vec!["commit", "-m", message],
+        }
+    }
+}
+
+/// Runs git in `dir`. `core.fsmonitor` is off on every call: a status runs by itself when the window gets the focus, so
+/// a downloaded folder's own `.git/config` must not be able to start a program just by being open.
+fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    let out = Command::new("git")
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .current_dir(dir)
+        // A password or signing question would wait for ever on a terminal that is not there. `GIT_OPTIONAL_LOCKS`
+        // keeps a status from fighting another program's index lock.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                GitError::Missing
+            } else {
+                GitError::Failed(e.to_string())
+            }
+        })?;
+    if out.status.success() {
+        Ok(out.stdout)
+    } else {
+        let why = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(GitError::Failed(if why.is_empty() {
+            format!("git {}", args[0])
+        } else {
+            why
+        }))
+    }
+}
+
+fn status(root: &Path) -> Result<Vec<Change>, GitError> {
+    let prefix = git(root, &["rev-parse", "--show-prefix"]).map_err(|e| match e {
+        GitError::Failed(_) => GitError::NotRepo,
+        other => other,
+    })?;
+    let prefix = String::from_utf8_lossy(&prefix).trim().to_string();
+    let out = git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--no-renames",
+            "--",
+            ".",
+        ],
+    )?;
+    Ok(parse_status(&out, &prefix))
+}
+
+/// Asks for the status again; `Event::GitStatus` brings it. Does nothing for a folder that is not on disk (the
+/// snapshot fixtures') or a window without one.
+pub(super) fn refresh(app: &mut App, weak: &slint::Weak<Main>) {
+    let Some(p) = app.project.as_ref().filter(|p| p.root.is_dir()) else {
+        return;
+    };
+    app.git.generation += 1;
+    let (root, generation, weak) = (p.root.clone(), app.git.generation, weak.clone());
+    std::thread::spawn(move || {
+        post(
+            &weak,
+            Event::GitStatus {
+                generation,
+                result: status(&root),
+            },
+        )
+    });
+}
+
+pub(super) fn status_arrived(app: &mut App, ui: &Main, generation: u64, result: Result<Vec<Change>, GitError>) {
+    if generation != app.git.generation {
+        return;
+    }
+    match result {
+        Ok(changes) => (app.git.repo, app.git.changes) = (Repo::Yes, changes),
+        Err(GitError::Missing) => (app.git.repo, app.git.changes) = (Repo::Missing, Vec::new()),
+        // A status that failed in a repository (a lock, a broken index) keeps the list and says why.
+        Err(GitError::Failed(why)) => return notice(ui, ui.global::<Tr>().invoke_git_failed(why.into())),
+        Err(GitError::NotRepo) => (app.git.repo, app.git.changes) = (Repo::No, Vec::new()),
+    }
+    show(app, ui);
+}
+
+/// Fills the Changes panel and the badges of the tree.
+pub(super) fn show(app: &mut App, ui: &Main) {
+    let tr = ui.global::<Tr>();
+    let item = |c: &Change, staged: bool| {
+        let name = c.rel.rsplit('/').next().unwrap_or(&c.rel);
+        ChangeItem {
+            name: name.into(),
+            dir: c.rel.strip_suffix(name).unwrap_or("").trim_end_matches('/').into(),
+            rel: c.rel.as_str().into(),
+            badge: c.badge_of(staged).into(),
+            staged,
+            header: false,
+            kind: project::file_kind(name),
+            count: 0,
+            conflict: c.conflict(),
+            untracked: c.untracked(),
+        }
+    };
+    let header = |name: SharedString, count: usize, staged: bool| ChangeItem {
+        name,
+        header: true,
+        staged,
+        count: count as i32,
+        ..ChangeItem::default()
+    };
+    let (staged, unstaged): (Vec<&Change>, Vec<&Change>) = (
+        app.git.changes.iter().filter(|c| c.is_staged()).collect(),
+        app.git.changes.iter().filter(|c| c.is_unstaged()).collect(),
+    );
+    let mut rows = Vec::new();
+    if !staged.is_empty() {
+        rows.push(header(tr.invoke_staged_changes(), staged.len(), true));
+        rows.extend(staged.iter().map(|c| item(c, true)));
+    }
+    if !unstaged.is_empty() {
+        rows.push(header(tr.invoke_unstaged_changes(), unstaged.len(), false));
+        rows.extend(unstaged.iter().map(|c| item(c, false)));
+    }
+    ui.set_changes(model(rows));
+    ui.set_changes_state(match app.git.repo {
+        Repo::Unknown => 0,
+        Repo::Yes if app.git.changes.is_empty() => 1,
+        Repo::Yes => 0,
+        Repo::No => 2,
+        Repo::Missing => 3,
+    });
+    ui.set_changes_staged(staged.len() as i32);
+    ui.set_changes_total(app.git.changes.len() as i32);
+    super::refresh_tree(app, ui);
+}
+
+/// The letter of a file for the tree: what is not committed yet.
+pub(super) fn badge(app: &App, rel: &str) -> &'static str {
+    app.git
+        .changes
+        .binary_search_by(|c| c.rel.as_str().cmp(rel))
+        .map_or("", |i| app.git.changes[i].badge())
+}
+
+/// Runs one action on a thread; `Event::GitDone` brings the answer. A file git does not know is moved to the
+/// Trash instead: it cannot be brought back from git, so the Trash is the way to undo it.
+pub(super) fn run(app: &mut App, weak: &slint::Weak<Main>, action: Action) {
+    let Some(p) = &app.project else { return };
+    let root = p.root.clone();
+    let trash = match &action {
+        Action::Discard(rel) => app
+            .git
+            .changes
+            .iter()
+            .any(|c| c.rel == *rel && c.untracked())
+            .then(|| root.join(rel)),
+        _ => None,
+    };
+    let (committed, weak) = (matches!(action, Action::Commit(_)), weak.clone());
+    std::thread::spawn(move || {
+        let result = match trash {
+            Some(path) => system::trash(&path).map_err(GitError::Failed),
+            None => git(&root, &action.args()).map(|_| ()),
+        };
+        post(&weak, Event::GitDone { committed, result });
+    });
+}
+
+pub(super) fn done(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, committed: bool, result: Result<(), GitError>) {
+    match result {
+        Ok(()) if committed => {
+            ui.set_commit_message("".into());
+            toned(ui, 2, ui.global::<Tr>().invoke_committed());
+        }
+        Ok(()) => {}
+        Err(GitError::Missing) => notice(ui, ui.global::<Tr>().invoke_git_missing()),
+        Err(GitError::NotRepo) => {}
+        Err(GitError::Failed(why)) => notice(ui, ui.global::<Tr>().invoke_git_failed(why.into())),
+    }
+    refresh(app, weak);
+}
+
+/// Ctrl+Shift+G: the Changes panel, with the keyboard.
+pub(super) fn open_panel(app: &mut App, ui: &Main, weak: &slint::Weak<Main>) {
+    if !ui.get_has_project() {
+        return;
+    }
+    ui.set_sidebar_visible(true);
+    ui.set_sidebar_mode(1);
+    ui.set_changes_focus(true);
+    refresh(app, weak);
+}
+
+/// The question before a file's changes are thrown away. A file git does not know goes to the Trash instead.
+pub(super) fn ask_discard(app: &mut App, ui: &Main, rel: &str) {
+    let Some(c) = app.git.changes.iter().find(|c| c.rel == rel && !c.conflict()) else {
+        return;
+    };
+    let tr = ui.global::<Tr>();
+    let name = rel.rsplit('/').next().unwrap_or(rel);
+    ui.set_confirm_title(tr.invoke_discard_question(name.into()));
+    ui.set_confirm_body(if c.untracked() {
+        tr.invoke_discard_new_body()
+    } else {
+        tr.invoke_discard_body()
+    });
+    ui.set_confirm_discard("".into());
+    ui.set_confirm_save(tr.invoke_discard());
+    app.pending = Pending::Discard(rel.to_string());
+    ui.set_confirm_kind(6);
+}
+
+pub(super) fn wire(ui: &Main, app: &Rc<RefCell<App>>) {
+    let weak = ui.as_weak();
+    ui.on_change_clicked({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |rel, staged| {
+            let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            let Some(c) = a.git.changes.iter().find(|c| c.rel == rel.as_str()).cloned() else {
+                return;
+            };
+            // A new file has nothing to compare with, and a conflict is edited, not read as a diff.
+            if c.untracked() || c.conflict() {
+                if let Some(path) = a.project.as_ref().map(|p| p.root.join(rel.as_str())) {
+                    open_path(&mut a, &ui, &path);
+                }
+            } else {
+                diff(&mut a, &weak, &rel, staged);
+            }
+        }
+    });
+    ui.on_change_toggle({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |rel, staged| {
+            let action = if staged {
+                Action::Unstage(rel.to_string())
+            } else {
+                Action::Stage(rel.to_string())
+            };
+            run(&mut app.borrow_mut(), &weak, action);
+        }
+    });
+    ui.on_change_all({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |staged| {
+            run(
+                &mut app.borrow_mut(),
+                &weak,
+                if staged { Action::UnstageAll } else { Action::StageAll },
+            )
+        }
+    });
+    ui.on_change_discard({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |rel| ask_discard(&mut app.borrow_mut(), &weak.unwrap(), &rel)
+    });
+    ui.on_commit({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |message| {
+            let message = message.trim();
+            if !message.is_empty() {
+                run(&mut app.borrow_mut(), &weak, Action::Commit(message.to_string()));
+            }
+        }
+    });
+}
+
+/// Asks for the diff of one file; `Event::GitDiff` brings it.
+pub(super) fn diff(app: &mut App, weak: &slint::Weak<Main>, rel: &str, staged: bool) {
+    let Some(p) = &app.project else { return };
+    let (root, rel, weak) = (p.root.clone(), rel.to_string(), weak.clone());
+    std::thread::spawn(move || {
+        let mut args = vec!["diff", "--no-ext-diff", "--no-textconv"];
+        if staged {
+            args.push("--cached");
+        }
+        args.extend(["--", &rel]);
+        let result = git(&root, &args).map(|out| String::from_utf8_lossy(&out).into_owned());
+        post(&weak, Event::GitDiff { rel, staged, result });
+    });
+}
+
+pub(super) fn diff_arrived(app: &mut App, ui: &Main, rel: &str, staged: bool, result: Result<String, GitError>) {
+    let tr = ui.global::<Tr>();
+    let text = match result {
+        Ok(text) if !text.trim().is_empty() => text,
+        Ok(_) => return toned(ui, 2, tr.invoke_no_differences()),
+        Err(GitError::Failed(why)) => return notice(ui, tr.invoke_git_failed(why.into())),
+        Err(_) => return notice(ui, tr.invoke_git_missing()),
+    };
+    let name = if staged {
+        format!("{rel}.staged")
+    } else {
+        rel.to_string()
+    };
+    // A second click on the same file brings its tab forward with the text as it is now, not another tab.
+    let title = format!("{name}.diff");
+    match app
+        .tabs
+        .docs()
+        .iter()
+        .position(|d| d.diff.as_deref() == Some(title.as_str()))
+    {
+        Some(i) => {
+            app.tabs.activate(i);
+            if let Some(doc) = app.tabs.doc_mut(i) {
+                doc.editor.load(&text);
+            }
+        }
+        None => app
+            .tabs
+            .add(fastedit_core::doc::Doc::from_diff(&name, &text, app.cols.max(1))),
+    }
+    super::arrive(app, ui);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+            .args(args)
+            .current_dir(dir)
+            .status()
+            .is_ok_and(|s| s.success());
+        assert!(ok, "git {args:?}");
+    }
+
+    fn rels(changes: &[Change], staged: bool) -> Vec<&str> {
+        let keep = |c: &&Change| if staged { c.is_staged() } else { c.is_unstaged() };
+        changes.iter().filter(keep).map(|c| c.rel.as_str()).collect()
+    }
+
+    #[test]
+    fn stage_unstage_discard_and_the_subfolder_prefix() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let top = std::env::temp_dir().join(format!("fastedit-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let root = top.join("sub");
+        std::fs::create_dir_all(&root).unwrap();
+        sh(&top, &["init", "-q"]);
+        std::fs::write(root.join("a.md"), "one\n").unwrap();
+        std::fs::write(top.join("outside.md"), "x\n").unwrap();
+        sh(&top, &["add", "-A"]);
+        sh(&top, &["commit", "-q", "-m", "first"]);
+
+        std::fs::write(root.join("a.md"), "two\n").unwrap();
+        std::fs::write(root.join("new file.md"), "n\n").unwrap();
+        std::fs::write(top.join("outside.md"), "y\n").unwrap();
+        // Only the project folder's files, with paths below it.
+        let all = status(&root).unwrap();
+        assert_eq!(rels(&all, false), ["a.md", "new file.md"]);
+
+        git(&root, &Action::Stage("a.md".into()).args()).unwrap();
+        let all = status(&root).unwrap();
+        assert_eq!(
+            (rels(&all, true), rels(&all, false)),
+            (vec!["a.md"], vec!["new file.md"])
+        );
+
+        git(&root, &Action::Unstage("a.md".into()).args()).unwrap();
+        git(&root, &Action::Discard("a.md".into()).args()).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "one\n");
+        assert_eq!(rels(&status(&root).unwrap(), false), ["new file.md"]);
+
+        git(&root, &Action::StageAll.args()).unwrap();
+        git(&root, &Action::Commit("second".into()).args()).unwrap();
+        assert!(status(&root).unwrap().is_empty());
+        // Not a repository: the temp folder itself (a scratch folder with no `.git` above it is assumed).
+        assert!(status(&std::env::temp_dir().join("no-such-dir-fastedit")).is_err());
+        let _ = std::fs::remove_dir_all(&top);
+    }
+}

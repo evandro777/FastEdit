@@ -10,6 +10,7 @@ import { FindBar } from "find.slint";
 import { FileGlyphs, FileIcon } from "fileicon.slint";
 import { Divider } from "divider.slint";
 import { Sidebar, SidebarToggle, TreeItem } from "sidebar.slint";
+import { ChangeItem, Changes } from "changes.slint";
 import { AppMenuBar, BarItem, BarMenu } from "menubar.slint";
 
 export { BarItem, BarMenu, GutterRow, NameRun, QuickItem, QuickMode, SelRect, Span, TableCell, TableRow, TreeItem }
@@ -240,6 +241,16 @@ export global Tr {
     public pure function trash-folder-body() -> string { return @tr("Everything in the folder goes with it. You can restore it from the Trash."); }
     public pure function trash() -> string { return @tr("Move to Trash"); }
     public pure function trash-failed(name: string, why: string) -> string { return @tr("Could not move {} to the Trash: {}", name, why); }
+    public pure function staged-changes() -> string { return @tr("Staged changes"); }
+    public pure function unstaged-changes() -> string { return @tr("Changes"); }
+    public pure function git-failed(why: string) -> string { return @tr("git: {}", why); }
+    public pure function git-missing() -> string { return @tr("The git program was not found."); }
+    public pure function committed() -> string { return @tr("Committed."); }
+    public pure function no-differences() -> string { return @tr("No differences to show."); }
+    public pure function discard-question(name: string) -> string { return @tr("Discard the changes to {}?", name); }
+    public pure function discard-body() -> string { return @tr("The file goes back to what the index has. This cannot be undone."); }
+    public pure function discard-new-body() -> string { return @tr("It is not in git, so it is moved to the Trash. You can restore it from there."); }
+    public pure function discard() -> string { return @tr("Discard changes"); }
     public pure function no-heading() -> string { return @tr("No heading"); }
     public pure function words-failed(path: string, why: string) -> string { return @tr("Could not add the word to {}: {}", path, why); }
     // What each markdownlint rule (40 is MD040) complains about.
@@ -966,6 +977,20 @@ export component Main inherits Window {
     in property <string> project-name;
     in property <string> project-path;
     in property <[TreeItem]> tree;
+    // What the sidebar shows: 0 the file tree, 1 the git changes.
+    in-out property <int> sidebar-mode: 0;
+    in property <[ChangeItem]> changes;
+    // 0 the list, 1 nothing changed, 2 not a repository, 3 no git program.
+    in property <int> changes-state: 0;
+    in property <int> changes-staged;
+    in property <int> changes-total;
+    in-out property <bool> changes-focus;
+    in-out property <string> commit-message;
+    callback change-clicked(string, bool);
+    callback change-toggle(string, bool);
+    callback change-all(bool);
+    callback change-discard(string);
+    callback commit(string);
     in-out property <bool> sidebar-visible: true;
     // Its width in px; dragging the divider changes it. Rust saves it.
     in-out property <int> sidebar-width: 240;
@@ -1064,7 +1089,7 @@ export component Main inherits Window {
     // The overlay is gone, however it was left: a search still running can stop.
     callback quick-closed();
     // Which question is open: 0 none, 1 closing a tab, 2 closing the window.
-    // 0 none, 1 close an unsaved tab, 2 close the window, 3 big file, 4 Trash, 5 HTML export. Never share a number.
+    // 0 none, 1 close an unsaved tab, 2 close the window, 3 big file, 4 Trash, 5 HTML export, 6 git discard. Never share a number.
     in-out property <int> confirm-kind: 0;
     in property <string> confirm-title;
     in property <string> confirm-body;
@@ -1330,6 +1355,7 @@ export component Main inherits Window {
                 { title: @tr("Menu bar"), shortcut: "Ctrl+Shift+M", kind: 0, key: "m", shift: true, enabled: true, checked: root.menu-bar },
                 { title: @tr("File tree"), shortcut: "Ctrl+Shift+B", kind: 0, key: "b", shift: true, enabled: root.has-project, checked: root.has-project && root.sidebar-visible },
                 { title: @tr("Go to file tree"), shortcut: "Alt+1", kind: 4, key: "1", shift: false, enabled: root.has-project },
+                { title: @tr("Source control"), shortcut: "Ctrl+Shift+G", kind: 0, key: "g", shift: true, enabled: root.has-project },
                 { title: @tr("Preview"), shortcut: "Ctrl+M", kind: 0, key: "m", shift: false, enabled: root.can-view, checked: root.viewing },
                 { title: @tr("Word wrap"), shortcut: "", kind: 6, key: "wrap", shift: false, enabled: true, checked: root.wrap, separator: true },
                 { title: @tr("Line numbers"), shortcut: "", kind: 6, key: "line-numbers", shift: false, enabled: true, checked: root.line-numbers },
@@ -1492,8 +1518,24 @@ export component Main inherits Window {
             // Placed by hand, so the window does not take its size from the layout: `tree-width` depends on that size.
             x: 0px;
             y: 0px;
-            if root.has-project && root.sidebar-visible: Sidebar {
+            if root.has-project && root.sidebar-visible && root.sidebar-mode == 1: Changes {
                 width: root.tree-width;
+                rows: root.changes;
+                state: root.changes-state;
+                staged-count: root.changes-staged;
+                message <=> root.commit-message;
+                take-focus <=> root.changes-focus;
+                clicked(rel, staged) => { root.change-clicked(rel, staged); }
+                toggle(rel, staged) => { root.change-toggle(rel, staged); }
+                all(staged) => { root.change-all(staged); }
+                discard(rel) => { root.change-discard(rel); }
+                commit(message) => { root.commit(message); editor.focus-editor(); }
+                files => { root.sidebar-mode = 0; root.tree-focus = true; }
+                leave => { editor.focus-editor(); }
+            }
+            if root.has-project && root.sidebar-visible && root.sidebar-mode == 0: Sidebar {
+                width: root.tree-width;
+                show-changes => { root.app-key("g", true, true, false); }
                 project-name: root.project-name;
                 project-path: root.project-path;
                 rows: root.tree;

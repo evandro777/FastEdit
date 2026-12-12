@@ -1092,6 +1092,106 @@ msgid "Could not move {} to the Trash: {}"
 msgstr "Não foi possível mover {} para a lixeira: {}"
 
 msgctxt "Main"
+msgid "Source control"
+msgstr "Controle de versão"
+
+msgctxt "Sidebar"
+msgid "Changes (Ctrl+Shift+G)"
+msgstr "Alterações (Ctrl+Shift+G)"
+
+msgctxt "Changes"
+msgid "Changes"
+msgstr "Alterações"
+
+msgctxt "Changes"
+msgid "Files"
+msgstr "Arquivos"
+
+msgctxt "Changes"
+msgid "Message"
+msgstr "Mensagem"
+
+msgctxt "Changes"
+msgid "Commit"
+msgstr "Commit"
+
+msgctxt "Changes"
+msgid "No changes"
+msgstr "Nenhuma alteração"
+
+msgctxt "Changes"
+msgid "This folder is not a git repository"
+msgstr "Esta pasta não é um repositório git"
+
+msgctxt "Changes"
+msgid "git was not found"
+msgstr "O git não foi encontrado"
+
+msgctxt "Changes"
+msgid "Unstage all"
+msgstr "Remover tudo do stage"
+
+msgctxt "Changes"
+msgid "Stage all"
+msgstr "Adicionar tudo ao stage"
+
+msgctxt "Changes"
+msgid "Unstage"
+msgstr "Remover do stage"
+
+msgctxt "Changes"
+msgid "Stage"
+msgstr "Adicionar ao stage"
+
+msgctxt "Changes"
+msgid "Move to Trash"
+msgstr "Mover para a lixeira"
+
+msgctxt "Changes"
+msgid "Discard changes"
+msgstr "Descartar alterações"
+
+msgctxt "Tr"
+msgid "Staged changes"
+msgstr "Alterações no stage"
+
+msgctxt "Tr"
+msgid "Changes"
+msgstr "Alterações"
+
+msgctxt "Tr"
+msgid "git: {}"
+msgstr "git: {}"
+
+msgctxt "Tr"
+msgid "The git program was not found."
+msgstr "O programa git não foi encontrado."
+
+msgctxt "Tr"
+msgid "Committed."
+msgstr "Commit feito."
+
+msgctxt "Tr"
+msgid "No differences to show."
+msgstr "Não há diferenças para mostrar."
+
+msgctxt "Tr"
+msgid "Discard the changes to {}?"
+msgstr "Descartar as alterações de {}?"
+
+msgctxt "Tr"
+msgid "The file goes back to what the index has. This cannot be undone."
+msgstr "O arquivo volta ao que está no índice. Isso não pode ser desfeito."
+
+msgctxt "Tr"
+msgid "It is not in git, so it is moved to the Trash. You can restore it from there."
+msgstr "Ele não está no git, então vai para a lixeira. Você pode restaurá-lo de lá."
+
+msgctxt "Tr"
+msgid "Discard changes"
+msgstr "Descartar alterações"
+
+msgctxt "Main"
 msgid "Unpin tab"
 msgstr "Desafixar aba"
 

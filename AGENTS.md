@@ -106,6 +106,14 @@ Slint has no editable rich text, and one `TextInput` holding the whole file was 
 
 `code-edit` and `code-edit-slint` live in `../FastCodeEdit` (its README says how an app uses them). `crates/core` and `crates/app` depend on them by `git` + `tag` (three entries in `Cargo.toml`, plus the same tag in `flatpak/cargo-config.toml`, which must be changed together). FastDB and FastApiClient use the same crates, so a change there can break all three: build and test each. `FastApps/.cargo/config.toml`, a folder above the repos that CI never sees, patches the two crates to the sibling folder, so an edit there shows up here without a tag. It needs the git source to be loadable too: until the tag is pushed, build with a throwaway clone and git's `url.<clone>.insteadOf` and `CARGO_NET_GIT_FETCH_WITH_CLI=true`. After a new tag, bump it and run `cargo update -p code-edit -p code-edit-slint` with that override moved aside, so `Cargo.lock` names the git source.
 
+### Git
+
+- `crates/core/src/git.rs` parses `git status --porcelain=v1 -z --no-renames` (so every entry is one path; unstage and diff need no rename case). `crates/app/src/git.rs` runs the `git` program on threads (`Event::GitStatus`, `GitDone`, `GitDiff`), no library. Every call passes `-c core.fsmonitor=false`: status runs by itself on focus, and a downloaded folder's `.git/config` must not start a program. The diff uses `--no-ext-diff --no-textconv`. Hooks, signing and clean filters still run on commit/add: that is git's normal behavior.
+- Status is asked for on the first scan, window focus (`Event::Rescan`), every save (`list_in_project`) and after every action; `generation` drops old answers. `App.git.changes` is sorted by `rel` (`git::badge` binary-searches it for the tree's letters).
+- The Changes panel (`ui/changes.slint`) replaces the tree in the sidebar when `sidebar-mode` is 1 (Ctrl+Shift+G, View > Source control). A conflict is never "staged"; its discard is off. A file git does not know is moved to the Trash on discard (`confirm-kind` 6).
+- A diff opens as an untitled read-only `Doc::from_diff` named `<rel>.diff` (`Doc.diff`: it has no path, so no session, recovery or save; `spell_off`; no "read-only" notice). The same file's diff reuses its tab. The colors are `markup.inserted/deleted` in code-edit's `classify` (FastCodeEdit: needs a tag and the three `Cargo.toml` entries bumped before a release build outside the sibling checkout).
+- Flatpak: the runtime may not have `git`; the panel then says "git was not found". Untested in a real Flatpak.
+
 ### Spell check
 
 - Marks are `lint::Problem`s with `rule: lint::SPELL` in `Doc.spelling`, apart from `Doc.problems`, and good only for revision `Doc.spelled`: read them through `Doc::spelling_now` or `spelling::marks`. Whatever changes the answer without changing the text (file type, dictionaries, word lists) calls `Doc::forget_spelling`.
