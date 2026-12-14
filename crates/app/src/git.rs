@@ -16,6 +16,11 @@ pub(crate) enum GitError {
     /// No `git` program.
     Missing,
     NotRepo,
+    /// The repository's own config names filter programs, and git status would run them: not done until the person
+    /// opens Source control (see `State::trusted`).
+    Untrusted,
+    /// A file too big to compare (the same limit as the manual compare's).
+    TooBig,
     Failed(String),
 }
 
@@ -35,6 +40,12 @@ pub(crate) struct State {
     /// The branch checked out; empty for a detached head or no repository.
     pub branch: String,
     pub repo: Repo,
+    /// Opening Source control is the person's yes to this folder's filter programs (a `clean` filter in
+    /// `.git/config` runs inside `git status`). Until then the status that runs by itself skips such a repository.
+    trusted: bool,
+    /// A status is on its way: asking again only sets `again`, so quick focus changes do not pile up processes.
+    running: bool,
+    again: bool,
     /// The status asked for last: an older answer is dropped.
     generation: u64,
 }
@@ -74,6 +85,8 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
         // keeps a status from fighting another program's index lock.
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // A file named `*.md` or `[a].txt` must be that file, not a pattern: Discard would reach others.
+        .env("GIT_LITERAL_PATHSPECS", "1")
         .stdin(Stdio::null())
         .output()
         .map_err(|e| {
@@ -95,12 +108,16 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     }
 }
 
-fn status(root: &Path) -> Result<(Vec<Change>, String), GitError> {
+fn status(root: &Path, trusted: bool) -> Result<(Vec<Change>, String), GitError> {
     let prefix = git(root, &["rev-parse", "--show-prefix"]).map_err(|e| match e {
         GitError::Failed(_) => GitError::NotRepo,
         other => other,
     })?;
     let prefix = String::from_utf8_lossy(&prefix).trim().to_string();
+    // Reading the config runs nothing. No match is an error exit, so a success with text means filters exist.
+    if !trusted && git(root, &["config", "--local", "--get-regexp", r"^filter\."]).is_ok_and(|o| !o.is_empty()) {
+        return Err(GitError::Untrusted);
+    }
     let out = git(
         root,
         &[
@@ -123,14 +140,19 @@ pub(super) fn refresh(app: &mut App, weak: &slint::Weak<Main>) {
     let Some(p) = app.project.as_ref().filter(|p| p.root.is_dir()) else {
         return;
     };
+    if app.git.running {
+        app.git.again = true;
+        return;
+    }
+    app.git.running = true;
     app.git.generation += 1;
-    let (root, generation, weak) = (p.root.clone(), app.git.generation, weak.clone());
+    let (root, generation, trusted, weak) = (p.root.clone(), app.git.generation, app.git.trusted, weak.clone());
     std::thread::spawn(move || {
         post(
             &weak,
             Event::GitStatus {
                 generation,
-                result: status(&root),
+                result: status(&root, trusted),
             },
         )
     });
@@ -142,6 +164,11 @@ pub(super) fn status_arrived(
     generation: u64,
     result: Result<(Vec<Change>, String), GitError>,
 ) {
+    app.git.running = false;
+    // Asked again while this one ran: its answer is old already.
+    if std::mem::take(&mut app.git.again) {
+        return refresh(app, &ui.as_weak());
+    }
     if generation != app.git.generation {
         return;
     }
@@ -156,6 +183,10 @@ pub(super) fn status_arrived(
         Err(GitError::Failed(why)) => return notice(ui, ui.global::<Tr>().invoke_git_failed(why.into())),
         Err(GitError::NotRepo) => {
             (app.git.repo, app.git.changes, app.git.branch) = (Repo::No, Vec::new(), String::new())
+        }
+        // No badges and no panel rows until Source control is opened.
+        Err(GitError::Untrusted | GitError::TooBig) => {
+            (app.git.repo, app.git.changes, app.git.branch) = (Repo::Unknown, Vec::new(), String::new())
         }
     }
     show(app, ui);
@@ -253,7 +284,7 @@ pub(super) fn done(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, committed
         }
         Ok(()) => {}
         Err(GitError::Missing) => notice(ui, ui.global::<Tr>().invoke_git_missing()),
-        Err(GitError::NotRepo) => {}
+        Err(GitError::NotRepo | GitError::Untrusted | GitError::TooBig) => {}
         Err(GitError::Failed(why)) => notice(ui, ui.global::<Tr>().invoke_git_failed(why.into())),
     }
     refresh(app, weak);
@@ -264,6 +295,7 @@ pub(super) fn open_panel(app: &mut App, ui: &Main, weak: &slint::Weak<Main>) {
     if !ui.get_has_project() {
         return;
     }
+    app.git.trusted = true;
     ui.set_sidebar_visible(true);
     ui.set_sidebar_mode(1);
     ui.set_changes_focus(true);
@@ -348,6 +380,9 @@ pub(super) fn wire(ui: &Main, app: &Rc<RefCell<App>>) {
 /// project folder, which may be below the repository's top. `cat-file blob` runs no textconv and no filter.
 fn blob(root: &Path, spec: &str) -> Result<String, GitError> {
     let bytes = git(root, &["cat-file", "blob", spec])?;
+    if bytes.len() as u64 > fastedit_core::doc::SEARCH_BYTES {
+        return Err(GitError::TooBig);
+    }
     fastedit_core::doc::decode_text(bytes).ok_or_else(|| GitError::Failed("binary file".into()))
 }
 
@@ -370,8 +405,12 @@ fn texts(root: &Path, rel: &str, staged: bool, change: &Change) -> Result<(Strin
         let new = if change.unstaged == 'D' {
             Ok(String::new())
         } else {
-            std::fs::read(root.join(rel))
+            std::fs::metadata(root.join(rel))
                 .map_err(|e| GitError::Failed(e.to_string()))
+                .and_then(|m| match m.len() > fastedit_core::doc::SEARCH_BYTES {
+                    true => Err(GitError::TooBig),
+                    false => std::fs::read(root.join(rel)).map_err(|e| GitError::Failed(e.to_string())),
+                })
                 .and_then(|b| fastedit_core::doc::decode_text(b).ok_or_else(|| GitError::Failed("binary file".into())))
         };
         (old, new)
@@ -403,6 +442,7 @@ pub(super) fn diff_arrived(
     let (old, new) = match result {
         Ok(texts) => texts,
         Err(GitError::Failed(why)) => return notice(ui, tr.invoke_git_failed(why.into())),
+        Err(GitError::TooBig) => return notice(ui, tr.invoke_cannot_compare()),
         Err(_) => return notice(ui, tr.invoke_git_missing()),
     };
     let key = format!("git:{rel}:{staged}");
@@ -483,13 +523,13 @@ mod tests {
         std::fs::write(root.join("new file.md"), "n\n").unwrap();
         std::fs::write(top.join("outside.md"), "y\n").unwrap();
         // Only the project folder's files, with paths below it.
-        let (all, branch) = status(&root).unwrap();
+        let (all, branch) = status(&root, true).unwrap();
         assert_eq!(rels(&all, false), ["a.md", "new file.md"]);
         // Whatever `init.defaultBranch` says, but a name.
         assert!(!branch.is_empty());
 
         git(&root, &Action::Stage("a.md".into()).args()).unwrap();
-        let all = status(&root).unwrap().0;
+        let all = status(&root, true).unwrap().0;
         assert_eq!(
             (rels(&all, true), rels(&all, false)),
             (vec!["a.md"], vec!["new file.md"])
@@ -511,13 +551,42 @@ mod tests {
         git(&root, &Action::Unstage("a.md".into()).args()).unwrap();
         git(&root, &Action::Discard("a.md".into()).args()).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "one\n");
-        assert_eq!(rels(&status(&root).unwrap().0, false), ["new file.md"]);
+        assert_eq!(rels(&status(&root, true).unwrap().0, false), ["new file.md"]);
 
         git(&root, &Action::StageAll.args()).unwrap();
         git(&root, &Action::Commit("second".into()).args()).unwrap();
-        assert!(status(&root).unwrap().0.is_empty());
+        assert!(status(&root, true).unwrap().0.is_empty());
         // Not a repository: the temp folder itself (a scratch folder with no `.git` above it is assumed).
-        assert!(status(&std::env::temp_dir().join("no-such-dir-fastedit")).is_err());
+        assert!(status(&std::env::temp_dir().join("no-such-dir-fastedit"), true).is_err());
         let _ = std::fs::remove_dir_all(&top);
+    }
+
+    #[test]
+    fn a_name_with_a_wildcard_is_only_itself_and_filters_wait_for_trust() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("fastedit-git-literal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        sh(&root, &["init", "-q"]);
+        for name in ["a.md", "*.md"] {
+            std::fs::write(root.join(name), "one\n").unwrap();
+        }
+        sh(&root, &["add", "-A"]);
+        sh(&root, &["commit", "-q", "-m", "first"]);
+        for name in ["a.md", "*.md"] {
+            std::fs::write(root.join(name), "two\n").unwrap();
+        }
+        // Discarding the file called `*.md` must leave `a.md` as it was edited.
+        git(&root, &Action::Discard("*.md".into()).args()).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("*.md")).unwrap(), "one\n");
+        assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "two\n");
+
+        // A filter named in the repository's own config is not run by the status that starts by itself.
+        sh(&root, &["config", "filter.x.clean", "cat"]);
+        assert!(matches!(status(&root, false), Err(GitError::Untrusted)));
+        assert!(status(&root, true).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

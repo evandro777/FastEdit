@@ -323,6 +323,26 @@ pub(super) fn types_open(app: &mut App, ui: &Main) {
 
 /// Fills the quick-open list for `query`: the best matches among the project's files, or among the open files without a
 /// project. With no query it lists the open files first, then the rest. A query that starts with ">" lists commands.
+/// A row of the file list: a group's name (`QuickItem.kind`: 1 open files, 2 the rest) or a file's path.
+#[derive(Debug, PartialEq, Eq)]
+enum FileRow {
+    Header(i32),
+    File(String),
+}
+
+/// The first `open_count` of `picked` are the open files. Two headed groups, but only when both exist.
+fn file_rows(picked: Vec<String>, open_count: usize) -> Vec<FileRow> {
+    let grouped = open_count > 0 && open_count < picked.len();
+    let mut rows = Vec::new();
+    for (i, path) in picked.into_iter().enumerate() {
+        if grouped && (i == 0 || i == open_count) {
+            rows.push(FileRow::Header(if i == 0 { 1 } else { 2 }));
+        }
+        rows.push(FileRow::File(path));
+    }
+    rows
+}
+
 pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
     app.quick_query = query.to_string();
     let command = query.strip_prefix('>');
@@ -366,34 +386,37 @@ pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
     picked.dedup();
     ui.set_quick_more(picked.len() > QUICK_RESULTS);
     picked.truncate(QUICK_RESULTS);
-    // Without a search the open files come first, then the rest of the project: two headed groups, but only when
-    // both exist. A header holds an empty path in `app.quick`, so a row's index still finds its file.
+    // Without a search the open files come first, then the rest of the project.
     let open_count = if browsing { open.len().min(picked.len()) } else { 0 };
-    let grouped = open_count > 0 && open_count < picked.len();
     let mut items: Vec<QuickItem> = Vec::new();
     let mut paths: Vec<String> = Vec::new();
-    for (i, path) in picked.into_iter().enumerate() {
-        if grouped && (i == 0 || i == open_count) {
-            items.push(QuickItem {
-                header: true,
-                kind: if i == 0 { 1 } else { 2 },
-                ..Default::default()
-            });
-            paths.push(String::new());
+    for row in file_rows(picked, open_count) {
+        match row {
+            FileRow::Header(kind) => {
+                items.push(QuickItem {
+                    header: true,
+                    kind,
+                    ..Default::default()
+                });
+                // A header holds an empty path, so a row's index still finds its file.
+                paths.push(String::new());
+            }
+            FileRow::File(path) => {
+                let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+                let runs = project::match_runs(query, name)
+                    .into_iter()
+                    .map(|(text, hit)| NameRun { text: text.into(), hit })
+                    .collect();
+                items.push(QuickItem {
+                    runs: model(runs),
+                    dir: dir.into(),
+                    header: false,
+                    kind: project::file_kind(name),
+                    count: 0,
+                });
+                paths.push(path);
+            }
         }
-        let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
-        let runs = project::match_runs(query, name)
-            .into_iter()
-            .map(|(text, hit)| NameRun { text: text.into(), hit })
-            .collect();
-        items.push(QuickItem {
-            runs: model(runs),
-            dir: dir.into(),
-            header: false,
-            kind: project::file_kind(name),
-            count: 0,
-        });
-        paths.push(path);
     }
     app.quick = paths;
     ui.set_quick_results(model(items));
@@ -584,6 +607,27 @@ pub(super) fn open_hit(app: &mut App, ui: &Main, index: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_files_and_the_rest_get_a_header_each_only_when_both_exist() {
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let file = |n: &str| FileRow::File(n.into());
+        assert_eq!(
+            file_rows(list(&["a", "b", "c", "d"]), 2),
+            [
+                FileRow::Header(1),
+                file("a"),
+                file("b"),
+                FileRow::Header(2),
+                file("c"),
+                file("d")
+            ]
+        );
+        // Nothing open, or only open files: no headers, so a plain list keeps its rows.
+        assert_eq!(file_rows(list(&["a", "b"]), 0), [file("a"), file("b")]);
+        assert_eq!(file_rows(list(&["a", "b"]), 2), [file("a"), file("b")]);
+        assert!(file_rows(Vec::new(), 0).is_empty());
+    }
 
     #[test]
     fn the_palette_lists_the_menu_items_that_can_run() {

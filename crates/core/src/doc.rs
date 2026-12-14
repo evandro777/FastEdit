@@ -29,7 +29,7 @@ use code_edit::format::{Lang, ProblemKind};
 
 /// The search in all files and the link completion skip bigger files: they read on every key, so the preference
 /// for opening does not apply to them.
-const SEARCH_BYTES: u64 = 20 * 1024 * 1024;
+pub const SEARCH_BYTES: u64 = 20 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum OpenError {
