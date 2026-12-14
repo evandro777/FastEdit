@@ -65,6 +65,8 @@ pub(super) fn against(app: &mut App, ui: &Main, right: Mark) {
     let Some(left) = side(app, ui, &left) else {
         return notice(ui, ui.global::<Tr>().invoke_cannot_compare());
     };
+    // "Selected for compare" has done its job; `pair` may put a notice of its own after it.
+    ui.set_notice("".into());
     pair(app, ui, left, &right);
 }
 
