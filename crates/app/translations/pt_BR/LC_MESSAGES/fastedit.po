@@ -64,12 +64,12 @@ msgid "Dictionary settings…"
 msgstr "Configurar dicionários…"
 
 msgctxt "Main"
-msgid "Spelling"
-msgstr "Ortografia"
+msgid "Spelling: on"
+msgstr "Ortografia: ligada"
 
 msgctxt "Main"
-msgid "Spelling off"
-msgstr "Ortografia desligada"
+msgid "Spelling: off"
+msgstr "Ortografia: desligada"
 
 msgctxt "Main"
 msgid "Spell check"
@@ -1410,6 +1410,14 @@ msgstr "Usados recentemente"
 msgctxt "QuickOpen"
 msgid "Other commands"
 msgstr "Outros comandos"
+
+msgctxt "QuickOpen"
+msgid "Open files"
+msgstr "Arquivos abertos"
+
+msgctxt "QuickOpen"
+msgid "Project files"
+msgstr "Arquivos do projeto"
 
 msgctxt "Main"
 msgid "Command palette…"

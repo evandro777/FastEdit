@@ -5,7 +5,7 @@ use super::{
     App, ChangeItem, ComponentHandle, Event, Main, Pending, SharedString, Tr, model, notice, open_path, post, project,
     system, toned,
 };
-use fastedit_core::git::{Change, parse_status};
+use fastedit_core::git::{Change, parse_branch, parse_status};
 use std::cell::RefCell;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -32,6 +32,8 @@ pub(crate) enum Repo {
 #[derive(Default)]
 pub(crate) struct State {
     pub changes: Vec<Change>,
+    /// The branch checked out; empty for a detached head or no repository.
+    pub branch: String,
     pub repo: Repo,
     /// The status asked for last: an older answer is dropped.
     generation: u64,
@@ -93,7 +95,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
     }
 }
 
-fn status(root: &Path) -> Result<Vec<Change>, GitError> {
+fn status(root: &Path) -> Result<(Vec<Change>, String), GitError> {
     let prefix = git(root, &["rev-parse", "--show-prefix"]).map_err(|e| match e {
         GitError::Failed(_) => GitError::NotRepo,
         other => other,
@@ -104,6 +106,7 @@ fn status(root: &Path) -> Result<Vec<Change>, GitError> {
         &[
             "status",
             "--porcelain=v1",
+            "--branch",
             "-z",
             "--untracked-files=all",
             "--no-renames",
@@ -111,7 +114,7 @@ fn status(root: &Path) -> Result<Vec<Change>, GitError> {
             ".",
         ],
     )?;
-    Ok(parse_status(&out, &prefix))
+    Ok((parse_status(&out, &prefix), parse_branch(&out)))
 }
 
 /// Asks for the status again; `Event::GitStatus` brings it. Does nothing for a folder that is not on disk (the
@@ -133,16 +136,27 @@ pub(super) fn refresh(app: &mut App, weak: &slint::Weak<Main>) {
     });
 }
 
-pub(super) fn status_arrived(app: &mut App, ui: &Main, generation: u64, result: Result<Vec<Change>, GitError>) {
+pub(super) fn status_arrived(
+    app: &mut App,
+    ui: &Main,
+    generation: u64,
+    result: Result<(Vec<Change>, String), GitError>,
+) {
     if generation != app.git.generation {
         return;
     }
     match result {
-        Ok(changes) => (app.git.repo, app.git.changes) = (Repo::Yes, changes),
-        Err(GitError::Missing) => (app.git.repo, app.git.changes) = (Repo::Missing, Vec::new()),
+        Ok((changes, branch)) => {
+            (app.git.repo, app.git.changes, app.git.branch) = (Repo::Yes, changes, branch);
+        }
+        Err(GitError::Missing) => {
+            (app.git.repo, app.git.changes, app.git.branch) = (Repo::Missing, Vec::new(), String::new())
+        }
         // A status that failed in a repository (a lock, a broken index) keeps the list and says why.
         Err(GitError::Failed(why)) => return notice(ui, ui.global::<Tr>().invoke_git_failed(why.into())),
-        Err(GitError::NotRepo) => (app.git.repo, app.git.changes) = (Repo::No, Vec::new()),
+        Err(GitError::NotRepo) => {
+            (app.git.repo, app.git.changes, app.git.branch) = (Repo::No, Vec::new(), String::new())
+        }
     }
     show(app, ui);
 }
@@ -193,6 +207,7 @@ pub(super) fn show(app: &mut App, ui: &Main) {
         Repo::No => 2,
         Repo::Missing => 3,
     });
+    ui.set_changes_branch(app.git.branch.as_str().into());
     ui.set_changes_staged(staged.len() as i32);
     ui.set_changes_total(app.git.changes.len() as i32);
     super::refresh_tree(app, ui);
@@ -468,11 +483,13 @@ mod tests {
         std::fs::write(root.join("new file.md"), "n\n").unwrap();
         std::fs::write(top.join("outside.md"), "y\n").unwrap();
         // Only the project folder's files, with paths below it.
-        let all = status(&root).unwrap();
+        let (all, branch) = status(&root).unwrap();
         assert_eq!(rels(&all, false), ["a.md", "new file.md"]);
+        // Whatever `init.defaultBranch` says, but a name.
+        assert!(!branch.is_empty());
 
         git(&root, &Action::Stage("a.md".into()).args()).unwrap();
-        let all = status(&root).unwrap();
+        let all = status(&root).unwrap().0;
         assert_eq!(
             (rels(&all, true), rels(&all, false)),
             (vec!["a.md"], vec!["new file.md"])
@@ -494,11 +511,11 @@ mod tests {
         git(&root, &Action::Unstage("a.md".into()).args()).unwrap();
         git(&root, &Action::Discard("a.md".into()).args()).unwrap();
         assert_eq!(std::fs::read_to_string(root.join("a.md")).unwrap(), "one\n");
-        assert_eq!(rels(&status(&root).unwrap(), false), ["new file.md"]);
+        assert_eq!(rels(&status(&root).unwrap().0, false), ["new file.md"]);
 
         git(&root, &Action::StageAll.args()).unwrap();
         git(&root, &Action::Commit("second".into()).args()).unwrap();
-        assert!(status(&root).unwrap().is_empty());
+        assert!(status(&root).unwrap().0.is_empty());
         // Not a repository: the temp folder itself (a scratch folder with no `.git` above it is assumed).
         assert!(status(&std::env::temp_dir().join("no-such-dir-fastedit")).is_err());
         let _ = std::fs::remove_dir_all(&top);

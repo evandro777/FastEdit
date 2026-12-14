@@ -63,6 +63,10 @@ pub fn parse_status(out: &[u8], prefix: &str) -> Vec<Change> {
         .split(|&b| b == 0)
         .filter_map(|entry| {
             let entry = std::str::from_utf8(entry).ok()?;
+            // The `--branch` line, not a file.
+            if entry.starts_with("## ") {
+                return None;
+            }
             let mut chars = entry.chars();
             let (staged, unstaged) = (chars.next()?, chars.next()?);
             let path = entry.get(3..)?;
@@ -72,6 +76,24 @@ pub fn parse_status(out: &[u8], prefix: &str) -> Vec<Change> {
         .collect();
     changes.sort_by(|a, b| a.rel.cmp(&b.rel));
     changes
+}
+
+/// The branch from the `## ` line that `--branch` puts first: `main`, without what it tracks. A repository with no
+/// commit yet says `No commits yet on main`; a detached head has no name, so it is empty.
+pub fn parse_branch(out: &[u8]) -> String {
+    let first = out.split(|&b| b == 0).next().unwrap_or_default();
+    let line = std::str::from_utf8(first).unwrap_or_default();
+    let Some(rest) = line.strip_prefix("## ") else {
+        return String::new();
+    };
+    let rest = rest
+        .strip_prefix("No commits yet on ")
+        .or_else(|| rest.strip_prefix("Initial commit on "))
+        .unwrap_or(rest);
+    if rest.starts_with("HEAD (no branch)") {
+        return String::new();
+    }
+    rest.split("...").next().unwrap_or(rest).trim().to_string()
 }
 
 #[cfg(test)]
@@ -128,5 +150,16 @@ mod tests {
     #[test]
     fn nothing_changed() {
         assert!(parse_status(b"", "").is_empty());
+    }
+
+    #[test]
+    fn the_branch_line_is_not_a_file() {
+        let out = b"## main...origin/main [ahead 1]\0 M a.md\0";
+        assert_eq!(parse_branch(out), "main");
+        assert_eq!(parse_status(out, "").len(), 1);
+        assert_eq!(parse_branch(b"## No commits yet on dev\0"), "dev");
+        assert_eq!(parse_branch(b"## HEAD (no branch)\0"), "");
+        assert_eq!(parse_branch(b"## feature/x\0"), "feature/x");
+        assert_eq!(parse_branch(b""), "");
     }
 }

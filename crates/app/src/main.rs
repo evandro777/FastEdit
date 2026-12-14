@@ -124,7 +124,7 @@ enum Event {
     /// The status of the project's repository, asked for as number `generation`.
     GitStatus {
         generation: u64,
-        result: Result<Vec<fastedit_core::git::Change>, git::GitError>,
+        result: Result<(Vec<fastedit_core::git::Change>, String), git::GitError>,
     },
     /// A stage, unstage, discard or commit finished.
     GitDone {
@@ -3171,7 +3171,10 @@ fn wire_search_and_dialogs(ui: &Main, app: &Rc<RefCell<App>>) {
                     }
                 }
                 QuickMode::Files => {
-                    let Some(picked) = a.quick.get(i).cloned() else { return };
+                    // A group header holds an empty path.
+                    let Some(picked) = a.quick.get(i).filter(|p| !p.is_empty()).cloned() else {
+                        return;
+                    };
                     let path = match &a.project {
                         Some(p) if !Path::new(&picked).is_absolute() => p.root.join(&picked),
                         _ => PathBuf::from(&picked),

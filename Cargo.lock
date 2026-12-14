@@ -1040,11 +1040,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast-markdown-core"
+version = "0.1.0"
+dependencies = [
+ "code-edit",
+ "pulldown-cmark",
+]
+
+[[package]]
+name = "fast-markdown-slint"
+version = "0.1.0"
+
+[[package]]
 name = "fastedit"
 version = "0.4.0"
 dependencies = [
  "base64",
  "code-edit-slint",
+ "fast-markdown-slint",
  "fastedit-core",
  "image-webp",
  "percent-encoding",
@@ -1060,6 +1073,7 @@ name = "fastedit-core"
 version = "0.4.0"
 dependencies = [
  "code-edit",
+ "fast-markdown-core",
  "ignore",
  "percent-encoding",
  "pulldown-cmark",

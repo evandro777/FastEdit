@@ -3,7 +3,7 @@ import { AboutCard, PrefRow } from "about.slint";
 import { Button, ComboBox, LineEdit, Palette, ScrollView, SpinBox, Switch, TextEdit } from "std-widgets.slint";
 import { Dialog } from "dialog.slint";
 import { Editor, GutterRow, SelRect, Span } from "@code-edit/editor.slint";
-import { MarkdownView, TableCell, TableRow, ViewBlock } from "mdview.slint";
+import { MarkdownView, TableCell, TableRow, ViewBlock } from "@fast-markdown/mdview.slint";
 import { CompareBand, ComparePanes } from "compare.slint";
 import { HostedEditor } from "@code-edit/host.slint";
 import { Family } from "family.slint";
@@ -991,6 +991,7 @@ export component Main inherits Window {
     in property <[ChangeItem]> changes;
     // 0 the list, 1 nothing changed, 2 not a repository, 3 no git program.
     in property <int> changes-state: 0;
+    in property <string> changes-branch;
     in property <int> changes-staged;
     in property <int> changes-total;
     in-out property <bool> changes-focus;
@@ -1576,6 +1577,7 @@ export component Main inherits Window {
                 width: root.tree-width;
                 rows: root.changes;
                 state: root.changes-state;
+                branch: root.changes-branch;
                 staged-count: root.changes-staged;
                 message <=> root.commit-message;
                 take-focus <=> root.changes-focus;
@@ -2112,7 +2114,7 @@ export component Main inherits Window {
                             content-height: max(self.height, welcome.preferred-height);
                             welcome := VerticalLayout {
                                 x: (parent.width - self.width) / 2;
-                                width: min(440px, root.width - 32px);
+                                width: min(400px, root.width - 32px);
                                 height: parent.height;
                                 padding-top: 16px;
                                 padding-bottom: 16px;
@@ -2121,10 +2123,21 @@ export component Main inherits Window {
                                 // One left edge for everything: 8 px in, where the text of the recent rows starts.
                                 HorizontalLayout {
                                     padding-left: 8px;
+                                    spacing: 12px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            source: @image-url("../../../packaging/io.github.evandro777.FastEdit.svg");
+                                            width: 36px;
+                                            height: 36px;
+                                        }
+                                    }
                                     Text {
                                         text: @tr("Open a file or start writing");
                                         font-size: Family.page-title;
                                         font-weight: Family.page-weight;
+                                        vertical-alignment: center;
+                                        wrap: word-wrap;
                                     }
                                 }
                                 // Each action once, a row like the recent ones, with its keys at the right.
@@ -2283,7 +2296,7 @@ export component Main inherits Window {
                         if root.has-doc && !root.viewing && !root.narrow-status: VerticalLayout {
                             alignment: center;
                             StatusButton {
-                                text: root.spell-check && root.spell-file ? @tr("Spelling") : @tr("Spelling off");
+                                text: root.spell-check && root.spell-file ? @tr("Spelling: on") : @tr("Spelling: off");
                                 label: @tr("Spell check: {}", self.text);
                                 tip: @tr("Spell check");
                                 clicked => {

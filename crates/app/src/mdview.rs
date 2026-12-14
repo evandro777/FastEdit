@@ -123,13 +123,7 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
         .unwrap_or_default();
     // Each column's share of the table follows its longest cell, within limits so none is crushed.
     let columns = b.align.len();
-    let longest: Vec<f32> = (0..columns)
-        .map(|c| {
-            let chars = b.rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count()).max();
-            chars.unwrap_or(0).clamp(12, 30) as f32
-        })
-        .collect();
-    let sum: f32 = longest.iter().sum();
+    let widths = markdown::table_widths(&b.rows);
     let mut rows: Vec<TableRow> = b
         .rows
         .iter()
@@ -147,7 +141,7 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
                                 styled(src)
                             },
                             align: b.align[c] as i32,
-                            width: longest[c] / sum,
+                            width: widths[c],
                         }
                     })
                     .collect(),

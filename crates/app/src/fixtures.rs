@@ -88,6 +88,9 @@ pub fn open_page(ui: &Main, app: &Rc<RefCell<App>>) {
                 a.project = Some(Project::new(PathBuf::from("/demo/garden"), files));
             }
             (a.git.repo, a.git.changes) = canned_changes(page == "changes-norepo");
+            if a.git.repo == crate::git::Repo::Yes {
+                a.git.branch = "feature/garden-notes".into();
+            }
             git::show(&mut a, ui);
             match page {
                 "tree-git" => ui.set_tree_focus(true),

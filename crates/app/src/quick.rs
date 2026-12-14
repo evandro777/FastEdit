@@ -345,7 +345,8 @@ pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
         })
         .collect();
     let files: &[String] = app.project.as_ref().map_or(open.as_slice(), |p| p.files.as_slice());
-    let mut picked: Vec<String> = if query.trim().is_empty() {
+    let browsing = query.trim().is_empty();
+    let mut picked: Vec<String> = if browsing {
         let mut v = open.clone();
         // One past the limit, to know whether anything was left out.
         v.extend(
@@ -365,24 +366,36 @@ pub(super) fn quick_search(app: &mut App, ui: &Main, query: &str) {
     picked.dedup();
     ui.set_quick_more(picked.len() > QUICK_RESULTS);
     picked.truncate(QUICK_RESULTS);
-    let items: Vec<QuickItem> = picked
-        .iter()
-        .map(|path| {
-            let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
-            let runs = project::match_runs(query, name)
-                .into_iter()
-                .map(|(text, hit)| NameRun { text: text.into(), hit })
-                .collect();
-            QuickItem {
-                runs: model(runs),
-                dir: dir.into(),
-                header: false,
-                kind: project::file_kind(name),
-                count: 0,
-            }
-        })
-        .collect();
-    app.quick = picked;
+    // Without a search the open files come first, then the rest of the project: two headed groups, but only when
+    // both exist. A header holds an empty path in `app.quick`, so a row's index still finds its file.
+    let open_count = if browsing { open.len().min(picked.len()) } else { 0 };
+    let grouped = open_count > 0 && open_count < picked.len();
+    let mut items: Vec<QuickItem> = Vec::new();
+    let mut paths: Vec<String> = Vec::new();
+    for (i, path) in picked.into_iter().enumerate() {
+        if grouped && (i == 0 || i == open_count) {
+            items.push(QuickItem {
+                header: true,
+                kind: if i == 0 { 1 } else { 2 },
+                ..Default::default()
+            });
+            paths.push(String::new());
+        }
+        let (dir, name) = path.rsplit_once('/').unwrap_or(("", &path));
+        let runs = project::match_runs(query, name)
+            .into_iter()
+            .map(|(text, hit)| NameRun { text: text.into(), hit })
+            .collect();
+        items.push(QuickItem {
+            runs: model(runs),
+            dir: dir.into(),
+            header: false,
+            kind: project::file_kind(name),
+            count: 0,
+        });
+        paths.push(path);
+    }
+    app.quick = paths;
     ui.set_quick_results(model(items));
 }
 

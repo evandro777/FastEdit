@@ -170,12 +170,17 @@ component BlockView inherits HorizontalLayout {
         }
         // A 1 px line under the header, a hairline between the other rows. Columns have a fixed share of the width, so
         // they line up across rows.
-        if root.b.kind == 7: VerticalLayout {
+        // A hairline frame holds the rows together; the 1 px padding keeps the tints inside it.
+        if root.b.kind == 7: Rectangle {
+            border-width: 1px;
+            border-color: Family.hairline;
+            VerticalLayout {
+            padding: 1px;
             for row[r] in root.b.rows: VerticalLayout {
                 // A faint tint on the header and on every other row under it.
                 Rectangle {
                     background: r == 0 ? Palette.foreground.with-alpha(0.08)
-                        : Math.mod(r, 2) == 0 ? Palette.foreground.with-alpha(0.035) : transparent;
+                        : Math.mod(r, 2) == 0 ? Palette.foreground.with-alpha(0.05) : transparent;
                     HorizontalLayout {
                         alignment: start;
                         for cell in row.cells: VerticalLayout {
@@ -199,8 +204,11 @@ component BlockView inherits HorizontalLayout {
                 }
                 Rectangle {
                     height: 1px;
+                    // The frame is the last row's line.
+                    visible: r == 0 || r + 1 < root.b.rows.length;
                     background: r == 0 ? Palette.foreground.with-alpha(0.4) : Palette.foreground.with-alpha(0.1);
                 }
+            }
             }
         }
         if root.b.kind == 3: VerticalLayout {

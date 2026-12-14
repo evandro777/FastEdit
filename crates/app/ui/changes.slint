@@ -1,6 +1,6 @@
 import { Button, LineEdit, ListView, Palette } from "std-widgets.slint";
 import { Family } from "family.slint";
-import { IconButton } from "controls.slint";
+import { Icon, IconButton } from "controls.slint";
 import { FileIcon } from "fileicon.slint";
 
 // One line of the Changes panel: a header ("Staged changes", "Changes") or a file. `rel` is the path below the project
@@ -13,6 +13,8 @@ export component Changes inherits Rectangle {
     // 0 the list, 1 nothing changed, 2 not a repository, 3 no git program.
     in property <int> state;
     in property <int> staged-count;
+    // The branch checked out; empty when there is none to name.
+    in property <string> branch;
     in-out property <string> message;
     in-out property <bool> take-focus;
     callback clicked(string, bool);
@@ -59,8 +61,28 @@ export component Changes inherits Rectangle {
                     font-weight: Family.section-weight;
                     vertical-alignment: center;
                     overflow: elide;
-                    horizontal-stretch: 1;
+                    horizontal-stretch: 0;
                 }
+                // The branch the changes are on, so a commit is never made on the wrong one by surprise.
+                if root.branch != "": HorizontalLayout {
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { source: @image-url("icons/git-branch.svg"); width: 12px; height: 12px; }
+                    }
+                    Text {
+                        text: root.branch;
+                        font-size: Family.caption;
+                        color: Family.muted;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        min-width: 0px;
+                        accessible-label: root.branch;
+                    }
+                }
+                if root.branch == "": Rectangle { horizontal-stretch: 1; }
                 VerticalLayout {
                     alignment: center;
                     IconButton {

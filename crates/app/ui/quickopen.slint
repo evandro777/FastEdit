@@ -28,6 +28,8 @@ export component QuickOpen inherits Rectangle {
     private property <bool> types: root.mode == QuickMode.types;
     private property <bool> headings: root.mode == QuickMode.headings;
     private property <bool> commands: root.mode == QuickMode.commands;
+    // Commands and files come in named groups; a header there is a label, not a file or a found line.
+    private property <bool> grouped: root.mode == QuickMode.commands || root.mode == QuickMode.files;
     // The editor's font: found lines are source text, and its columns (tables, code) line up in it.
     in property <string> mono-family;
     // For the emoji a heading starts with.
@@ -219,14 +221,14 @@ export component QuickOpen inherits Rectangle {
                                 AlertIcon { width: 14px; height: 12px; }
                             }
                             if root.problems && !item.header: Rectangle { width: 24px; }
-                            if !root.commands && !root.types && !root.headings && !root.problems &&(!root.lines || item.header): VerticalLayout {
+                            if !root.commands && !root.types && !root.headings && !root.problems && !(root.grouped && item.header) && (!root.lines || item.header): VerticalLayout {
                                 alignment: center;
                                 FileIcon { kind: item.kind; }
                             }
                             if root.lines && !item.header: Rectangle { width: 20px; }
                             // Matched letters are bold.
                             // Not on a group of commands: even empty it would indent the group's name.
-                            if !(root.commands && item.header): HorizontalLayout {
+                            if !(root.grouped && item.header): HorizontalLayout {
                                 spacing: 0px;
                                 for run[r] in item.runs: Text {
                                     text: run.text;
@@ -241,8 +243,9 @@ export component QuickOpen inherits Rectangle {
                                     vertical-alignment: center;
                                 }
                             }
-                            if root.commands && item.header: Text {
-                                text: item.kind == 1 ? @tr("Recently used") : @tr("Other commands");
+                            if root.grouped && item.header: Text {
+                                text: root.commands ? (item.kind == 1 ? @tr("Recently used") : @tr("Other commands"))
+                                    : (item.kind == 1 ? @tr("Open files") : @tr("Project files"));
                                 color: Family.muted;
                                 font-size: Family.caption;
                                 font-weight: Family.section-weight;
@@ -269,7 +272,7 @@ export component QuickOpen inherits Rectangle {
                         }
                         touch := TouchArea {
                             // A group of commands is only a name; a file's header opens the file.
-                            enabled: !(root.commands && item.header);
+                            enabled: !(root.grouped && item.header);
                             mouse-cursor: self.enabled ? pointer : default;
                             clicked => { root.accepted(i); }
                         }

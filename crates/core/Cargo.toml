@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 code-edit = { git = "https://github.com/evandro777/FastCodeEdit", tag = "v0.1.0" }
+fast-markdown-core = { path = "../../../FastMarkdown/crates/core" }
 ignore = "0.4"
 percent-encoding = "2"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
