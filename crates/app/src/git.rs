@@ -114,8 +114,11 @@ fn status(root: &Path, trusted: bool) -> Result<(Vec<Change>, String), GitError>
         other => other,
     })?;
     let prefix = String::from_utf8_lossy(&prefix).trim().to_string();
-    // Reading the config runs nothing. No match is an error exit, so a success with text means filters exist.
-    if !trusted && git(root, &["config", "--local", "--get-regexp", r"^filter\."]).is_ok_and(|o| !o.is_empty()) {
+    // Reading the config runs nothing. Not `--local`: that skips `include.path`, and git status does not.
+    if !trusted
+        && git(root, &["config", "--show-scope", "--get-regexp", r"^filter\."])
+            .is_ok_and(|o| filters_from_the_folder(&o))
+    {
         return Err(GitError::Untrusted);
     }
     let out = git(
@@ -376,13 +379,23 @@ pub(super) fn wire(ui: &Main, app: &Rc<RefCell<App>>) {
     });
 }
 
+/// Whether `git config --show-scope` lists a filter that the folder itself brought: its own config (includes
+/// count as it), its worktree config or the command line. The user's global and system filters (git-lfs) are theirs.
+fn filters_from_the_folder(out: &[u8]) -> bool {
+    String::from_utf8_lossy(out)
+        .lines()
+        .any(|l| ["local\t", "worktree\t", "command\t"].iter().any(|s| l.starts_with(s)))
+}
+
 /// A file as git has it, `spec` being `HEAD:./rel` or `:./rel` (the index). `./` makes the path relative to the
 /// project folder, which may be below the repository's top. `cat-file blob` runs no textconv and no filter.
 fn blob(root: &Path, spec: &str) -> Result<String, GitError> {
-    let bytes = git(root, &["cat-file", "blob", spec])?;
-    if bytes.len() as u64 > fastedit_core::doc::SEARCH_BYTES {
+    // The size first: reading a huge blob to find out it is too big is the very cost to avoid.
+    let size = git(root, &["cat-file", "-s", spec])?;
+    if String::from_utf8_lossy(&size).trim().parse::<u64>().ok() > Some(fastedit_core::doc::SEARCH_BYTES) {
         return Err(GitError::TooBig);
     }
+    let bytes = git(root, &["cat-file", "blob", spec])?;
     fastedit_core::doc::decode_text(bytes).ok_or_else(|| GitError::Failed("binary file".into()))
 }
 
@@ -562,6 +575,18 @@ mod tests {
     }
 
     #[test]
+    fn only_filters_the_folder_brought_wait_for_trust() {
+        assert!(filters_from_the_folder(b"local\tfilter.x.clean cat\n"));
+        assert!(filters_from_the_folder(
+            b"global\tfilter.lfs.clean git-lfs clean\nworktree\tfilter.y.clean cat\n"
+        ));
+        assert!(!filters_from_the_folder(
+            b"global\tfilter.lfs.clean git-lfs clean\nsystem\tfilter.z.clean x\n"
+        ));
+        assert!(!filters_from_the_folder(b""));
+    }
+
+    #[test]
     fn a_name_with_a_wildcard_is_only_itself_and_filters_wait_for_trust() {
         if Command::new("git").arg("--version").output().is_err() {
             return;
@@ -587,6 +612,13 @@ mod tests {
         sh(&root, &["config", "filter.x.clean", "cat"]);
         assert!(matches!(status(&root, false), Err(GitError::Untrusted)));
         assert!(status(&root, true).is_ok());
+        // Nor one that an `include` of that config brings in.
+        sh(&root, &["config", "--unset", "filter.x.clean"]);
+        assert!(status(&root, false).is_ok());
+        let extra = root.join(".git/extra.cfg");
+        std::fs::write(&extra, "[filter \"y\"]\n\tclean = cat\n").unwrap();
+        sh(&root, &["config", "include.path", extra.to_str().unwrap()]);
+        assert!(matches!(status(&root, false), Err(GitError::Untrusted)));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
