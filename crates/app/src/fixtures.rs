@@ -360,7 +360,7 @@ A small project for the plants on the balcony: what grows, what needs water, and
 make calendar > watering.md\n\
 ```\n\n\
 ---\n\n\
-### 📥 Plants\n\n\
+### ⚠️ Plants\n\n\
 Tags: 🏷️ water, 📤 repot, ✅ done.\n\n\
 | **Plant** | Where it lives | Days between waterings |\n|---|:-:|--:|\n| **Basil** | the sunny end of the balcony, away from the wind | 2 |\n| Aloe | `indoors` | 14 |\n\n\
 Some **bold**, *italic*, ~~struck~~ and `inline code`, then a [web link](https://example.com), a [missing note](gone.md) and a long sentence that has to wrap across more than one row of the window.\n\n\
