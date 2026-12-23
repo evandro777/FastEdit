@@ -8,16 +8,15 @@ sdk-extensions:
   - org.freedesktop.Sdk.Extension.rust-stable
 command: fastedit
 
-# Wayland when available, otherwise X11. Keep this list as small as the app allows: no network or GPU access (software
-# rendering). An app that needs a global hotkey, clipboard watching or synthetic keys is X11-only: use `--socket=x11`
-# instead of the two socket lines. A tray needs `--talk-name=org.kde.StatusNotifierWatcher`.
+# Both display sockets are needed so Cinnamon can use XWayland to avoid flicker on mixed-scale monitors.
+# No network or GPU access (software rendering).
 # An editor is the one thing that needs the files: a project is a folder the person picks and the app then lists and
 # reads at will, and a file dialog (the portal) only grants one file at a time. The home folder is the narrowest place
 # that holds a person's projects.
 finish-args:
   - --share=ipc
   - --socket=wayland
-  - --socket=fallback-x11
+  - --socket=x11
   - --filesystem=home
   # Spell check reads the host's Hunspell dictionaries, in /run/host/usr/share/hunspell.
   - --filesystem=host-os:ro

@@ -21,6 +21,8 @@ pub fn use_xwayland() -> bool {
                 .split(':')
                 .any(|name| name.eq_ignore_ascii_case("X-Cinnamon") || name.eq_ignore_ascii_case("Cinnamon"))
         })
+        // Flatpak can advertise DISPLAY even when the XWayland socket cannot be reached.
+        && x11rb::connect(None).is_ok()
 }
 
 /// The socket key of this window. None until the event loop has created it.
