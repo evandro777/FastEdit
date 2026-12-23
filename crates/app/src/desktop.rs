@@ -13,6 +13,16 @@ use x11rb::{
 /// `_NET_WM_DESKTOP` of a window that is on every workspace.
 const ALL_DESKTOPS: u32 = u32::MAX;
 
+/// Cinnamon's Wayland compositor can flicker with software-rendered windows on mixed-scale monitors.
+pub fn use_xwayland() -> bool {
+    std::env::var_os("DISPLAY").is_some_and(|s| !s.is_empty())
+        && std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|desktop| {
+            desktop
+                .split(':')
+                .any(|name| name.eq_ignore_ascii_case("X-Cinnamon") || name.eq_ignore_ascii_case("Cinnamon"))
+        })
+}
+
 /// The socket key of this window. None until the event loop has created it.
 pub fn window_key(window: &slint::Window) -> Option<String> {
     window
@@ -49,9 +59,10 @@ pub fn reuse_window(commands: &[String]) -> bool {
 /// The X windows on the current workspace, top-most first. None when there is no X server or it names no workspace.
 fn windows_here() -> Option<Vec<u32>> {
     // winit's rule for a Wayland window. Connecting there would start Xwayland for nothing.
-    if ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
-        .iter()
-        .any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()))
+    if !use_xwayland()
+        && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()))
     {
         return None;
     }

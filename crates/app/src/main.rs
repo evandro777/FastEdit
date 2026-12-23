@@ -2194,11 +2194,16 @@ fn main() {
         }
     };
     // Forced so the 100 MB GL renderer is never pulled in by accident.
-    slint::BackendSelector::new()
+    let mut backend = slint::BackendSelector::new()
         .backend_name("winit".into())
-        .renderer_name("software".into())
-        .select()
-        .expect("cannot start the Slint software renderer");
+        .renderer_name("software".into());
+    if desktop::use_xwayland() {
+        use slint::winit_030::winit::{event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11};
+        let mut event_loop = EventLoop::with_user_event();
+        event_loop.with_x11();
+        backend = backend.with_winit_event_loop_builder(event_loop);
+    }
+    backend.select().expect("cannot start the Slint software renderer");
 
     #[cfg_attr(not(debug_assertions), allow(unused_mut))]
     let mut settings = Settings::load();
