@@ -199,6 +199,8 @@ export component QuickOpen inherits Rectangle {
                     if self.divided: Rectangle { y: 0px; height: 1px; background: Family.hairline; }
                     Rectangle {
                         y: parent.divided ? 2px : 0px;
+                        // Ends before the scroll bar (only there when the list overflows), so the tint does not run under it.
+                        width: parent.width - (list.content-height > list.visible-height ? 14px : 0px);
                         height: 30px;
                         border-radius: Family.control-radius;
                         background: i == root.index ? Family.selected : touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;

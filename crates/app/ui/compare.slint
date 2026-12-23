@@ -146,16 +146,18 @@ export component ComparePanes inherits Rectangle {
             accessible-role: button;
             accessible-label: root.take-label;
             accessible-action-default => { root.take(b.index); }
-            Text {
-                x: 0px;
-                y: 0px;
-                width: parent.width;
-                height: parent.height;
-                text: "→";
-                font-size: 13px;
-                color: Palette.foreground;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            // A drawn arrow, not the "→" glyph: its weight and centering depend on the font.
+            Path {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: 12px;
+                height: 12px;
+                viewbox-width: 12;
+                viewbox-height: 12;
+                commands: "M 2 6 L 10 6 M 6 2 L 10 6 L 6 10";
+                stroke: Palette.foreground;
+                stroke-width: 1.4px;
+                fill: transparent;
             }
             arrow := TouchArea {
                 enabled: root.live;
