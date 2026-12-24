@@ -11,7 +11,7 @@ use fastedit_core::{
     lint::{self, Problem},
     markdown,
     project::{self, Hit, Project, TreeStep},
-    settings::{FONT_SIZES, Recent, Recovery, Session, Settings},
+    settings::{FONT_SIZES, Recent, Recovery, Session, SessionLock, Settings},
     syntax::Syntax,
 };
 use slint::winit_030::{
@@ -221,6 +221,7 @@ struct App {
     following: bool,
     /// The preference: remember the files of the project (off in fixture runs).
     restore: bool,
+    session_lock: Option<SessionLock>,
     /// What was last read or written, so only a change is written.
     session: Session,
     /// The files of that session that could not be opened, and whether each was pinned.
@@ -558,13 +559,13 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: [&[Proble
 
 /// Writes down the files of the project as soon as they change: a killed session would otherwise lose them.
 fn keep_session(app: &mut App) {
-    let Some(p) = app.project.as_ref().filter(|_| app.restore) else {
+    let Some(owner) = app.session_lock.as_ref().filter(|_| app.restore) else {
         return;
     };
     let mut now = Session::of(&app.tabs);
     now.keep(&mut app.skipped);
     if now != app.session {
-        now.save(&project_key(&p.root));
+        owner.save(&now);
         app.session = now;
     }
 }
@@ -1863,8 +1864,7 @@ fn goto_line(app: &mut App, ui: &Main, typed: &str) {
     }
 }
 
-/// Opens `dir` as this window's project. One window per folder: when another window already has it, that one comes
-/// to the front and nothing changes here; a window that already has a project starts a new window instead.
+/// Opens `dir` as this window's project, or launches it separately if this window already has a project.
 fn open_folder(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, dir: &Path) {
     let root = canonical(dir);
     if app.project.is_some() {
@@ -1881,6 +1881,9 @@ fn open_folder(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, dir: &Path) {
 
 /// Becomes the window for `root`. True when another window already owns it (it has been told to show itself).
 fn claim_project(weak: &slint::Weak<Main>, root: &Path) -> bool {
+    if desktop::wayland_session() {
+        return false;
+    }
     let weak = weak.clone();
     instance::claim_keyed(&project_key(root), "show", move |command| {
         post(&weak, Event::Command(command))
@@ -1929,9 +1932,10 @@ fn start_scan(weak: &slint::Weak<Main>, root: PathBuf, app: &mut App, ui: &Main)
     if app.keep_recent {
         Recent::add(&root, true);
     }
-    if app.restore {
+    app.session_lock = SessionLock::acquire(project_key(&root));
+    if let Some(owner) = app.session_lock.as_ref().filter(|_| app.restore) {
         // Read before the first refresh, which would write what is open now over it.
-        app.session = Session::load(&project_key(&root));
+        app.session = owner.load();
         app.skipped = app.session.restore(&mut app.tabs, app.cols.max(1));
     }
     // A folder always opens with its tree, even if it was hidden last time.
@@ -2185,10 +2189,12 @@ fn main() {
     let fixture: Option<usize> = None;
     let fixture_run = fixture.is_some();
     let args = file_args(std::env::args_os().skip(1));
+    let wayland = desktop::wayland_session();
+    let xwayland = desktop::use_xwayland();
     let (folder, files) = if fixture_run {
         (None, Vec::new())
     } else {
-        match route_arguments(&args) {
+        match route_arguments(&args, wayland, xwayland) {
             Some(routed) => routed,
             None => return,
         }
@@ -2197,7 +2203,7 @@ fn main() {
     let mut backend = slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into());
-    if desktop::use_xwayland() {
+    if xwayland {
         use slint::winit_030::winit::{event_loop::EventLoop, platform::x11::EventLoopBuilderExtX11};
         let mut event_loop = EventLoop::with_user_event();
         event_loop.with_x11();
@@ -2370,7 +2376,7 @@ fn main() {
 
     spelling::reload(&mut app.borrow_mut(), &ui);
 
-    // Open what was asked for. A folder is claimed first, so a second start for it finds this window.
+    // Claim the project socket where routing supports project reuse.
     {
         let mut a = app.borrow_mut();
         if let Some(dir) = &folder {

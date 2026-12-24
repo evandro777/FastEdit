@@ -807,18 +807,6 @@ impl Session {
         }
     }
 
-    /// `key` names the project (a file name, not a path).
-    pub fn load(key: &str) -> Self {
-        data_dir().map_or_else(Self::default, |dir| Self::load_from(&dir, key))
-    }
-
-    pub fn save(&self, key: &str) {
-        let Some(dir) = data_dir() else { return };
-        if let Err(e) = self.save_to(&dir, key) {
-            eprintln!("cannot save the open files to {}: {e}", dir.display());
-        }
-    }
-
     fn file(dir: &Path, key: &str) -> PathBuf {
         dir.join("sessions").join(format!("{key}.toml"))
     }
@@ -830,6 +818,44 @@ impl Session {
     fn save_to(&self, dir: &Path, key: &str) -> std::io::Result<()> {
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         write_atomic(&Self::file(dir, key), text)
+    }
+}
+
+/// Held by the project window that owns the shared session file.
+pub struct SessionLock {
+    dir: PathBuf,
+    key: String,
+    _lock: std::fs::File,
+}
+
+impl SessionLock {
+    /// `key` names the project (a file name, not a path).
+    pub fn acquire(key: String) -> Option<Self> {
+        Self::acquire_in(data_dir()?, key)
+    }
+
+    fn acquire_in(dir: PathBuf, key: String) -> Option<Self> {
+        let path = Session::file(&dir, &key).with_extension("lock");
+        create_private_dir(path.parent()?).ok()?;
+        // Keep the lock file in place so contenders always lock the same inode.
+        let lock = std::fs::File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)
+            .ok()?;
+        lock.try_lock().ok()?;
+        Some(Self { dir, key, _lock: lock })
+    }
+
+    pub fn load(&self) -> Session {
+        Session::load_from(&self.dir, &self.key)
+    }
+
+    pub fn save(&self, session: &Session) {
+        if let Err(e) = session.save_to(&self.dir, &self.key) {
+            eprintln!("cannot save the open files to {}: {e}", self.dir.display());
+        }
     }
 }
 
@@ -1130,6 +1156,32 @@ mod tests {
         let mut zero: Settings = toml::from_str("max_file_mb = 0").unwrap();
         zero.normalize();
         assert_eq!(zero.max_file_mb, FILE_MB.0);
+    }
+
+    #[test]
+    fn only_the_project_session_owner_can_save_until_it_exits() {
+        let dir = temp_dir("session-lock");
+        let open = || SessionLock::acquire_in(dir.clone(), "project".into());
+        let owner = open().unwrap();
+        let first = Session {
+            files: vec!["first.md".into()],
+            ..Session::default()
+        };
+        owner.save(&first);
+        let second = Session {
+            files: vec!["second.md".into()],
+            ..Session::default()
+        };
+        let contender = open();
+        assert!(contender.is_none());
+        assert_eq!(owner.load(), first);
+        drop(owner);
+        let later = open().unwrap();
+        assert_eq!(later.load(), first);
+        later.save(&second);
+        assert_eq!(later.load(), second);
+        drop(later);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

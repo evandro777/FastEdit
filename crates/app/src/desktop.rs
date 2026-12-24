@@ -13,6 +13,13 @@ use x11rb::{
 /// `_NET_WM_DESKTOP` of a window that is on every workspace.
 const ALL_DESKTOPS: u32 = u32::MAX;
 
+pub fn wayland_session() -> bool {
+    std::env::var_os("XDG_SESSION_TYPE").is_some_and(|s| s == "wayland")
+        || ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
+            .iter()
+            .any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()))
+}
+
 /// Cinnamon's Wayland compositor can flicker with software-rendered windows on mixed-scale monitors.
 pub fn use_xwayland() -> bool {
     std::env::var_os("DISPLAY").is_some_and(|s| !s.is_empty())
@@ -42,32 +49,35 @@ pub fn window_key(window: &slint::Window) -> Option<String> {
 }
 
 /// Sends `commands`, all to one open window. False when there is none to take them.
-pub fn reuse_window(commands: &[String]) -> bool {
+pub fn reuse_window(commands: &[String], wayland: bool, xwayland: bool) -> bool {
     let Some((first, rest)) = commands.split_first() else {
         return false;
     };
-    let mut keys = match windows_here() {
-        Some(ids) => ids.iter().map(|id| format!("x{id}")).collect(),
-        // No workspace to go by (Wayland, or no window manager): any of them.
-        None => instance::keys("x"),
-    };
-    // Wayland windows never say where they are.
-    keys.extend(instance::keys("w"));
+    let windows = (!wayland || xwayland).then(windows_here).flatten();
+    let keys = window_keys(wayland, windows, instance::keys);
     keys.iter()
         .find(|key| instance::send_keyed(key, first))
         .is_some_and(|key| rest.iter().all(|c| instance::send_keyed(key, c)))
 }
 
+fn window_keys(
+    wayland: bool,
+    windows: Option<Vec<u32>>,
+    keys_with_prefix: impl Fn(&str) -> Vec<String>,
+) -> Vec<String> {
+    let mut keys = match windows {
+        Some(ids) => ids.iter().map(|id| format!("x{id}")).collect(),
+        None if wayland => Vec::new(),
+        None => keys_with_prefix("x"),
+    };
+    if !wayland {
+        keys.extend(keys_with_prefix("w"));
+    }
+    keys
+}
+
 /// The X windows on the current workspace, top-most first. None when there is no X server or it names no workspace.
 fn windows_here() -> Option<Vec<u32>> {
-    // winit's rule for a Wayland window. Connecting there would start Xwayland for nothing.
-    if !use_xwayland()
-        && ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"]
-            .iter()
-            .any(|v| std::env::var_os(v).is_some_and(|s| !s.is_empty()))
-    {
-        return None;
-    }
     let (conn, screen) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots.get(screen)?.root;
     let property = |window: u32, name: &str| -> Option<Vec<u32>> {
@@ -95,6 +105,17 @@ fn on_desktop(current: u32, stacking: &[u32], desktop_of: impl Fn(u32) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wayland_reuses_only_verified_xwindows() {
+        let sockets = |prefix: &str| vec![format!("{prefix}99")];
+        // Native Wayland and XWayland without workspace information both have no verified windows.
+        assert!(window_keys(true, None, sockets).is_empty());
+        assert_eq!(window_keys(true, Some(vec![2, 1]), sockets), ["x2", "x1"]);
+        assert!(window_keys(true, Some(vec![]), sockets).is_empty());
+        assert_eq!(window_keys(false, None, sockets), ["x99", "w99"]);
+        assert_eq!(window_keys(false, Some(vec![2]), sockets), ["x2", "w99"]);
+    }
 
     #[test]
     fn only_windows_on_this_workspace_are_offered_top_most_first() {

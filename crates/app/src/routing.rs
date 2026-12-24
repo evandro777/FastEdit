@@ -48,10 +48,12 @@ fn split_by_folder(folders: &[PathBuf], files: Vec<PathBuf>) -> (Vec<PathBuf>, V
 }
 
 /// What to do about the files and folders named on the command line. Returns the ones this window must open itself
-/// (None to quit: another window has taken them all). A folder gets one window, so a start for a folder that is
-/// already open only brings that window forward; a file inside an open folder opens there as a tab. Without a folder,
-/// the rest goes to a window that has none (`desktop.rs`).
-pub(super) fn route_arguments(args: &[PathBuf]) -> Option<(Option<PathBuf>, Vec<PathBuf>)> {
+/// (None to quit: another window has taken them all).
+pub(super) fn route_arguments(
+    args: &[PathBuf],
+    wayland: bool,
+    xwayland: bool,
+) -> Option<(Option<PathBuf>, Vec<PathBuf>)> {
     let (dirs, files): (Vec<_>, Vec<_>) = args
         .iter()
         .map(|a| std::path::absolute(a).unwrap_or_else(|_| a.clone()))
@@ -62,47 +64,65 @@ pub(super) fn route_arguments(args: &[PathBuf]) -> Option<(Option<PathBuf>, Vec<
             folders.push(dir);
         }
     }
-    // One window per folder: each of the others is a start of its own, with its own files.
+    // Each additional folder is a start of its own, with its own files.
     let (files, others) = split_by_folder(&folders, files);
     for (folder, theirs) in folders.iter().skip(1).zip(others) {
         if let Ok(exe) = std::env::current_exe() {
             spawn_reaped(std::process::Command::new(exe).arg(folder).args(theirs));
         }
     }
-    let dir = folders.first().cloned();
-    if let Some(dir) = &dir {
+    route_files(
+        folders.into_iter().next(),
+        files,
+        args.is_empty(),
+        wayland,
+        instance::send_keyed,
+        |commands| desktop::reuse_window(commands, wayland, xwayland),
+    )
+}
+
+fn route_files(
+    dir: Option<PathBuf>,
+    files: Vec<PathBuf>,
+    blank: bool,
+    wayland: bool,
+    send: impl Fn(&str, &str) -> bool,
+    reuse: impl FnOnce(&[String]) -> bool,
+) -> Option<(Option<PathBuf>, Vec<PathBuf>)> {
+    // Project sockets identify a folder without identifying the workspace of its window.
+    if !wayland && let Some(dir) = &dir {
         let key = project_key(dir);
-        if instance::send_keyed(&key, "show") {
+        if send(&key, "show") {
             let kept: Vec<PathBuf> = files
                 .into_iter()
-                .filter(|f| !open_command(f).is_some_and(|c| instance::send_keyed(&key, &c)))
+                .filter(|f| !open_command(f).is_some_and(|c| send(&key, &c)))
                 .collect();
             return (!kept.is_empty()).then_some((None, kept));
         }
     }
     let mut local = Vec::new();
     for file in files {
+        if wayland {
+            local.push(file);
+            continue;
+        }
         let command = open_command(&file);
-        let offer = |owner: &Path| {
-            command
-                .as_ref()
-                .is_some_and(|c| instance::send_keyed(&project_key(owner), c))
-        };
+        let offer = |owner: &Path| command.as_ref().is_some_and(|c| send(&project_key(owner), c));
         // Route by the target's project but keep the link path for opening and watching.
         if keep_here(&canonical(&file), dir.as_deref(), offer) {
             local.push(file);
         }
     }
-    if dir.is_none() && local.is_empty() && !args.is_empty() {
+    if dir.is_none() && local.is_empty() && !blank {
         return None;
     }
     // None when a name cannot be sent: then all the files open here.
-    let commands: Option<Vec<String>> = if args.is_empty() {
+    let commands: Option<Vec<String>> = if blank {
         Some(vec!["new".into()])
     } else {
         local.iter().map(|f| open_command(f)).collect()
     };
-    if dir.is_none() && commands.is_some_and(|c| desktop::reuse_window(&c)) {
+    if dir.is_none() && commands.is_some_and(|c| reuse(&c)) {
         return None;
     }
     Some((dir, local))
@@ -111,6 +131,67 @@ pub(super) fn route_arguments(args: &[PathBuf]) -> Option<(Option<PathBuf>, Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wayland_keeps_explicit_projects_and_offers_file_batches_only_to_loose_windows() {
+        let dir = PathBuf::from("/project");
+        let files = [dir.join("a.md"), dir.join("b.md")].to_vec();
+        let no_project = |_: &str, _: &str| panic!("contacted a project socket");
+        assert_eq!(
+            route_files(Some(dir.clone()), files.clone(), false, true, no_project, |_| panic!(
+                "offered a project"
+            )),
+            Some((Some(dir), files.clone()))
+        );
+        for reused in [false, true] {
+            assert_eq!(
+                route_files(None, files.clone(), false, true, no_project, |commands| {
+                    assert_eq!(commands, ["open /project/a.md", "open /project/b.md"]);
+                    reused
+                }),
+                (!reused).then(|| (None, files.clone()))
+            );
+        }
+        assert_eq!(
+            route_files(None, vec![], true, true, no_project, |commands| {
+                assert_eq!(commands, ["new"]);
+                false
+            }),
+            Some((None, vec![]))
+        );
+    }
+
+    #[test]
+    fn standalone_x11_still_forwards_explicit_and_ancestor_projects() {
+        let dir = PathBuf::from("/project");
+        let files = vec![dir.join("a.md")];
+        let key = project_key(&dir);
+        for explicit in [None, Some(dir)] {
+            let commands = RefCell::new(Vec::new());
+            let has_folder = explicit.is_some();
+            assert_eq!(
+                route_files(
+                    explicit,
+                    files.clone(),
+                    false,
+                    false,
+                    |target, command| {
+                        assert_eq!(target, key);
+                        commands.borrow_mut().push(command.to_owned());
+                        true
+                    },
+                    |_| panic!("offered a project file to a folderless window")
+                ),
+                None
+            );
+            let expected = if has_folder {
+                vec!["show", "open /project/a.md"]
+            } else {
+                vec!["open /project/a.md"]
+            };
+            assert_eq!(commands.into_inner(), expected);
+        }
+    }
 
     #[test]
     fn only_names_that_arrive_whole_are_sent_to_another_window() {
