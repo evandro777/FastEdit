@@ -14,7 +14,7 @@ Page: <https://evandro777.github.io/FastEdit/>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/main-dark.png">
-  <img src="docs/screenshots/main-light.png" width="600" alt="FastEdit with a project open: the file tree on the left, tabs on top, and a Markdown note with its marks dimmed and its headings and links colored">
+  <img src="docs/screenshots/main-light.png" alt="FastEdit with a project open: the file tree on the left, tabs on top, and a Markdown note with its marks dimmed and its headings and links colored">
 </picture>
 
 ## Features
@@ -152,6 +152,22 @@ flatpak install --system fastedit io.github.evandro777.FastEdit
 
 The remote is GPG-signed (system-wide installs refuse unsigned remotes), but the key lives in this same repository. It needs the Flathub remote for the runtime (`flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo`, with `--system` or `--user` to match).
 
+#### Run from the terminal
+
+Copy and paste this block into your terminal.
+
+```bash
+(
+    set -eC
+    launcher="$HOME/.local/bin/fastedit"
+    mkdir -p "$HOME/.local/bin"
+    printf '%s\n' '#!/bin/sh' 'exec flatpak run io.github.evandro777.FastEdit "$@"' > "$launcher"
+    chmod +x "$launcher"
+)
+```
+
+This creates `~/.local/bin/fastedit` and leaves any existing launcher in place. If that directory is missing from your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc` or `~/.zshrc` and open a new terminal. Try `fastedit --version` or `fastedit "My Notes.md"`.
+
 ### AppImage (with delta updates)
 
 Download `FastEdit-<version>-x86_64.AppImage` from [Releases](https://github.com/evandro777/FastEdit/releases), then execute:
@@ -165,6 +181,24 @@ It uses the fontconfig, xkbcommon and X11 libraries already on your system.
 
 The AppImage does not update itself, but it has update information built in, so a tool such as [AppImageUpdate](https://github.com/AppImageCommunity/AppImageUpdate) (`appimageupdatetool FastEdit-*.AppImage`), [Gear Lever](https://github.com/mijorus/gearlever) or [AppManager](https://github.com/kem-a/AppManager) downloads only the changed parts of the next release.
 
+#### Run the AppImage from the terminal
+
+Set the path on the first line to where you keep your AppImage, then copy and paste the block into your terminal.
+
+```bash
+bash -s -- "$HOME/Applications/FastEdit.AppImage" <<'SETUP'
+set -eC
+appimage=$(realpath -e -- "$1")
+launcher="$HOME/.local/bin/fastedit"
+test -f "$appimage"
+mkdir -p "$HOME/.local/bin"
+chmod +x "$appimage"
+printf '#!/bin/bash\nexec %q "$@"\n' "$appimage" > "$launcher"
+chmod +x "$launcher"
+SETUP
+```
+
+This makes the AppImage executable and creates `~/.local/bin/fastedit`. If needed, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc` or `~/.zshrc` and open a new terminal. Try `fastedit --version` or `fastedit "My Notes.md"`. If you move the AppImage or switch packages, remove the old launcher before running the setup block again.
 
 ## Other Fast apps
 

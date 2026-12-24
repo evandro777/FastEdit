@@ -41,7 +41,8 @@ fn load_image(path: &Path) -> Option<slint::Image> {
 
 /// Where a local image of a file in `dir` is; None for a remote one.
 pub(super) fn image_path(dir: Option<&Path>, url: &str) -> Option<PathBuf> {
-    dir.filter(|_| !url.contains("://")).map(|d| d.join(&*decoded(url)))
+    dir.filter(|_| !url.is_empty() && !url.starts_with("//") && !url.contains("://"))
+        .map(|d| d.join(&*decoded(url)))
 }
 
 /// The `Syntax` colors of code-edit-slint's editor.slint as (light, dark), by `Role`: `StyledText` takes its colors in the text, so
@@ -116,11 +117,10 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
     let is_rich = rich.is_some();
     let text = rich.unwrap_or(text);
     // No network: a remote image, or one that does not load, shows its alt text.
-    let image = (b.kind == Kind::Image)
-        .then(|| image_path(dir, &b.url))
-        .flatten()
-        .and_then(|p| load_image(&p))
-        .unwrap_or_default();
+    let local_image = |url: &str| image_path(dir, url).and_then(|p| load_image(&p));
+    let fallback = local_image(&b.url).unwrap_or_default();
+    let dark_image = local_image(&b.dark_url).unwrap_or_else(|| fallback.clone());
+    let image = local_image(&b.light_url).unwrap_or(fallback);
     // Each column's share of the table follows its longest cell, within limits so none is crushed.
     let columns = b.align.len();
     let widths = markdown::table_widths(&b.rows);
@@ -188,6 +188,9 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
             b.text.into()
         },
         image,
+        dark_image,
+        icon_width: i32::from(b.width),
+        icon_height: i32::from(b.height),
         depth: i32::from(b.depth),
     }
 }
@@ -210,6 +213,32 @@ pub(super) fn refresh_view(app: &mut App, ui: &Main) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_readme_images_follow_the_preview_theme() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let source = "# <img src=\"packaging/io.github.evandro777.FastEdit.svg\" width=\"36\" height=\"36\" alt=\"\"> FastEdit\n\n\
+                      <picture>\n<source media=\"(prefers-color-scheme: dark)\" srcset=\"docs/screenshots/main-dark.png\">\n\
+                      <img src=\"docs/screenshots/main-light.png\" alt=\"Screenshot\">\n</picture>\n";
+        let mut blocks = markdown::blocks(source).into_iter();
+        let heading = view_block(blocks.next().unwrap(), Some(&root));
+        assert_eq!(heading.plain.as_str(), "FastEdit");
+        assert_eq!((heading.icon_width, heading.icon_height), (36, 36));
+        assert!(heading.image.size().width > 0);
+
+        let picture = blocks.next().unwrap();
+        assert_eq!(picture.dark_url, "docs/screenshots/main-dark.png");
+        assert_eq!(picture.url, "docs/screenshots/main-light.png");
+        let missing_dark = markdown::Block {
+            dark_url: "missing.png".into(),
+            ..picture.clone()
+        };
+        let rendered = view_block(picture, Some(&root));
+        assert_ne!(rendered.image, rendered.dark_image);
+        let rendered = view_block(missing_dark, Some(&root));
+        assert_eq!(rendered.image, rendered.dark_image);
+        assert!(blocks.next().is_none());
+    }
 
     #[test]
     fn html_in_a_paragraph_does_not_show_it_as_source() {
