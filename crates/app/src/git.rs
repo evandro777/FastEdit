@@ -527,6 +527,8 @@ mod tests {
         let root = top.join("sub");
         std::fs::create_dir_all(&root).unwrap();
         sh(&top, &["init", "-q"]);
+        sh(&top, &["config", "--local", "user.name", "FastEdit Test"]);
+        sh(&top, &["config", "--local", "user.email", "fastedit@example.com"]);
         std::fs::write(root.join("a.md"), "one\n").unwrap();
         std::fs::write(top.join("outside.md"), "x\n").unwrap();
         sh(&top, &["add", "-A"]);
