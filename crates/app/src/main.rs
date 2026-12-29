@@ -25,6 +25,8 @@ use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString,
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
+    io::Write,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
@@ -60,7 +62,7 @@ use quick::{
     command_id, grep_open, grep_run, grep_start, headings_list, headings_open, open_heading, open_hit, problems_list,
     problems_open, quick_open, quick_search, requery, show_hits, types_list, types_open,
 };
-use routing::{file_args, open_command, route_arguments};
+use routing::{file_args, keep_unforwarded, route_arguments};
 use tree::{ask_delete, ask_new, ask_rename, create_row, rename_row, trash_row, trashed, tree_clicked, tree_step};
 
 /// Rows kept above and below the ones in view, so a fast scroll never shows an undrawn row.
@@ -102,6 +104,7 @@ enum Event {
     Rescan,
     /// What a later start sent: `show`, or `open <path>`.
     Command(String),
+    OpenExisting(String, UnixStream),
     /// The answer to the search in all files numbered `generation`.
     Found {
         generation: u64,
@@ -325,13 +328,13 @@ fn canonical(path: &Path) -> PathBuf {
 /// Names a project folder for the single-instance socket: the same path always gives the same key, in every run.
 /// (FNV-1a; `DefaultHasher` is not stable across builds.)
 fn project_key(root: &Path) -> String {
-    let hash = root
-        .as_os_str()
-        .as_encoded_bytes()
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-        });
+    key_hash(root.as_os_str().as_encoded_bytes().iter().copied())
+}
+
+fn key_hash(bytes: impl IntoIterator<Item = u8>) -> String {
+    let hash = bytes.into_iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
     format!("{hash:016x}")
 }
 
@@ -1879,7 +1882,7 @@ fn open_folder(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, dir: &Path) {
     start_scan(weak, root, app, ui);
 }
 
-/// Becomes the window for `root`. True when another window already owns it (it has been told to show itself).
+/// Becomes the window for `root`, or returns true if it told an existing window to show itself.
 fn claim_project(weak: &slint::Weak<Main>, root: &Path) -> bool {
     if desktop::wayland_session() {
         return false;
@@ -2137,6 +2140,23 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             }
             instance::raise(ui.window());
         }
+        Event::OpenExisting(path, mut reply) => {
+            let path = Path::new(&path);
+            let tab = app
+                .project
+                .is_none()
+                .then(|| app.tabs.position_of(path, None))
+                .flatten();
+            // A caller that has already timed out may have sent the file to another window.
+            if reply.write_all(&[u8::from(tab.is_some())]).is_ok()
+                && let Some(tab) = tab
+            {
+                remember_scroll(app, ui);
+                app.tabs.activate(tab);
+                arrive(app, ui);
+                instance::raise(ui.window());
+            }
+        }
     }
 }
 
@@ -2191,10 +2211,16 @@ fn main() {
     let args = file_args(std::env::args_os().skip(1));
     let wayland = desktop::wayland_session();
     let xwayland = desktop::use_xwayland();
-    let (folder, files) = if fixture_run {
+    let wayland_prefix = wayland.then(desktop::wayland_socket_prefix).flatten();
+    let native_wayland_prefix = wayland_prefix
+        .as_deref()
+        .filter(|_| !fixture_run && !xwayland && !args.iter().any(|path| path.is_dir()));
+    // Give a competing launch time to publish its listener without waiting forever on a stalled startup.
+    let startup_lock = native_wayland_prefix.and_then(instance::startup_lock);
+    let (folder, mut files) = if fixture_run {
         (None, Vec::new())
     } else {
-        match route_arguments(&args, wayland, xwayland) {
+        match route_arguments(&args, wayland, xwayland, wayland_prefix.as_deref()) {
             Some(routed) => routed,
             None => return,
         }
@@ -2381,13 +2407,14 @@ fn main() {
         let mut a = app.borrow_mut();
         if let Some(dir) = &folder {
             if claim_project(&weak, dir) {
-                // Another start got there first: the files go to its window.
-                for command in files.iter().filter_map(|f| open_command(f)) {
-                    instance::send_keyed(&project_key(dir), &command);
+                let key = project_key(dir);
+                keep_unforwarded(&mut files, |command| instance::send_keyed(&key, command));
+                if files.is_empty() {
+                    return;
                 }
-                return;
+            } else {
+                start_scan(&weak, dir.clone(), &mut a, &ui);
             }
-            start_scan(&weak, dir.clone(), &mut a, &ui);
         }
         for file in &files {
             open_named(&mut a, &ui, file);
@@ -2470,7 +2497,7 @@ fn main() {
     wire_tree(&ui, &app);
     git::wire(&ui, &app);
     wire_search_and_dialogs(&ui, &app);
-    run(&ui, &app, settings, fixture_run);
+    run(&ui, &app, settings, fixture_run, native_wayland_prefix, startup_lock);
 }
 
 /// What other threads send, and the notice about a file changed on disk.
@@ -3206,7 +3233,14 @@ fn wire_search_and_dialogs(ui: &Main, app: &Rc<RefCell<App>>) {
 }
 
 /// Preferences and the last handlers, then the window until it closes, and what is saved then.
-fn run(ui: &Main, app: &Rc<RefCell<App>>, settings: Settings, fixture_run: bool) {
+fn run(
+    ui: &Main,
+    app: &Rc<RefCell<App>>,
+    settings: Settings,
+    fixture_run: bool,
+    native_wayland_prefix: Option<&str>,
+    startup_lock: Option<std::fs::File>,
+) {
     let (settings, saved) = prefs::wire(ui, app, settings, fixture_run);
     ui.set_version(env!("CARGO_PKG_VERSION").into());
     ui.on_open_website(|| spawn_reaped(std::process::Command::new("xdg-open").arg(env!("CARGO_PKG_REPOSITORY"))));
@@ -3257,9 +3291,21 @@ fn run(ui: &Main, app: &Rc<RefCell<App>>, settings: Settings, fixture_run: bool)
     }
     ui.show().unwrap();
     instance::activate_when_mapped(ui);
-    if !fixture_run {
+    if let Some(key) = native_wayland_prefix.and_then(desktop::wayland_window_key) {
+        let weak = ui.as_weak();
+        if !instance::claim_keyed_with_reply(&key, "new", move |command, reply| {
+            let event = match command.strip_prefix("existing open ") {
+                Some(path) => Event::OpenExisting(path.to_owned(), reply),
+                None => Event::Command(command),
+            };
+            post(&weak, event);
+        }) {
+            app.borrow_mut().loose = Some(key);
+        }
+    } else if !fixture_run {
         listen_while_loose(ui.as_weak(), app.clone(), 2);
     }
+    drop(startup_lock);
     slint::run_event_loop().unwrap();
     stop_being_loose(&mut app.borrow_mut());
     // The window was closed, so unsaved texts were asked about. A crash or a kill never gets here.

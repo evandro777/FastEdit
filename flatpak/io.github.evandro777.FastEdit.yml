@@ -16,7 +16,7 @@ command: fastedit
 finish-args:
   - --share=ipc
   - --socket=wayland
-  - --socket=x11
+  - --socket=fallback-x11
   - --filesystem=home
   # Spell check reads the host's Hunspell dictionaries, in /run/host/usr/share/hunspell.
   - --filesystem=host-os:ro

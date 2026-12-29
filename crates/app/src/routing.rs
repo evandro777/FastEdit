@@ -1,6 +1,8 @@
 //! The command line: which window opens each file and folder named on it.
 
 use super::*;
+use instance::Reply;
+use std::collections::HashSet;
 
 /// The files and folders on the command line: options are skipped, and after `--` everything is a name.
 pub(super) fn file_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<PathBuf> {
@@ -21,6 +23,10 @@ pub(super) fn file_args(args: impl Iterator<Item = std::ffi::OsString>) -> Vec<P
 pub(super) fn open_command(file: &Path) -> Option<String> {
     let name = file.to_str().filter(|n| !n.contains(['\n', '\r']))?;
     Some(format!("open {name}"))
+}
+
+pub(super) fn keep_unforwarded(files: &mut Vec<PathBuf>, send: impl Fn(&str) -> bool) {
+    files.retain(|file| !open_command(file).is_some_and(|command| send(&command)));
 }
 
 /// Whether this window opens `file` itself. `offer` hands it to the window of a folder and says whether one took it.
@@ -53,6 +59,7 @@ pub(super) fn route_arguments(
     args: &[PathBuf],
     wayland: bool,
     xwayland: bool,
+    wayland_prefix: Option<&str>,
 ) -> Option<(Option<PathBuf>, Vec<PathBuf>)> {
     let (dirs, files): (Vec<_>, Vec<_>) = args
         .iter()
@@ -71,33 +78,94 @@ pub(super) fn route_arguments(
             spawn_reaped(std::process::Command::new(exe).arg(folder).args(theirs));
         }
     }
+    if !xwayland
+        && folders.is_empty()
+        && !files.is_empty()
+        && let Some(prefix) = wayland_prefix
+    {
+        let files = forward_wayland_files(
+            files,
+            &instance::keys(prefix),
+            instance::request_keyed,
+            instance::send_keyed,
+        );
+        return (!files.is_empty()).then_some((None, files));
+    }
     route_files(
         folders.into_iter().next(),
         files,
         args.is_empty(),
         wayland,
         instance::send_keyed,
-        |commands| desktop::reuse_window(commands, wayland, xwayland),
+        |commands| desktop::reuse_window(commands, wayland, xwayland, wayland_prefix),
     )
+}
+
+fn forward_wayland_files(
+    files: Vec<PathBuf>,
+    keys: &[String],
+    open_existing: impl Fn(&str, &str, Duration) -> Reply,
+    open: impl Fn(&str, &str) -> bool,
+) -> Vec<PathBuf> {
+    let retry_deadline = Instant::now() + Duration::from_secs(1);
+    let mut busy = HashSet::new();
+    let mut unresponsive = HashSet::new();
+    files
+        .into_iter()
+        .filter(|file| {
+            let Some(command) = open_command(file) else { return true };
+            let existing = format!("existing {command}");
+            for key in keys {
+                if busy.contains(key.as_str()) || unresponsive.contains(key.as_str()) {
+                    continue;
+                }
+                match open_existing(key, &existing, Duration::from_millis(250)) {
+                    Reply::Accepted => return false,
+                    Reply::Busy => {
+                        busy.insert(key.as_str());
+                    }
+                    Reply::Declined => {}
+                }
+            }
+            for key in keys {
+                if !busy.remove(key.as_str()) {
+                    continue;
+                }
+                let remaining = retry_deadline.saturating_duration_since(Instant::now());
+                let reply = if remaining.is_zero() {
+                    Reply::Busy
+                } else {
+                    open_existing(key, &existing, remaining)
+                };
+                match reply {
+                    Reply::Accepted => return false,
+                    Reply::Declined => {}
+                    Reply::Busy => {
+                        unresponsive.insert(key.as_str());
+                    }
+                }
+            }
+            !keys
+                .iter()
+                .any(|key| !unresponsive.contains(key.as_str()) && open(key, &command))
+        })
+        .collect()
 }
 
 fn route_files(
     dir: Option<PathBuf>,
-    files: Vec<PathBuf>,
+    mut files: Vec<PathBuf>,
     blank: bool,
     wayland: bool,
     send: impl Fn(&str, &str) -> bool,
-    reuse: impl FnOnce(&[String]) -> bool,
+    reuse: impl FnOnce(&[String]) -> usize,
 ) -> Option<(Option<PathBuf>, Vec<PathBuf>)> {
     // Project sockets identify a folder without identifying the workspace of its window.
     if !wayland && let Some(dir) = &dir {
         let key = project_key(dir);
         if send(&key, "show") {
-            let kept: Vec<PathBuf> = files
-                .into_iter()
-                .filter(|f| !open_command(f).is_some_and(|c| send(&key, &c)))
-                .collect();
-            return (!kept.is_empty()).then_some((None, kept));
+            keep_unforwarded(&mut files, |command| send(&key, command));
+            return (!files.is_empty()).then_some((None, files));
         }
     }
     let mut local = Vec::new();
@@ -122,8 +190,14 @@ fn route_files(
     } else {
         local.iter().map(|f| open_command(f)).collect()
     };
-    if dir.is_none() && commands.is_some_and(|c| reuse(&c)) {
-        return None;
+    if dir.is_none()
+        && let Some(commands) = commands
+    {
+        let sent = reuse(&commands);
+        if sent == commands.len() {
+            return None;
+        }
+        local.drain(..sent);
     }
     Some((dir, local))
 }
@@ -131,6 +205,84 @@ fn route_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_wayland_prefers_the_window_with_each_file_already_open() {
+        let sent = RefCell::new(Vec::new());
+        let remaining = forward_wayland_files(
+            ["/first.md", "/second.md", "/new.md", "/bad\nname.md"]
+                .map(PathBuf::from)
+                .to_vec(),
+            &["w1".into(), "w2".into()],
+            |key, command, _| {
+                let owns = matches!(
+                    (key, command),
+                    ("w1", "existing open /first.md") | ("w2", "existing open /second.md")
+                );
+                if owns {
+                    sent.borrow_mut().push((key.to_owned(), command.to_owned()));
+                    Reply::Accepted
+                } else {
+                    Reply::Declined
+                }
+            },
+            |key, command| {
+                sent.borrow_mut().push((key.to_owned(), command.to_owned()));
+                true
+            },
+        );
+        assert_eq!(remaining, [PathBuf::from("/bad\nname.md")]);
+        assert_eq!(
+            sent.into_inner(),
+            [
+                ("w1".into(), "existing open /first.md".into()),
+                ("w2".into(), "existing open /second.md".into()),
+                ("w1".into(), "open /new.md".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn native_wayland_retries_a_busy_window_before_opening_a_copy() {
+        let attempts = std::cell::Cell::new(0);
+        let remaining = forward_wayland_files(
+            vec![PathBuf::from("/open.md")],
+            &["w1".into(), "w2".into()],
+            |key, _, _| {
+                if key == "w1" {
+                    return Reply::Declined;
+                }
+                let previous = attempts.replace(attempts.get() + 1);
+                if previous == 0 { Reply::Busy } else { Reply::Accepted }
+            },
+            |_, _| panic!("opened a second copy"),
+        );
+        assert!(remaining.is_empty());
+        assert_eq!(attempts.get(), 2);
+    }
+
+    #[test]
+    fn native_wayland_does_not_wait_for_a_stalled_window_for_every_file() {
+        let attempts = std::cell::Cell::new(0);
+        let remaining = forward_wayland_files(
+            ["/existing.md", "/new.md", "/existing.md"].map(PathBuf::from).to_vec(),
+            &["w1".into(), "w2".into()],
+            |key, command, _| match (key, command) {
+                ("w1", _) => {
+                    attempts.set(attempts.get() + 1);
+                    Reply::Busy
+                }
+                ("w2", "existing open /existing.md") => Reply::Accepted,
+                _ => Reply::Declined,
+            },
+            |key, command| {
+                assert_eq!((key, command), ("w2", "open /new.md"));
+                true
+            },
+        );
+        assert!(remaining.is_empty());
+        assert_eq!(attempts.get(), 2);
+    }
 
     #[test]
     fn wayland_keeps_explicit_projects_and_offers_file_batches_only_to_loose_windows() {
@@ -143,21 +295,40 @@ mod tests {
             )),
             Some((Some(dir), files.clone()))
         );
-        for reused in [false, true] {
+        for sent in 0..=files.len() {
             assert_eq!(
                 route_files(None, files.clone(), false, true, no_project, |commands| {
                     assert_eq!(commands, ["open /project/a.md", "open /project/b.md"]);
-                    reused
+                    sent
                 }),
-                (!reused).then(|| (None, files.clone()))
+                (sent < files.len()).then(|| (None, files[sent..].to_vec()))
             );
         }
         assert_eq!(
             route_files(None, vec![], true, true, no_project, |commands| {
                 assert_eq!(commands, ["new"]);
-                false
+                0
             }),
             Some((None, vec![]))
+        );
+    }
+
+    #[test]
+    fn x11_folderless_handoff_only_opens_the_unsent_suffix() {
+        let files = ["/a.md", "/b.md", "/c.md"].map(PathBuf::from);
+        assert_eq!(
+            route_files(
+                None,
+                files.to_vec(),
+                false,
+                false,
+                |_, _| false,
+                |commands| {
+                    assert_eq!(commands, ["open /a.md", "open /b.md", "open /c.md"]);
+                    1
+                }
+            ),
+            Some((None, files[1..].to_vec()))
         );
     }
 
@@ -191,6 +362,27 @@ mod tests {
             };
             assert_eq!(commands.into_inner(), expected);
         }
+    }
+
+    #[test]
+    fn x11_project_handoff_keeps_files_that_could_not_be_sent() {
+        let dir = PathBuf::from("/project");
+        let files = [dir.join("sent.md"), dir.join("retry.md"), dir.join("line\nbreak.md")];
+        let key = project_key(&dir);
+        assert_eq!(
+            route_files(
+                Some(dir),
+                files.to_vec(),
+                false,
+                false,
+                |target, command| {
+                    assert_eq!(target, key);
+                    matches!(command, "show" | "open /project/sent.md")
+                },
+                |_| panic!("tried to forward the files again"),
+            ),
+            Some((None, files[1..].to_vec()))
+        );
     }
 
     #[test]

@@ -1,9 +1,12 @@
-//! Like xed: a start with no folder goes to a window without one on the current workspace. Each such
-//! window listens on a socket named after it: `x<X window id>` on X11, `w<unique>` on Wayland.
+//! Folderless windows listen on `x<X window id>` on X11 or `w<display>_<unique>` on Wayland.
 use crate::instance;
 use slint::winit_030::{
     WinitWindowAccessor,
     winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
+};
+use std::{
+    os::unix::fs::{FileTypeExt, MetadataExt},
+    path::{Path, PathBuf},
 };
 use x11rb::{
     connection::Connection,
@@ -32,48 +35,78 @@ pub fn use_xwayland() -> bool {
         && x11rb::connect(None).is_ok()
 }
 
-/// The socket key of this window. None until the event loop has created it.
+/// The socket key of an X window. None until the event loop has created it.
 pub fn window_key(window: &slint::Window) -> Option<String> {
     window
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Xlib(h) => Some(format!("x{}", h.window)),
             RawWindowHandle::Xcb(h) => Some(format!("x{}", h.window.get())),
-            // Not the PID alone: every Flatpak run has its own PID namespace.
-            RawWindowHandle::Wayland(_) => {
-                let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_nanos();
-                Some(format!("w{}{now}", std::process::id()))
-            }
             _ => None,
         })
         .flatten()
 }
 
-/// Sends `commands`, all to one open window. False when there is none to take them.
-pub fn reuse_window(commands: &[String], wayland: bool, xwayland: bool) -> bool {
+pub fn wayland_socket_prefix() -> Option<String> {
+    // An inherited connection has no trustworthy display name to share with other launches.
+    if std::env::var_os("WAYLAND_SOCKET").is_some() {
+        return None;
+    }
+    let display = PathBuf::from(std::env::var_os("WAYLAND_DISPLAY")?);
+    let path = if display.is_absolute() {
+        display
+    } else {
+        let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+        if !runtime.is_absolute() {
+            return None;
+        }
+        runtime.join(display)
+    };
+    socket_prefix(&path)
+}
+
+fn socket_prefix(path: &Path) -> Option<String> {
+    // Bind mounts and symlinks can name the same compositor socket differently.
+    let socket = path.metadata().ok()?;
+    socket.file_type().is_socket().then(|| {
+        let id = crate::key_hash(socket.dev().to_le_bytes().into_iter().chain(socket.ino().to_le_bytes()));
+        format!("w{id}_")
+    })
+}
+
+pub fn wayland_window_key(prefix: &str) -> Option<String> {
+    // Every Flatpak run has its own PID namespace, so include the timestamp.
+    let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_nanos();
+    Some(format!("{prefix}{:x}_{now:x}", std::process::id()))
+}
+
+/// Sends commands to one window and returns the length of the delivered prefix.
+pub fn reuse_window(commands: &[String], wayland: bool, xwayland: bool, wayland_prefix: Option<&str>) -> usize {
     let Some((first, rest)) = commands.split_first() else {
-        return false;
+        return 0;
     };
     let windows = (!wayland || xwayland).then(windows_here).flatten();
-    let keys = window_keys(wayland, windows, instance::keys);
-    keys.iter()
-        .find(|key| instance::send_keyed(key, first))
-        .is_some_and(|key| rest.iter().all(|c| instance::send_keyed(key, c)))
+    let fallback = wayland_prefix.filter(|_| first.starts_with("open "));
+    let keys = window_keys(wayland, windows, fallback, instance::keys);
+    let Some(key) = keys.iter().find(|key| instance::send_keyed(key, first)) else {
+        return 0;
+    };
+    1 + rest
+        .iter()
+        .take_while(|command| instance::send_keyed(key, command))
+        .count()
 }
 
 fn window_keys(
     wayland: bool,
     windows: Option<Vec<u32>>,
+    wayland_prefix: Option<&str>,
     keys_with_prefix: impl Fn(&str) -> Vec<String>,
 ) -> Vec<String> {
-    let mut keys = match windows {
+    match windows {
         Some(ids) => ids.iter().map(|id| format!("x{id}")).collect(),
-        None if wayland => Vec::new(),
+        None if wayland => wayland_prefix.map(keys_with_prefix).unwrap_or_default(),
         None => keys_with_prefix("x"),
-    };
-    if !wayland {
-        keys.extend(keys_with_prefix("w"));
     }
-    keys
 }
 
 /// The X windows on the current workspace, top-most first. None when there is no X server or it names no workspace.
@@ -107,14 +140,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wayland_reuses_only_verified_xwindows() {
+    fn wayland_offers_files_to_native_windows_when_workspace_is_unknown() {
         let sockets = |prefix: &str| vec![format!("{prefix}99")];
-        // Native Wayland and XWayland without workspace information both have no verified windows.
-        assert!(window_keys(true, None, sockets).is_empty());
-        assert_eq!(window_keys(true, Some(vec![2, 1]), sockets), ["x2", "x1"]);
-        assert!(window_keys(true, Some(vec![]), sockets).is_empty());
-        assert_eq!(window_keys(false, None, sockets), ["x99", "w99"]);
-        assert_eq!(window_keys(false, Some(vec![2]), sockets), ["x2", "w99"]);
+        assert!(window_keys(true, None, None, sockets).is_empty());
+        assert_eq!(window_keys(true, None, Some("w123_"), sockets), ["w123_99"]);
+        assert_eq!(
+            window_keys(true, Some(vec![2, 1]), Some("w123_"), sockets),
+            ["x2", "x1"]
+        );
+        assert!(window_keys(true, Some(vec![]), Some("w123_"), sockets).is_empty());
+        assert_eq!(window_keys(false, None, None, sockets), ["x99"]);
+        assert_eq!(window_keys(false, Some(vec![2]), None, sockets), ["x2"]);
+    }
+
+    #[test]
+    fn wayland_socket_identity_follows_aliases_but_separates_displays() {
+        use std::os::unix::{fs::symlink, net::UnixListener};
+        let dir = std::env::temp_dir().join(format!("fastedit-displays-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let first = dir.join("wayland-0");
+        let second = dir.join("wayland-1");
+        let alias = dir.join("alias");
+        let _first = UnixListener::bind(&first).unwrap();
+        let _second = UnixListener::bind(&second).unwrap();
+        symlink(&first, &alias).unwrap();
+        let first_prefix = socket_prefix(&first).unwrap();
+        let second_prefix = socket_prefix(&second).unwrap();
+        assert_eq!(socket_prefix(&alias).as_deref(), Some(first_prefix.as_str()));
+        assert!(!wayland_window_key(&second_prefix).unwrap().starts_with(&first_prefix));
+        assert!(socket_prefix(&dir).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

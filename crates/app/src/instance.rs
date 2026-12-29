@@ -1,9 +1,11 @@
 //! Single instance: the first process listens on a Unix socket, later ones send it a command and leave.
-//! The same file is in every Fast app (FastHello holds the master): change it there and copy it to the others.
+//! Based on FastHello's shared instance module, with request replies for FastEdit's file routing.
 //! The module knows no command names; each app decides its own ("show" in the plain-window apps).
 //! An app that runs one instance per thing (FastEdit: one per project folder) names the thing with a key: `send_keyed`
 //! and `claim_keyed` use `<crate>-<key>.sock`, and the unkeyed `send` and `claim` are the same calls with an empty key.
+use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use std::{
+    fs::{File, TryLockError},
     io::{ErrorKind, Read, Write},
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
@@ -46,6 +48,60 @@ pub fn send_keyed(key: &str, command: &str) -> bool {
     socket_path(key).is_some_and(|path| send_to(&path, command))
 }
 
+pub fn startup_lock(prefix: &str) -> Option<File> {
+    let lock = File::create(socket_path(&format!("{prefix}start"))?.with_extension("lock")).ok()?;
+    lock_until(lock, Instant::now() + Duration::from_secs(2))
+}
+
+fn lock_until(lock: File, deadline: Instant) -> Option<File> {
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Some(lock),
+            Err(TryLockError::Error(_)) => return None,
+            Err(TryLockError::WouldBlock) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return None;
+                }
+                std::thread::sleep(remaining.min(Duration::from_millis(20)));
+            }
+        }
+    }
+}
+
+pub enum Reply {
+    Accepted,
+    Declined,
+    Busy,
+}
+
+pub fn request_keyed(key: &str, command: &str, timeout: Duration) -> Reply {
+    let Some(path) = socket_path(key) else {
+        return Reply::Declined;
+    };
+    let deadline = Instant::now() + timeout;
+    let mut stream = match connect(&path) {
+        Ok(stream) => stream,
+        Err(e) if e.kind() == ErrorKind::WouldBlock => return Reply::Busy,
+        Err(_) => return Reply::Declined,
+    };
+    let mut reply = [0];
+    let mut exchange = || -> std::io::Result<()> {
+        write_command(&mut stream, command, deadline)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(remaining))?;
+        stream.read_exact(&mut reply)
+    };
+    match exchange() {
+        Ok(()) if reply == [1] => Reply::Accepted,
+        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Reply::Busy,
+        _ => Reply::Declined,
+    }
+}
+
 /// The keys that start with `prefix` and have a socket file. A crashed run leaves one behind: only a send tells.
 #[allow(dead_code)] // only the apps with one instance per key call it
 pub fn keys(prefix: &str) -> Vec<String> {
@@ -79,11 +135,33 @@ pub fn release_keyed(key: &str) {
     }
 }
 
-fn send_to(path: &Path, command: &str) -> bool {
-    match UnixStream::connect(path) {
-        Ok(mut stream) => stream.write_all(format!("{command}\n").as_bytes()).is_ok(),
-        Err(_) => false,
+fn connect(path: &Path) -> std::io::Result<UnixStream> {
+    let socket = net::socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    )?;
+    // Linux reports a full Unix-socket queue as WouldBlock here instead of waiting for an accept.
+    net::connect(&socket, &SocketAddrUnix::new(path)?)?;
+    Ok(socket.into())
+}
+
+fn write_command(stream: &mut UnixStream, command: &str, deadline: Instant) -> std::io::Result<()> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(ErrorKind::TimedOut.into());
     }
+    stream.set_write_timeout(Some(remaining))?;
+    stream.set_nonblocking(false)?;
+    stream.write_all(format!("{command}\n").as_bytes())
+}
+
+fn send_to(path: &Path, command: &str) -> bool {
+    let deadline = Instant::now() + Duration::from_millis(250);
+    connect(path)
+        .and_then(|mut stream| write_command(&mut stream, command, deadline))
+        .is_ok()
 }
 
 /// Become the running instance. `on_command` is called on a background thread for each command.
@@ -98,15 +176,19 @@ pub fn claim(command: &str, on_command: impl Fn(String) + Send + 'static) -> boo
 /// `claim` the instance for `key`.
 #[allow(dead_code)] // only the apps with one instance per key call it
 pub fn claim_keyed(key: &str, command: &str, on_command: impl Fn(String) + Send + 'static) -> bool {
-    let started = socket_path(key)
+    claim_keyed_with_reply(key, command, move |command, _| on_command(command))
+}
+
+pub fn claim_keyed_with_reply(
+    key: &str,
+    command: &str,
+    on_command: impl Fn(String, UnixStream) + Send + 'static,
+) -> bool {
+    let result = socket_path(key)
         .ok_or_else(|| std::io::Error::other("XDG_RUNTIME_DIR is not set or the key is not a plain name"))
-        .and_then(|path| listen_at(&path, on_command));
-    match started {
-        Ok(()) => false,
-        Err(e) if e.kind() == ErrorKind::AddrInUse => {
-            send_keyed(key, command);
-            true
-        }
+        .and_then(|path| claim_at(&path, command, on_command));
+    match result {
+        Ok(forwarded) => forwarded,
         Err(e) => {
             eprintln!("single-instance socket unavailable ({e}); running without single-instance mode");
             false
@@ -114,13 +196,25 @@ pub fn claim_keyed(key: &str, command: &str, on_command: impl Fn(String) + Send 
     }
 }
 
-fn listen_at(path: &Path, on_command: impl Fn(String) + Send + 'static) -> std::io::Result<()> {
+fn claim_at(
+    path: &Path,
+    command: &str,
+    on_command: impl Fn(String, UnixStream) + Send + 'static,
+) -> std::io::Result<bool> {
+    match listen_at(path, on_command) {
+        Ok(()) => Ok(false),
+        Err(e) if e.kind() == ErrorKind::AddrInUse && send_to(path, command) => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+fn listen_at(path: &Path, on_command: impl Fn(String, UnixStream) + Send + 'static) -> std::io::Result<()> {
     // Held until the bind is settled: without it, a second start could delete the socket a first one just bound.
     let lock = std::fs::File::create(path.with_extension("lock"))?;
     lock.lock()?;
     let listener = match UnixListener::bind(path) {
         Err(e) if e.kind() == ErrorKind::AddrInUse => {
-            if UnixStream::connect(path).is_ok() {
+            if !matches!(connect(path), Err(probe) if probe.kind() == ErrorKind::ConnectionRefused) {
                 return Err(e);
             }
             // Nobody answers: stale socket from a crashed run. If another start removes and binds
@@ -145,7 +239,7 @@ fn listen_at(path: &Path, on_command: impl Fn(String) + Send + 'static) -> std::
                     break false;
                 }
                 match stream.read(&mut chunk) {
-                    Ok(0) => break true,
+                    Ok(0) => break false,
                     Ok(n) => {
                         buf.extend_from_slice(&chunk[..n]);
                         if buf.contains(&b'\n') {
@@ -160,7 +254,7 @@ fn listen_at(path: &Path, on_command: impl Fn(String) + Send + 'static) -> std::
             let command = line.lines().next().unwrap_or("");
             // A start's liveness probe connects and sends nothing: an empty command, dropped here.
             if complete && !command.is_empty() {
-                on_command(command.to_string());
+                on_command(command.to_string(), stream);
             }
         }
     });
@@ -268,13 +362,38 @@ mod tests {
     }
 
     #[test]
+    fn startup_can_proceed_after_the_lock_deadline() {
+        let path = temp_socket("startup-deadline").with_extension("lock");
+        let first = File::create(&path).unwrap();
+        first.lock().unwrap();
+        let second = File::open(&path).unwrap();
+        assert!(lock_until(second, Instant::now() + Duration::from_millis(30)).is_none());
+        first.unlock().unwrap();
+        assert!(lock_until(File::open(path).unwrap(), Instant::now()).is_some());
+    }
+
+    #[test]
+    fn a_full_socket_queue_refuses_commands_without_replacing_the_listener() {
+        let path = temp_socket("full-queue");
+        let listener = net::socket_with(AddressFamily::UNIX, SocketType::STREAM, SocketFlags::CLOEXEC, None).unwrap();
+        net::bind(&listener, &SocketAddrUnix::new(&path).unwrap()).unwrap();
+        net::listen(&listener, 0).unwrap();
+        let _queued = connect(&path).unwrap();
+        assert_eq!(connect(&path).unwrap_err().kind(), ErrorKind::WouldBlock);
+        assert!(!send_to(&path, "show"));
+        assert_eq!(
+            claim_at(&path, "show", |_, _| {}).unwrap_err().kind(),
+            ErrorKind::AddrInUse
+        );
+        assert_eq!(connect(&path).unwrap_err().kind(), ErrorKind::WouldBlock);
+    }
+
+    #[test]
     fn second_listener_is_refused_and_commands_reach_the_first() {
         let path = temp_socket("busy");
         let (tx, rx) = mpsc::channel();
-        listen_at(&path, move |c| tx.send(c).unwrap()).unwrap();
-        let second = listen_at(&path, |_| {});
-        assert_eq!(second.unwrap_err().kind(), ErrorKind::AddrInUse);
-        assert!(send_to(&path, "toggle"));
+        listen_at(&path, move |c, _| tx.send(c).unwrap()).unwrap();
+        assert!(claim_at(&path, "toggle", |_, _| {}).unwrap());
         // The second start's probe sent nothing, so the first command seen is the real one.
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "toggle");
     }
@@ -289,7 +408,7 @@ mod tests {
                 let (path, barrier) = (path.clone(), barrier.clone());
                 std::thread::spawn(move || {
                     barrier.wait();
-                    listen_at(&path, |_| {})
+                    listen_at(&path, |_, _| {})
                 })
             })
             .collect();
@@ -305,7 +424,10 @@ mod tests {
     fn a_command_keeps_the_spaces_at_the_end_of_a_path() {
         let path = temp_socket("spaces");
         let (tx, rx) = mpsc::channel();
-        listen_at(&path, move |c| tx.send(c).unwrap()).unwrap();
+        listen_at(&path, move |c, _| tx.send(c).unwrap()).unwrap();
+        let mut incomplete = UnixStream::connect(&path).unwrap();
+        incomplete.write_all(b"open /x/partial").unwrap();
+        drop(incomplete);
         assert!(send_to(&path, "open /x/a.txt "));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "open /x/a.txt ");
     }
@@ -328,8 +450,8 @@ mod tests {
     fn instances_with_different_keys_do_not_hear_each_other() {
         let (a, b) = (temp_socket("key-a"), temp_socket("key-b"));
         let (tx, rx) = mpsc::channel();
-        listen_at(&a, move |c| tx.send(c).unwrap()).unwrap();
-        listen_at(&b, |_| {}).unwrap();
+        listen_at(&a, move |c, _| tx.send(c).unwrap()).unwrap();
+        listen_at(&b, |_, _| {}).unwrap();
         assert!(send_to(&a, "show"));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "show");
         assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
@@ -352,7 +474,7 @@ mod tests {
         drop(UnixListener::bind(&path).unwrap()); // a crashed run leaves the file behind
         assert!(!send_to(&path, "show"), "nobody listens on a stale socket");
         let (tx, rx) = mpsc::channel();
-        listen_at(&path, move |c| tx.send(c).unwrap()).unwrap();
+        listen_at(&path, move |c, _| tx.send(c).unwrap()).unwrap();
         assert!(send_to(&path, "show"));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), "show");
     }

@@ -46,7 +46,7 @@ Page: <https://evandro777.github.io/FastEdit/>
 - **Menu bar** with File, Edit, Find, Markdown, View and Help, each action beside its shortcut. Ctrl+Shift+M (or View, or Preferences) hides it; the shortcuts keep working. While it is hidden, a gear button at the top opens Preferences. Alt puts the keyboard in the bar (and shows a hidden one while you use it): arrows move, Enter opens and picks, Esc steps back.
 - **Tab width** (Preferences, four by default): how wide a tab shows and how many spaces Tab inserts, unless an `.editorconfig` says otherwise.
 - **Recent files and folders**: the screen with nothing open lists the last five of each; the × on a row (or Delete) takes it off the list. Turning **Show recent files and folders** off in Preferences also deletes the list. (That screen shows once the last tab is closed: a start with no file or folder opens an empty file.)
-- **Starting with no folder** reuses an open window without a folder when FastEdit can verify it is on the current workspace. With no arguments it adds an empty file there, and with files it opens them as tabs. On X11, a file inside an open project goes to that project's window. Native Wayland starts a new window because it lacks workspace information. Under XWayland, FastEdit can reuse a window without a folder if X11 reports its workspace.
+- **Starting with no folder** can reuse an open window without a folder. On X11 or XWayland, FastEdit checks the current workspace when the window manager reports it. On native Wayland, FastEdit prefers the window that already has the file open on the same display, even across workspaces. The compositor may leave that window in the background. Starting with no arguments on native Wayland opens a new window. On X11, a file inside an open project goes to that project's window.
 - **Limit width** (Preferences > Languages, under Markdown, on by default) stops the Markdown view and the exported HTML page at about the number of characters in **Width** (80 by default, 20 to 400).
 - **Limit width while editing** (off by default) wraps a Markdown file at the same **Width** while you write and centers it; it needs word wrap.
 - The **status bar** shows what Tab inserts in the open file (**Spaces: 4** or **Tab size: 4**); click it to pick spaces or tabs and a width of 2, 4 or 8, for that tab only (not remembered, and converting no existing text). The menu marks the default and where it comes from (**(.editorconfig)**, **(preference)**, or **(default)** for LF and for an indent the file itself uses that is not your Preference); a button says **(manual)** only while you have picked something else, and picking the default takes that back. It also shows the file's encoding and line ending; click either to change how the next save writes it (UTF-8 with or without BOM, or convert to UTF-8; LF or CRLF; one that is not the default wins over an `.editorconfig` `end_of_line` for that tab). Hovering a tab shows the file's full path. With text selected it also counts the selected words.
@@ -167,6 +167,14 @@ Copy and paste this block into your terminal.
 ```
 
 This creates `~/.local/bin/fastedit` and leaves any existing launcher in place. If that directory is missing from your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.bashrc` or `~/.zshrc` and open a new terminal. Try `fastedit --version` or `fastedit "My Notes.md"`.
+
+#### Cinnamon on Wayland
+
+If FastEdit flickers on mixed-scale monitors, launch it with XWayland. This requires a working XWayland socket for the session's `DISPLAY`. Use the same command for later file opens to let FastEdit reuse a window on the current workspace when Cinnamon reports it.
+
+```bash
+flatpak run --nosocket=fallback-x11 --socket=x11 io.github.evandro777.FastEdit
+```
 
 ### AppImage (with delta updates)
 
