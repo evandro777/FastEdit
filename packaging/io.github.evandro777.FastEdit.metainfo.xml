@@ -51,6 +51,20 @@
     <launchable type="desktop-id">io.github.evandro777.FastEdit.desktop</launchable>
     <content_rating type="oars-1.1"/>
     <releases>
+        <release version="0.5.0" date="2026-12-29">
+            <description>
+                <p>Git source control, side-by-side file comparison, and spell check.</p>
+                <ul>
+                    <li>Review Git changes, stage or unstage files, discard changes, and commit from the Source control panel.</li>
+                    <li>Compare two files with linked scrolling and copy individual changes into the editable file.</li>
+                    <li>Check spelling with Hunspell dictionaries, a built-in technical word list, and personal and project word lists. The Problems list groups spelling issues by word.</li>
+                    <li>Format JSON and XML, with optional formatting on save.</li>
+                    <li>Preview local WebP images in Markdown.</li>
+                    <li>Improve window routing on Wayland and reduce flicker on mixed-scale Cinnamon displays.</li>
+                    <li>Update zbus to fix a D-Bus denial-of-service vulnerability.</li>
+                </ul>
+            </description>
+        </release>
         <release version="0.4.0" date="2026-12-08">
             <description>
                 <p>A command palette, and projects that follow .gitignore.</p>
