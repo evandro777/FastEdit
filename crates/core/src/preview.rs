@@ -3,6 +3,19 @@
 use crate::markdown;
 use pulldown_cmark::{Event, Parser, Tag};
 
+pub const ALERT_ICONS: [&str; 5] = ["ⓘ", "💡︎", "🗨︎", "⚠︎", "⊘"];
+
+pub(crate) fn custom_alert(line: &str) -> Option<(&str, &str)> {
+    let (marker, tail) = line.split_once(']')?;
+    let title = tail.trim_start_matches([' ', '\t']);
+    (!title.trim_end().is_empty()
+        && title.len() < tail.len()
+        && ["[!note", "[!tip", "[!important", "[!warning", "[!caution"]
+            .iter()
+            .any(|tag| marker.eq_ignore_ascii_case(tag)))
+    .then_some((marker, title.trim_end()))
+}
+
 pub fn blocks(source: &str) -> Vec<markdown::Block> {
     if !source.contains("[!") && !source.as_bytes().windows(4).any(|s| s.eq_ignore_ascii_case(b"<ins")) {
         return markdown::blocks(source);
@@ -39,18 +52,9 @@ pub fn blocks(source: &str) -> Vec<markdown::Block> {
             continue;
         };
         let line = source[paragraph.start..].lines().next().unwrap_or_default();
-        let Some((marker, tail)) = line.split_once(']') else {
+        let Some((marker, title)) = custom_alert(line) else {
             continue;
         };
-        let title = tail.trim_start_matches([' ', '\t']);
-        if title.trim_end().is_empty()
-            || title.len() == tail.len()
-            || !["[!note", "[!tip", "[!important", "[!warning", "[!caution"]
-                .iter()
-                .any(|tag| marker.eq_ignore_ascii_case(tag))
-        {
-            continue;
-        }
 
         let end = paragraph.start + marker.len() + 1;
         let prefix = source[..paragraph.start].rsplit('\n').next().unwrap_or_default();
@@ -60,8 +64,8 @@ pub fn blocks(source: &str) -> Vec<markdown::Block> {
         normalized.extend(prefix.chars().map(|c| if matches!(c, '>' | '\t') { c } else { ' ' }));
         // Keep a recoverable title position through the shared parser's handling of nested quotes.
         normalized.push_str(&format!("{token}{}Z", titles.len()));
-        titles.push(title.trim_end().to_string());
-        copied = end + tail.len();
+        titles.push(title.to_string());
+        copied = paragraph.start + line.len();
     }
 
     if copied == 0 {

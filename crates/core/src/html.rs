@@ -6,6 +6,7 @@ use pulldown_cmark::{CowStr, Event, Parser, Tag, TagEnd};
 
 use crate::highlight::{self, Role};
 use crate::markdown::{Anchors, Kind, alert, anchor, blocks, gfm, info, plain, shown_as_source};
+use crate::preview::{ALERT_ICONS, custom_alert};
 
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -324,6 +325,33 @@ fn name_headings(html: &str, ids: &mut &[(String, String)]) -> String {
 /// keeps the target. Raw HTML goes through
 /// `sanitize`: a shared page runs no script of the document's, only `copy.js` when it has a code block.
 pub fn to_html(src: &str, title: &str, css: &str, image: impl Fn(&str) -> Option<String>) -> String {
+    let mut normalized = String::new();
+    let mut titles = Vec::new();
+    let mut copied = 0;
+    if src.contains("[!") {
+        let mut source = Parser::new_ext(src, gfm()).into_offset_iter().peekable();
+        while let Some((event, quote)) = source.next() {
+            if !matches!(event, Event::Start(Tag::BlockQuote(None))) {
+                continue;
+            }
+            let Some((Event::Start(Tag::Paragraph), paragraph)) = source.peek() else {
+                continue;
+            };
+            let line = src[paragraph.start..].lines().next().unwrap_or_default();
+            if let Some((marker, title)) = custom_alert(line) {
+                titles.push((normalized.len() + quote.start - copied, title));
+                normalized.push_str(&src[copied..paragraph.start + marker.len() + 1]);
+                copied = paragraph.start + line.len();
+            }
+        }
+    }
+    let src = if copied == 0 {
+        src
+    } else {
+        normalized.push_str(&src[copied..]);
+        &normalized
+    };
+    let mut titles = titles.into_iter().peekable();
     let mut events = Vec::new();
     // The info string and the text of the code block being read.
     let mut code: Option<(String, String)> = None;
@@ -335,7 +363,7 @@ pub fn to_html(src: &str, title: &str, css: &str, image: impl Fn(&str) -> Option
     // The headings' ids, found first: an id sits on the opening tag, before the text it is made of.
     let (ids, raw_ids) = anchors(src);
     let (mut ids, mut raw_ids) = (ids.into_iter(), raw_ids.as_slice());
-    for event in Parser::new_ext(src, gfm()) {
+    for (event, range) in Parser::new_ext(src, gfm()).into_offset_iter() {
         if matches!(
             event,
             Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::TableCell | TagEnd::Item)
@@ -373,7 +401,14 @@ pub fn to_html(src: &str, title: &str, css: &str, image: impl Fn(&str) -> Option
             })),
             Event::Start(Tag::BlockQuote(Some(kind))) => {
                 events.push(Event::Start(Tag::BlockQuote(Some(kind))));
-                events.push(Event::Html(format!("<p><strong>{}</strong></p>\n", alert(kind)).into()));
+                let icon = ALERT_ICONS[kind as usize];
+                let label = match titles.next_if(|(start, _)| *start == range.start) {
+                    Some((_, title)) => escape(title),
+                    None => format!("<strong>{}</strong>", alert(kind)),
+                };
+                events.push(Event::Html(
+                    format!("<p class=\"alert-title\"><span aria-hidden=\"true\">{icon}</span> {label}</p>\n").into(),
+                ));
             }
             Event::Start(Tag::HtmlBlock) => block = Some(String::new()),
             Event::End(TagEnd::HtmlBlock) => {
@@ -579,6 +614,23 @@ mod tests {
         assert!(page.contains("markdown-alert-tip"), "{page}");
         assert!(page.contains("<strong>Tip</strong>"), "{page}");
         assert!(page.contains("footnote-definition"), "{page}");
+    }
+
+    #[test]
+    fn alert_titles_have_icons_and_keep_custom_text_out_of_the_body() {
+        for (index, kind) in ["note", "tip", "important", "warning", "caution"].iter().enumerate() {
+            let src = format!("> [!{kind}] Custom <script>\n> Body **text**.\n");
+            let page = to_html(&src, "t", "", |_| None);
+            assert!(page.contains(&format!("class=\"markdown-alert-{kind}\"")), "{page}");
+            assert!(
+                page.contains(&format!(
+                    "<p class=\"alert-title\"><span aria-hidden=\"true\">{}</span> Custom &lt;script&gt;</p>",
+                    ALERT_ICONS[index]
+                )),
+                "{page}"
+            );
+            assert!(page.contains("<p>Body <strong>text</strong>.</p>"), "{page}");
+        }
     }
 
     #[test]

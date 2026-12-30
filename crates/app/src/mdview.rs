@@ -95,8 +95,8 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
         Kind::Text => (styled(&markdown::join_soft_breaks(&b.text)), styled("")),
         Kind::Alert => {
             // FastMarkdown numbers the alert kinds in Note, Tip, Important, Warning, Caution order.
-            let icon = ["", "ⓘ", "💡︎", "🗨︎", "⚠︎", "🛑︎"]
-                .get(usize::from(b.alert))
+            let icon = fastedit_core::preview::ALERT_ICONS
+                .get(usize::from(b.alert.saturating_sub(1)))
                 .copied()
                 .unwrap_or_default();
             (styled(&format!("{icon} {}", b.text)), styled(""))

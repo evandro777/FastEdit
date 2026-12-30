@@ -8,5 +8,5 @@ pre,.code{background:#242424}
 pre code{background:none}
 .markdown-alert-note{border-color:#4493f8}.markdown-alert-tip{border-color:#3fb950}.markdown-alert-important{border-color:#ab7df8}
 .markdown-alert-warning{border-color:#d29922}.markdown-alert-caution{border-color:#f85149}
-.markdown-alert-note>p:first-child{color:#4493f8}.markdown-alert-tip>p:first-child{color:#3fb950}.markdown-alert-important>p:first-child{color:#ab7df8}
-.markdown-alert-warning>p:first-child{color:#d29922}.markdown-alert-caution>p:first-child{color:#f85149}
+.markdown-alert-note>.alert-title{color:#4493f8}.markdown-alert-tip>.alert-title{color:#3fb950}.markdown-alert-important>.alert-title{color:#ab7df8}
+.markdown-alert-warning>.alert-title{color:#d29922}.markdown-alert-caution>.alert-title{color:#f85149}
