@@ -85,8 +85,7 @@ pub fn reuse_window(commands: &[String], wayland: bool, xwayland: bool, wayland_
         return 0;
     };
     let windows = (!wayland || xwayland).then(windows_here).flatten();
-    let fallback = wayland_prefix.filter(|_| first.starts_with("open "));
-    let keys = window_keys(wayland, windows, fallback, instance::keys);
+    let keys = window_keys(wayland, windows, wayland_prefix, instance::keys);
     let Some(key) = keys.iter().find(|key| instance::send_keyed(key, first)) else {
         return 0;
     };
