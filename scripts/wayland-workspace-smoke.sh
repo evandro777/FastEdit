@@ -119,4 +119,10 @@ wait_for refocused "$root/editor.log"
 xdotool key --clearmodifiers ctrl+s
 wait_for rg -qx 'reopened edit' "$root/smoke.txt"
 test "$(find "$XDG_RUNTIME_DIR" -name 'fastedit-ew*.sock' | wc -l)" -eq 1
+launcher_enter_count=$(rg -c 'wl_keyboard.*enter' "$root/launcher.log")
+switch_workspace Left
+launcher_refocused() {
+    test "$(rg -c 'wl_keyboard.*enter' "$root/launcher.log")" -gt "$launcher_enter_count"
+}
+wait_for launcher_refocused
 echo 'Native Wayland restored the original workspace and saved the unsaved edit from the reused tab'

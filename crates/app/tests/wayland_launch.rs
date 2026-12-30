@@ -47,7 +47,7 @@ fn launch(runtime: &Path, args: &[&Path], listeners: &[UnixListener]) -> Vec<(us
                         commands.push((index, command));
                     }
                 } else {
-                    if command == "new\n" || command.starts_with("open ") {
+                    if command == "request new\n" || command.starts_with("request open ") {
                         pending_open = Some((stream, Instant::now() + Duration::from_millis(75)));
                     }
                     commands.push((index, command));
@@ -102,12 +102,12 @@ fn native_wayland_launch_activates_the_window_that_received_the_last_file() {
     let unopened = runtime.join("unopened.md");
     assert_eq!(
         launch(&runtime, &[], &listeners),
-        [(0, "new\n".into()), (0, "activate launcher-token\n".into())]
+        [(0, "request new\n".into()), (0, "activate launcher-token\n".into())]
     );
     assert_eq!(
         launch(&runtime, &[&unopened], &listeners),
         [
-            (0, format!("open {}\n", unopened.display())),
+            (0, format!("request open {}\n", unopened.display())),
             (0, "activate launcher-token\n".into())
         ]
     );
@@ -130,7 +130,7 @@ fn native_wayland_launch_activates_the_window_that_received_the_last_file() {
     assert_eq!(
         launch(&runtime, &[&unopened, &first], &listeners),
         [
-            (0, format!("open {}\n", unopened.display())),
+            (0, format!("request open {}\n", unopened.display())),
             (1, format!("existing open {}\n", first.display())),
             (1, "activate launcher-token\n".into()),
         ]

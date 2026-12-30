@@ -2166,22 +2166,17 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             instance::raise(ui.window());
         }
         Event::ForwardedOpen(command, mut reply) => {
-            // A timed-out launcher may already have opened the file somewhere else.
-            if !instance::waiting_for_reply(&reply) {
+            let path = command.strip_prefix("open ");
+            let accepted = app.project.is_none() && (path.is_some() || command == "new");
+            // Accept before reading the file. Later commands wait for this handler on the UI thread.
+            if reply.write_all(&[u8::from(accepted)]).is_err() || !accepted {
                 return;
             }
-            let accepted = if app.project.is_some() {
-                false
-            } else if let Some(path) = command.strip_prefix("open ") {
+            if let Some(path) = path {
                 open_named(app, ui, Path::new(path));
-                true
-            } else if command == "new" {
-                new_file(app, ui);
-                true
             } else {
-                false
-            };
-            let _ = reply.write_all(&[u8::from(accepted)]);
+                new_file(app, ui);
+            }
         }
         Event::OpenExisting(path, mut reply) => {
             let path = Path::new(&path);
@@ -3333,10 +3328,10 @@ fn run(
         let weak = ui.as_weak();
         if app.borrow().project.is_none()
             && !instance::claim_keyed_with_reply(&key, "new", move |command, reply| {
-                if command == "activate" || command.starts_with("activate ") {
-                    post(&weak, Event::Command(command));
+                if let Some(command) = command.strip_prefix("request ") {
+                    post(&weak, Event::ForwardedOpen(command.to_owned(), reply));
                 } else {
-                    post(&weak, Event::ForwardedOpen(command, reply));
+                    post(&weak, Event::Command(command));
                 }
             })
         {
