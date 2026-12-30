@@ -103,7 +103,7 @@ pub(super) fn route_arguments(
                 reply
             },
             |key, command| {
-                if native.is_some() && !key.starts_with('e') && instance::send_keyed(key, command) {
+                if native.is_some() && !key.starts_with('e') && instance::request_open(key, command) {
                     last_destination.replace(Some(key.to_owned()));
                     return true;
                 }
@@ -174,9 +174,13 @@ fn forward_files_to_existing_windows(
                     }
                 }
             }
-            !keys
-                .iter()
-                .any(|key| !unresponsive.contains(key.as_str()) && open(key, &command))
+            !keys.iter().any(|key| {
+                !unresponsive.contains(key.as_str())
+                    && !unresponsive
+                        .iter()
+                        .any(|stalled| stalled.strip_prefix('e') == Some(key.as_str()))
+                    && open(key, &command)
+            })
         })
         .collect()
 }
@@ -234,6 +238,20 @@ fn route_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stalled_window_is_also_skipped_for_ordinary_opens() {
+        let remaining = forward_files_to_existing_windows(
+            vec![PathBuf::from("/new.md")],
+            &["ew1".into(), "w1".into(), "w2".into()],
+            |key, _, _| if key == "ew1" { Reply::Busy } else { Reply::Declined },
+            |key, command| {
+                assert_eq!((key, command), ("w2", "open /new.md"));
+                true
+            },
+        );
+        assert!(remaining.is_empty());
+    }
 
     #[test]
     fn an_open_tab_on_another_workspace_wins_over_a_local_open() {

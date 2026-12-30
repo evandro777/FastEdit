@@ -22,6 +22,7 @@ fn launch(runtime: &Path, args: &[&Path], listeners: &[UnixListener]) -> Vec<(us
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut commands = Vec::new();
+    let mut pending_open = None;
     loop {
         let exit = child.try_wait().unwrap();
         for (index, listener) in listeners.iter().enumerate() {
@@ -35,13 +36,26 @@ fn launch(runtime: &Path, args: &[&Path], listeners: &[UnixListener]) -> Vec<(us
                 let mut command = String::new();
                 BufReader::new(&stream).read_line(&mut command).unwrap();
                 if let Some(path) = command.strip_prefix("existing open ") {
+                    assert!(
+                        pending_open.is_none(),
+                        "probed the next file before the ordinary open was handled"
+                    );
                     let owns_tab =
                         (index == 1 && path.ends_with("/first.md\n")) || (index == 2 && path.ends_with("/second.md\n"));
                     stream.write_all(&[u8::from(owns_tab)]).unwrap();
+                    if owns_tab {
+                        commands.push((index, command));
+                    }
                 } else {
+                    if command == "new\n" || command.starts_with("open ") {
+                        pending_open = Some((stream, Instant::now() + Duration::from_millis(75)));
+                    }
                     commands.push((index, command));
                 }
             }
+        }
+        if pending_open.as_ref().is_some_and(|(_, ready)| Instant::now() >= *ready) {
+            pending_open.take().unwrap().0.write_all(&[1]).unwrap();
         }
         if let Some(status) = exit {
             assert!(status.success());
@@ -76,8 +90,9 @@ fn native_wayland_launch_activates_the_window_that_received_the_last_file() {
         .into_iter()
         .enumerate()
         .map(|(index, prefix)| {
+            let id = if index == 1 { 0 } else { index };
             let listener =
-                UnixListener::bind(runtime.join(format!("fastedit-{prefix}w{hash:016x}_{index}.sock"))).unwrap();
+                UnixListener::bind(runtime.join(format!("fastedit-{prefix}w{hash:016x}_{id}.sock"))).unwrap();
             listener.set_nonblocking(true).unwrap();
             listener
         })
@@ -98,11 +113,27 @@ fn native_wayland_launch_activates_the_window_that_received_the_last_file() {
     );
     assert_eq!(
         launch(&runtime, &[&first, &second], &listeners),
-        [(2, "activate launcher-token\n".into())]
+        [
+            (1, format!("existing open {}\n", first.display())),
+            (2, format!("existing open {}\n", second.display())),
+            (2, "activate launcher-token\n".into()),
+        ]
     );
     assert_eq!(
         launch(&runtime, &[&second, &first], &listeners),
-        [(1, "activate launcher-token\n".into())]
+        [
+            (2, format!("existing open {}\n", second.display())),
+            (1, format!("existing open {}\n", first.display())),
+            (1, "activate launcher-token\n".into()),
+        ]
+    );
+    assert_eq!(
+        launch(&runtime, &[&unopened, &first], &listeners),
+        [
+            (0, format!("open {}\n", unopened.display())),
+            (1, format!("existing open {}\n", first.display())),
+            (1, "activate launcher-token\n".into()),
+        ]
     );
     fs::remove_dir_all(runtime).unwrap();
 }

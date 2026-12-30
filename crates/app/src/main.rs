@@ -104,6 +104,7 @@ enum Event {
     Rescan,
     /// What a later start sent: `show`, or `open <path>`.
     Command(String),
+    ForwardedOpen(String, UnixStream),
     OpenExisting(String, UnixStream),
     /// The answer to the search in all files numbered `generation`.
     Found {
@@ -2164,6 +2165,24 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             }
             instance::raise(ui.window());
         }
+        Event::ForwardedOpen(command, mut reply) => {
+            // A timed-out launcher may already have opened the file somewhere else.
+            if !instance::waiting_for_reply(&reply) {
+                return;
+            }
+            let accepted = if app.project.is_some() {
+                false
+            } else if let Some(path) = command.strip_prefix("open ") {
+                open_named(app, ui, Path::new(path));
+                true
+            } else if command == "new" {
+                new_file(app, ui);
+                true
+            } else {
+                false
+            };
+            let _ = reply.write_all(&[u8::from(accepted)]);
+        }
         Event::OpenExisting(path, mut reply) => {
             let path = Path::new(&path);
             let tab = app.tabs.position_of(path, None);
@@ -3313,7 +3332,13 @@ fn run(
         listen_for_existing(&ui.as_weak(), app, &key);
         let weak = ui.as_weak();
         if app.borrow().project.is_none()
-            && !instance::claim_keyed(&key, "new", move |command| post(&weak, Event::Command(command)))
+            && !instance::claim_keyed_with_reply(&key, "new", move |command, reply| {
+                if command == "activate" || command.starts_with("activate ") {
+                    post(&weak, Event::Command(command));
+                } else {
+                    post(&weak, Event::ForwardedOpen(command, reply));
+                }
+            })
         {
             app.borrow_mut().loose = Some(key);
         }

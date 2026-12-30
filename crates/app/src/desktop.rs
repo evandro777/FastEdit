@@ -86,13 +86,17 @@ pub fn reuse_window(commands: &[String], wayland: bool, xwayland: bool, wayland_
     };
     let windows = (!wayland || xwayland).then(windows_here).flatten();
     let keys = window_keys(wayland, windows, wayland_prefix, instance::keys);
-    let Some(key) = keys.iter().find(|key| instance::send_keyed(key, first)) else {
+    let send = |key: &str, command: &str| {
+        if key.starts_with('w') {
+            instance::request_open(key, command)
+        } else {
+            instance::send_keyed(key, command)
+        }
+    };
+    let Some(key) = keys.iter().find(|key| send(key, first)) else {
         return 0;
     };
-    let sent = 1 + rest
-        .iter()
-        .take_while(|command| instance::send_keyed(key, command))
-        .count();
+    let sent = 1 + rest.iter().take_while(|command| send(key, command)).count();
     if sent == commands.len() && key.starts_with('w') {
         instance::activate_forwarded(key);
     }

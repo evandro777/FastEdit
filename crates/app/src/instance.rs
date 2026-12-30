@@ -102,6 +102,19 @@ pub fn request_keyed(key: &str, command: &str, timeout: Duration) -> Reply {
     }
 }
 
+pub fn waiting_for_reply(stream: &UnixStream) -> bool {
+    use rustix::net::RecvFlags;
+    let mut byte = [0];
+    matches!(
+        net::recv(stream, &mut byte[..], RecvFlags::PEEK | RecvFlags::DONTWAIT),
+        Err(rustix::io::Errno::AGAIN)
+    )
+}
+
+pub fn request_open(key: &str, command: &str) -> bool {
+    matches!(request_keyed(key, command, Duration::from_secs(1)), Reply::Accepted)
+}
+
 /// The keys that start with `prefix` and have a socket file. A crashed run leaves one behind: only a send tells.
 #[allow(dead_code)] // only the apps with one instance per key call it
 pub fn keys(prefix: &str) -> Vec<String> {
