@@ -3,11 +3,22 @@ use std::{
     io::{BufRead, BufReader, ErrorKind, Write},
     os::unix::{fs::MetadataExt, net::UnixListener},
     path::Path,
-    process::Command,
+    process::{Command, Output, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 fn launch(runtime: &Path, args: &[&Path], listeners: &[UnixListener]) -> Vec<(usize, String)> {
+    let (output, commands) = run_launch(runtime, args, listeners, false);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    commands
+}
+
+fn run_launch(
+    runtime: &Path,
+    args: &[&Path],
+    listeners: &[UnixListener],
+    legacy: bool,
+) -> (Output, Vec<(usize, String)>) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_fastedit"))
         .args(args)
         .env("XDG_RUNTIME_DIR", runtime)
@@ -18,6 +29,7 @@ fn launch(runtime: &Path, args: &[&Path], listeners: &[UnixListener]) -> Vec<(us
         .env_remove("DISPLAY")
         .env_remove("FLATPAK_ID")
         .env_remove("FASTEDIT_FIXTURES")
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -47,7 +59,12 @@ fn launch(runtime: &Path, args: &[&Path], listeners: &[UnixListener]) -> Vec<(us
                         commands.push((index, command));
                     }
                 } else {
-                    if command == "request new\n" || command.starts_with("request open ") {
+                    if legacy {
+                        assert!(
+                            command != "new\n" && !command.starts_with("open "),
+                            "an older window would execute {command:?}"
+                        );
+                    } else if command == "request new\n" || command.starts_with("request open ") {
                         pending_open = Some((stream, Instant::now() + Duration::from_millis(75)));
                     }
                     commands.push((index, command));
@@ -57,9 +74,8 @@ fn launch(runtime: &Path, args: &[&Path], listeners: &[UnixListener]) -> Vec<(us
         if pending_open.as_ref().is_some_and(|(_, ready)| Instant::now() >= *ready) {
             pending_open.take().unwrap().0.write_all(&[1]).unwrap();
         }
-        if let Some(status) = exit {
-            assert!(status.success());
-            return commands;
+        if exit.is_some() {
+            return (child.wait_with_output().unwrap(), commands);
         }
         if Instant::now() >= deadline {
             child.kill().unwrap();
@@ -76,7 +92,7 @@ fn native_wayland_launch_activates_the_window_that_received_the_last_file() {
     let runtime = std::env::temp_dir().join(format!("fastedit-{unique:x}"));
     fs::create_dir(&runtime).unwrap();
     let display = runtime.join("wayland-test");
-    let _display = UnixListener::bind(&display).unwrap();
+    let compositor = UnixListener::bind(&display).unwrap();
     let display = fs::metadata(display).unwrap();
     let hash = display
         .dev()
@@ -135,5 +151,28 @@ fn native_wayland_launch_activates_the_window_that_received_the_last_file() {
             (1, "activate launcher-token\n".into()),
         ]
     );
+    assert_eq!(
+        launch(&runtime, &[&unopened, &unopened], &listeners),
+        [
+            (0, format!("request open {}\n", unopened.display())),
+            (0, "activate launcher-token\n".into()),
+        ]
+    );
+    assert_eq!(
+        launch(&runtime, &[&first, &second, &first], &listeners),
+        [
+            (2, format!("existing open {}\n", second.display())),
+            (1, format!("existing open {}\n", first.display())),
+            (1, "activate launcher-token\n".into()),
+        ]
+    );
+
+    // Leave the display socket path in place so routing still identifies the display.
+    // Connecting fails immediately if the launcher falls back to creating its own window.
+    drop(compositor);
+    let (fallback, commands) = run_launch(&runtime, &[], &listeners[..1], true);
+    assert_eq!(commands, [(0, "request new\n".into())]);
+    assert!(!fallback.status.success());
+    assert!(String::from_utf8_lossy(&fallback.stderr).contains("cannot start the Slint software renderer"));
     fs::remove_dir_all(runtime).unwrap();
 }

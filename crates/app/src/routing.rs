@@ -79,6 +79,12 @@ pub(super) fn route_arguments(
         }
     }
     if folders.is_empty() && !files.is_empty() {
+        // Keep the last mention so the last requested file still determines the active tab.
+        let mut seen = HashSet::new();
+        files.reverse();
+        files.retain(|file| seen.insert(file.clone()));
+        files.reverse();
+
         let native = wayland_prefix.filter(|_| !xwayland);
         let mut keys = if let Some(prefix) = native {
             instance::keys(&format!("e{prefix}"))
