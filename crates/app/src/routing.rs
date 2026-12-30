@@ -72,24 +72,50 @@ pub(super) fn route_arguments(
         }
     }
     // Each additional folder is a start of its own, with its own files.
-    let (files, others) = split_by_folder(&folders, files);
+    let (mut files, others) = split_by_folder(&folders, files);
     for (folder, theirs) in folders.iter().skip(1).zip(others) {
         if let Ok(exe) = std::env::current_exe() {
             spawn_reaped(std::process::Command::new(exe).arg(folder).args(theirs));
         }
     }
-    if !xwayland
-        && folders.is_empty()
-        && !files.is_empty()
-        && let Some(prefix) = wayland_prefix
-    {
-        let files = forward_wayland_files(
-            files,
-            &instance::keys(prefix),
-            instance::request_keyed,
-            instance::send_keyed,
+    if folders.is_empty() && !files.is_empty() {
+        let native = wayland_prefix.filter(|_| !xwayland);
+        let mut keys = if let Some(prefix) = native {
+            instance::keys(&format!("e{prefix}"))
+        } else {
+            desktop::existing_x11_keys()
+        };
+        if let Some(prefix) = native {
+            keys.extend(instance::keys(prefix));
+        }
+        let token = std::cell::Cell::new(
+            std::env::var("XDG_ACTIVATION_TOKEN")
+                .ok()
+                .filter(|token| !token.is_empty() && !token.chars().any(char::is_whitespace)),
         );
-        return (!files.is_empty()).then_some((None, files));
+        files = forward_files_to_existing_windows(
+            files,
+            &keys,
+            |key, command, timeout| {
+                if !key.starts_with('e') {
+                    return Reply::Declined;
+                }
+                let token_value = token.take();
+                let reply = if let Some(value) = &token_value {
+                    instance::request_keyed(key, &format!("activate {value} {command}"), timeout)
+                } else {
+                    instance::request_keyed(key, command, timeout)
+                };
+                if !matches!(reply, Reply::Accepted) {
+                    token.set(token_value);
+                }
+                reply
+            },
+            |key, command| native.is_some() && !key.starts_with('e') && instance::send_keyed(key, command),
+        );
+        if native.is_some() || files.is_empty() {
+            return (!files.is_empty()).then_some((None, files));
+        }
     }
     route_files(
         folders.into_iter().next(),
@@ -101,7 +127,7 @@ pub(super) fn route_arguments(
     )
 }
 
-fn forward_wayland_files(
+fn forward_files_to_existing_windows(
     files: Vec<PathBuf>,
     keys: &[String],
     open_existing: impl Fn(&str, &str, Duration) -> Reply,
@@ -207,9 +233,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_open_tab_on_another_workspace_wins_over_a_local_open() {
+        let files = vec![PathBuf::from("/project/open.md")];
+        let remaining = forward_files_to_existing_windows(
+            files,
+            &["ex1".into(), "ex2".into()],
+            |key, command, _| {
+                assert_eq!(command, "existing open /project/open.md");
+                if key == "ex2" { Reply::Accepted } else { Reply::Declined }
+            },
+            |_, _| panic!("opened a duplicate tab"),
+        );
+        assert!(remaining.is_empty());
+    }
+
+    #[test]
     fn native_wayland_prefers_the_window_with_each_file_already_open() {
         let sent = RefCell::new(Vec::new());
-        let remaining = forward_wayland_files(
+        let remaining = forward_files_to_existing_windows(
             ["/first.md", "/second.md", "/new.md", "/bad\nname.md"]
                 .map(PathBuf::from)
                 .to_vec(),
@@ -245,7 +286,7 @@ mod tests {
     #[test]
     fn native_wayland_retries_a_busy_window_before_opening_a_copy() {
         let attempts = std::cell::Cell::new(0);
-        let remaining = forward_wayland_files(
+        let remaining = forward_files_to_existing_windows(
             vec![PathBuf::from("/open.md")],
             &["w1".into(), "w2".into()],
             |key, _, _| {
@@ -264,7 +305,7 @@ mod tests {
     #[test]
     fn native_wayland_does_not_wait_for_a_stalled_window_for_every_file() {
         let attempts = std::cell::Cell::new(0);
-        let remaining = forward_wayland_files(
+        let remaining = forward_files_to_existing_windows(
             ["/existing.md", "/new.md", "/existing.md"].map(PathBuf::from).to_vec(),
             &["w1".into(), "w2".into()],
             |key, command, _| match (key, command) {

@@ -319,6 +319,71 @@ pub fn raise(window: &slint::Window) {
     }
 }
 
+pub fn raise_existing(window: &slint::Window, token: Option<&str>) {
+    use slint::winit_030::{
+        WinitWindowAccessor,
+        winit::{
+            raw_window_handle::{HasWindowHandle, RawWindowHandle},
+            window::UserAttentionType,
+        },
+    };
+    raise(window);
+    window.with_winit_window(|window| {
+        if matches!(
+            window.window_handle().map(|handle| handle.as_raw()),
+            Ok(RawWindowHandle::Wayland(_))
+        ) && token.and_then(|token| activate_wayland(window, token)).is_none()
+        {
+            window.request_user_attention(Some(UserAttentionType::Informational));
+        }
+    });
+}
+
+fn activate_wayland(window: &slint::winit_030::winit::window::Window, token: &str) -> Option<()> {
+    use slint::winit_030::winit::raw_window_handle::{
+        HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
+    };
+    use wayland_client::{
+        Connection, Dispatch, Proxy,
+        globals::{GlobalListContents, registry_queue_init},
+        protocol::{wl_registry, wl_surface::WlSurface},
+    };
+    use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+
+    struct Activation;
+    wayland_client::delegate_noop!(Activation: ignore XdgActivationV1);
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Activation {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &wayland_client::QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
+        return None;
+    };
+    let RawWindowHandle::Wayland(surface) = window.window_handle().ok()?.as_raw() else {
+        return None;
+    };
+    // Winit owns both handles and keeps them alive for this call on the window thread.
+    let backend = unsafe { wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast()) };
+    let connection = Connection::from_backend(backend);
+    let id =
+        unsafe { wayland_backend::client::ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast()) }
+            .ok()?;
+    let surface = WlSurface::from_id(&connection, id).ok()?;
+    let (globals, queue) = registry_queue_init::<Activation>(&connection).ok()?;
+    let activation: XdgActivationV1 = globals.bind(&queue.handle(), 1..=1, ()).ok()?;
+    activation.activate(token.to_owned(), &surface);
+    activation.destroy();
+    connection.flush().ok()
+}
+
 /// Asks the window manager what a pager (`wmctrl -a`) asks: go to the window's workspace, then focus it.
 #[allow(dead_code)]
 fn activate_x11(window: u32) -> Option<()> {

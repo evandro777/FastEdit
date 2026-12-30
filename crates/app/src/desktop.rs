@@ -110,6 +110,17 @@ fn window_keys(
 
 /// The X windows on the current workspace, top-most first. None when there is no X server or it names no workspace.
 fn windows_here() -> Option<Vec<u32>> {
+    x11_windows(true)
+}
+
+pub fn existing_x11_keys() -> Vec<String> {
+    x11_windows(false).map_or_else(
+        || instance::keys("ex"),
+        |windows| windows.iter().map(|id| format!("ex{id}")).collect(),
+    )
+}
+
+fn x11_windows(current_only: bool) -> Option<Vec<u32>> {
     let (conn, screen) = x11rb::connect(None).ok()?;
     let root = conn.setup().roots.get(screen)?.root;
     let property = |window: u32, name: &str| -> Option<Vec<u32>> {
@@ -117,8 +128,12 @@ fn windows_here() -> Option<Vec<u32>> {
         let reply = conn.get_property(false, window, atom, AtomEnum::ANY, 0, 4096);
         Some(reply.ok()?.reply().ok()?.value32()?.collect())
     };
+    let mut stacking = property(root, "_NET_CLIENT_LIST_STACKING")?;
+    if !current_only {
+        stacking.reverse();
+        return Some(stacking);
+    }
     let current = *property(root, "_NET_CURRENT_DESKTOP")?.first()?;
-    let stacking = property(root, "_NET_CLIENT_LIST_STACKING")?;
     Some(on_desktop(current, &stacking, |w| {
         property(w, "_NET_WM_DESKTOP")?.first().copied()
     }))

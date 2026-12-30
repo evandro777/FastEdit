@@ -104,7 +104,7 @@ enum Event {
     Rescan,
     /// What a later start sent: `show`, or `open <path>`.
     Command(String),
-    OpenExisting(String, UnixStream),
+    OpenExisting(String, Option<String>, UnixStream),
     /// The answer to the search in all files numbered `generation`.
     Found {
         generation: u64,
@@ -187,6 +187,7 @@ struct App {
     git: git::State,
     /// The socket a window without a folder is found by, for a start with no arguments (`desktop.rs`).
     loose: Option<String>,
+    existing_listener: Option<String>,
     /// Columns the text is wrapped at, from the width of the window.
     cols: usize,
     pending: Pending,
@@ -1897,20 +1898,39 @@ fn claim_project(weak: &slint::Weak<Main>, root: &Path) -> bool {
 fn listen_while_loose(weak: slint::Weak<Main>, app: Rc<RefCell<App>>, tries: u8) {
     slint::Timer::single_shot(Duration::from_millis(200), move || {
         let Some(ui) = weak.upgrade() else { return };
-        if app.borrow().project.is_some() {
-            return;
-        }
         let Some(key) = desktop::window_key(ui.window()) else {
             if tries > 1 {
                 listen_while_loose(weak, app, tries - 1);
             }
             return;
         };
+        listen_for_existing(&weak, &app, &key);
+        if app.borrow().project.is_some() {
+            return;
+        }
         let weak = weak.clone();
         if !instance::claim_keyed(&key, "new", move |command| post(&weak, Event::Command(command))) {
             app.borrow_mut().loose = Some(key);
         }
     });
+}
+
+fn listen_for_existing(weak: &slint::Weak<Main>, app: &RefCell<App>, key: &str) {
+    let key = format!("e{key}");
+    let weak = weak.clone();
+    if !instance::claim_keyed_with_reply(&key, "probe", move |command, reply| {
+        let (command, token) = command
+            .strip_prefix("activate ")
+            .and_then(|request| request.split_once(' '))
+            .map_or((command.as_str(), None), |(token, command)| {
+                (command, Some(token.to_owned()))
+            });
+        if let Some(path) = command.strip_prefix("existing open ") {
+            post(&weak, Event::OpenExisting(path.to_owned(), token, reply));
+        }
+    }) {
+        app.borrow_mut().existing_listener = Some(key);
+    }
 }
 
 fn stop_being_loose(app: &mut App) {
@@ -2140,13 +2160,9 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             }
             instance::raise(ui.window());
         }
-        Event::OpenExisting(path, mut reply) => {
+        Event::OpenExisting(path, token, mut reply) => {
             let path = Path::new(&path);
-            let tab = app
-                .project
-                .is_none()
-                .then(|| app.tabs.position_of(path, None))
-                .flatten();
+            let tab = app.tabs.position_of(path, None);
             // A caller that has already timed out may have sent the file to another window.
             if reply.write_all(&[u8::from(tab.is_some())]).is_ok()
                 && let Some(tab) = tab
@@ -2154,7 +2170,7 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 remember_scroll(app, ui);
                 app.tabs.activate(tab);
                 arrive(app, ui);
-                instance::raise(ui.window());
+                instance::raise_existing(ui.window(), token.as_deref());
             }
         }
     }
@@ -2212,9 +2228,7 @@ fn main() {
     let wayland = desktop::wayland_session();
     let xwayland = desktop::use_xwayland();
     let wayland_prefix = wayland.then(desktop::wayland_socket_prefix).flatten();
-    let native_wayland_prefix = wayland_prefix
-        .as_deref()
-        .filter(|_| !fixture_run && !xwayland && !args.iter().any(|path| path.is_dir()));
+    let native_wayland_prefix = wayland_prefix.as_deref().filter(|_| !fixture_run && !xwayland);
     // Give a competing launch time to publish its listener without waiting forever on a stalled startup.
     let startup_lock = native_wayland_prefix.and_then(instance::startup_lock);
     let (folder, mut files) = if fixture_run {
@@ -3292,14 +3306,11 @@ fn run(
     ui.show().unwrap();
     instance::activate_when_mapped(ui);
     if let Some(key) = native_wayland_prefix.and_then(desktop::wayland_window_key) {
+        listen_for_existing(&ui.as_weak(), app, &key);
         let weak = ui.as_weak();
-        if !instance::claim_keyed_with_reply(&key, "new", move |command, reply| {
-            let event = match command.strip_prefix("existing open ") {
-                Some(path) => Event::OpenExisting(path.to_owned(), reply),
-                None => Event::Command(command),
-            };
-            post(&weak, event);
-        }) {
+        if app.borrow().project.is_none()
+            && !instance::claim_keyed(&key, "new", move |command| post(&weak, Event::Command(command)))
+        {
             app.borrow_mut().loose = Some(key);
         }
     } else if !fixture_run {
@@ -3308,6 +3319,9 @@ fn run(
     drop(startup_lock);
     slint::run_event_loop().unwrap();
     stop_being_loose(&mut app.borrow_mut());
+    if let Some(key) = app.borrow_mut().existing_listener.take() {
+        instance::release_keyed(&key);
+    }
     // The window was closed, so unsaved texts were asked about. A crash or a kill never gets here.
     let recovery = app.borrow_mut().recovery.take();
     if let Some(recovery) = recovery {
