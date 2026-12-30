@@ -11,6 +11,7 @@ pub mod files;
 pub mod git;
 pub mod html;
 pub mod lint;
+pub mod preview;
 pub mod project;
 pub mod settings;
 pub mod spell;

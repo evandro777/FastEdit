@@ -92,7 +92,15 @@ fn view_block(b: markdown::Block, dir: Option<&Path>) -> ViewBlock {
         Kind::PageBreak => (8, 0),
     };
     let (text, dark) = match b.kind {
-        Kind::Text | Kind::Alert => (styled(&markdown::join_soft_breaks(&b.text)), styled("")),
+        Kind::Text => (styled(&markdown::join_soft_breaks(&b.text)), styled("")),
+        Kind::Alert => {
+            // FastMarkdown numbers the alert kinds in Note, Tip, Important, Warning, Caution order.
+            let icon = ["", "ⓘ", "💡︎", "🗨︎", "⚠︎", "🛑︎"]
+                .get(usize::from(b.alert))
+                .copied()
+                .unwrap_or_default();
+            (styled(&format!("{icon} {}", b.text)), styled(""))
+        }
         Kind::Code => code_text(&b.lang, &b.text),
         _ => (styled(""), styled("")),
     };
@@ -200,7 +208,7 @@ pub(super) fn refresh_view(app: &mut App, ui: &Main) {
     let blocks = match app.tabs.active() {
         Some(doc) if doc.view && doc.is_markdown() => {
             let dir = doc.path.as_deref().and_then(Path::parent);
-            markdown::blocks(doc.editor.buf.text())
+            fastedit_core::preview::blocks(doc.editor.buf.text())
                 .into_iter()
                 .map(|b| view_block(b, dir))
                 .collect()
