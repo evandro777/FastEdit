@@ -4,7 +4,7 @@ use crate::markdown;
 use pulldown_cmark::{Event, Parser, Tag};
 
 pub fn blocks(source: &str) -> Vec<markdown::Block> {
-    if !source.contains("[!") {
+    if !source.contains("[!") && !source.as_bytes().windows(4).any(|s| s.eq_ignore_ascii_case(b"<ins")) {
         return markdown::blocks(source);
     }
 
@@ -16,7 +16,22 @@ pub fn blocks(source: &str) -> Vec<markdown::Block> {
         token.push('X');
     }
     let mut copied = 0;
-    while let Some((event, _)) = events.next() {
+    while let Some((event, range)) = events.next() {
+        if let Event::InlineHtml(tag) = &event
+            && range.start >= copied
+            && let Some(replacement) = if tag.eq_ignore_ascii_case("<ins>") {
+                Some("<u>")
+            } else if tag.eq_ignore_ascii_case("</ins>") {
+                Some("</u>")
+            } else {
+                None
+            }
+        {
+            normalized.push_str(&source[copied..range.start]);
+            normalized.push_str(replacement);
+            copied = range.end;
+            continue;
+        }
         if !matches!(event, Event::Start(Tag::BlockQuote(None))) {
             continue;
         }
@@ -75,6 +90,13 @@ pub fn blocks(source: &str) -> Vec<markdown::Block> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inserted_text_is_underlined_in_the_preview() {
+        let actual = blocks("This is an <ins>underlined</ins> text. `<ins>example</ins>`");
+        let expected = markdown::blocks("This is an <u>underlined</u> text. `<ins>example</ins>`");
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn inline_alert_text_overrides_the_displayed_title() {
