@@ -82,7 +82,7 @@ pub(super) fn route_arguments(
         // Keep the last mention so the last requested file still determines the active tab.
         let mut seen = HashSet::new();
         files.reverse();
-        files.retain(|file| seen.insert(file.clone()));
+        files.retain(|file| seen.insert(canonical(file)));
         files.reverse();
 
         let native = wayland_prefix.filter(|_| !xwayland);
@@ -116,8 +116,7 @@ pub(super) fn route_arguments(
                 false
             },
         );
-        if native.is_some()
-            && files.is_empty()
+        if files.is_empty()
             && let Some(key) = last_destination.into_inner()
         {
             instance::activate_forwarded(&key);

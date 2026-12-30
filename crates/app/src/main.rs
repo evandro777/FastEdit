@@ -2188,7 +2188,6 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 remember_scroll(app, ui);
                 app.tabs.activate(tab);
                 arrive(app, ui);
-                instance::raise(ui.window());
             }
         }
     }

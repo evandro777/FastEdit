@@ -1,14 +1,17 @@
 use std::{
     fs,
     io::{BufRead, BufReader, ErrorKind, Write},
-    os::unix::{fs::MetadataExt, net::UnixListener},
+    os::unix::{
+        fs::{MetadataExt, symlink},
+        net::UnixListener,
+    },
     path::Path,
     process::{Command, Output, Stdio},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 fn launch(runtime: &Path, args: &[&Path], listeners: &[UnixListener]) -> Vec<(usize, String)> {
-    let (output, commands) = run_launch(runtime, args, listeners, false);
+    let (output, commands) = run_launch(runtime, args, listeners, Some("wayland-test"), false);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     commands
 }
@@ -17,14 +20,24 @@ fn run_launch(
     runtime: &Path,
     args: &[&Path],
     listeners: &[UnixListener],
+    display: Option<&str>,
     legacy: bool,
 ) -> (Output, Vec<(usize, String)>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_fastedit"))
+    let mut launcher = Command::new(env!("CARGO_BIN_EXE_fastedit"));
+    if let Some(display) = display {
+        launcher
+            .env("WAYLAND_DISPLAY", display)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("XDG_ACTIVATION_TOKEN", "launcher-token");
+    } else {
+        launcher
+            .env_remove("WAYLAND_DISPLAY")
+            .env("XDG_SESSION_TYPE", "x11")
+            .env_remove("XDG_ACTIVATION_TOKEN");
+    }
+    let mut child = launcher
         .args(args)
         .env("XDG_RUNTIME_DIR", runtime)
-        .env("WAYLAND_DISPLAY", "wayland-test")
-        .env("XDG_SESSION_TYPE", "wayland")
-        .env("XDG_ACTIVATION_TOKEN", "launcher-token")
         .env_remove("WAYLAND_SOCKET")
         .env_remove("DISPLAY")
         .env_remove("FLATPAK_ID")
@@ -158,6 +171,16 @@ fn native_wayland_launch_activates_the_window_that_received_the_last_file() {
             (0, "activate launcher-token\n".into()),
         ]
     );
+    let alias = runtime.join("alias.md");
+    fs::write(&unopened, "text").unwrap();
+    symlink(&unopened, &alias).unwrap();
+    assert_eq!(
+        launch(&runtime, &[&unopened, &alias], &listeners),
+        [
+            (0, format!("request open {}\n", alias.display())),
+            (0, "activate launcher-token\n".into()),
+        ]
+    );
     assert_eq!(
         launch(&runtime, &[&first, &second, &first], &listeners),
         [
@@ -170,9 +193,25 @@ fn native_wayland_launch_activates_the_window_that_received_the_last_file() {
     // Leave the display socket path in place so routing still identifies the display.
     // Connecting fails immediately if the launcher falls back to creating its own window.
     drop(compositor);
-    let (fallback, commands) = run_launch(&runtime, &[], &listeners[..1], true);
+    let (fallback, commands) = run_launch(&runtime, &[], &listeners[..1], Some("wayland-test"), true);
     assert_eq!(commands, [(0, "request new\n".into())]);
     assert!(!fallback.status.success());
     assert!(String::from_utf8_lossy(&fallback.stderr).contains("cannot start the Slint software renderer"));
+
+    let x11 = ["unused", "fastedit-ex1.sock", "fastedit-ex2.sock"].map(|name| {
+        let listener = UnixListener::bind(runtime.join(name)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        listener
+    });
+    let (output, commands) = run_launch(&runtime, &[&first, &second], &x11, None, false);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        commands,
+        [
+            (1, format!("existing open {}\n", first.display())),
+            (2, format!("existing open {}\n", second.display())),
+            (2, "activate\n".into()),
+        ]
+    );
     fs::remove_dir_all(runtime).unwrap();
 }
