@@ -51,6 +51,18 @@
     <launchable type="desktop-id">io.github.evandro777.FastEdit.desktop</launchable>
     <content_rating type="oars-1.1"/>
     <releases>
+        <release version="0.6.0" date="2026-12-30">
+            <description>
+                <p>More reliable file opening on Wayland and in Flatpak.</p>
+                <ul>
+                    <li>Opening a file on native Wayland can reuse a window on the same display and prefers the window that already has that file open.</li>
+                    <li>Simultaneous launches can share a window, and a stalled window no longer holds up every file in a batch.</li>
+                    <li>On X11 and XWayland, files that an existing window could not receive open locally.</li>
+                    <li>Flatpak uses Wayland when available and falls back to X11 on X11 sessions. Cinnamon users can opt into XWayland for the mixed-scale display workaround.</li>
+                    <li>Update zbus and zvariant to address two D-Bus denial-of-service advisories.</li>
+                </ul>
+            </description>
+        </release>
         <release version="0.5.0" date="2026-12-29">
             <description>
                 <p>Git source control, side-by-side file comparison, and spell check.</p>
