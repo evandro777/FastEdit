@@ -280,13 +280,15 @@ impl Project {
         }
     }
 
-    /// Opens the folders above `file`, so it shows in the tree.
-    pub fn reveal(&mut self, file: &str) {
+    /// Opens the folders above `file` and reports whether any needed opening.
+    pub fn reveal(&mut self, file: &str) -> bool {
         let mut at = 0;
+        let mut changed = false;
         while let Some(i) = file[at..].find('/') {
-            self.expanded.insert(file[..at + i].to_string());
+            changed |= self.expanded.insert(file[..at + i].to_string());
             at += i + 1;
         }
+        changed
     }
 
     /// The visible lines: folders first, then files, each sorted without regard to case.

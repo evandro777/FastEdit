@@ -17,8 +17,8 @@ use fastedit_core::{
 use slint::winit_030::{
     EventResult, WinitWindowAccessor,
     winit::{
-        event::WindowEvent as WinitWindowEvent,
-        keyboard::{Key as WinitKey, NamedKey},
+        event::{ElementState, WindowEvent as WinitWindowEvent},
+        keyboard::{Key as WinitKey, KeyCode, ModifiersState, NamedKey, PhysicalKey},
     },
 };
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, SharedString, VecModel, platform::Key as SlintKey};
@@ -50,6 +50,7 @@ mod prefs;
 mod quick;
 mod routing;
 mod spelling;
+mod switcher;
 mod system;
 mod tree;
 mod watch;
@@ -182,6 +183,7 @@ enum Pending {
 #[derive(Default)]
 struct App {
     tabs: Tabs,
+    switcher: switcher::Switcher,
     watcher: Option<watch::Watcher>,
     disk_issues: HashMap<u64, (DiskIssue, bool)>,
     project: Option<Project>,
@@ -685,24 +687,28 @@ fn refresh_bars(app: &mut App, ui: &Main) {
     ui.set_window_title(parts.join(" — ").into());
 }
 
-/// The project tree, with the open file marked.
-fn refresh_tree(app: &mut App, ui: &Main) {
-    let active = app
+fn mark_active_file(app: &App, ui: &Main) {
+    let relative = app
         .tabs
         .docs()
         .get(app.tabs.active_index())
-        .and_then(|d| d.path.clone());
+        .and_then(|d| d.path.as_deref())
+        .and_then(|path| rel_path(&app.project.as_ref()?.root, path));
+    ui.set_active_file(relative.unwrap_or_default().into());
+}
+
+/// Rebuilds the visible rows after the project or its Git badges change.
+fn refresh_tree(app: &mut App, ui: &Main) {
+    mark_active_file(app, ui);
     let Some(p) = &app.project else {
         ui.set_has_project(false);
         ui.set_tree(model(Vec::new()));
         return;
     };
-    let active_rel = active.and_then(|path| rel_path(&p.root, &path));
     let rows: Vec<TreeItem> = p
         .rows()
         .into_iter()
         .map(|r| TreeItem {
-            active: !r.is_dir && active_rel.as_deref() == Some(r.rel.as_str()),
             kind: project::file_kind(&r.name),
             badge: if r.is_dir { "" } else { git::badge(app, &r.rel) }.into(),
             name: r.name.into(),
@@ -945,8 +951,13 @@ fn open_link(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, url: &str) {
 }
 
 fn refresh(app: &mut App, ui: &Main) {
-    refresh_bars(app, ui);
     refresh_tree(app, ui);
+    refresh_document(app, ui);
+}
+
+fn refresh_document(app: &mut App, ui: &Main) {
+    app.switcher.update(&app.tabs, ui);
+    refresh_bars(app, ui);
     refresh_editor(app, ui);
     refresh_view(app, ui);
 }
@@ -1082,9 +1093,11 @@ fn restore_scroll(app: &mut App, ui: &Main) {
         if doc.view {
             ui.invoke_preview_scroll_to(doc.preview_scroll);
             // Again once laid out: just-built blocks have no height yet, so the first call clamps to the top.
-            let (weak, y) = (ui.as_weak(), doc.preview_scroll);
+            let (weak, y, blocks) = (ui.as_weak(), doc.preview_scroll, ui.get_view_blocks());
             slint::Timer::single_shot(Duration::from_millis(30), move || {
-                if let Some(ui) = weak.upgrade() {
+                if let Some(ui) = weak.upgrade()
+                    && ui.get_view_blocks() == blocks
+                {
                     ui.invoke_preview_scroll_to(y);
                 }
             });
@@ -1094,7 +1107,8 @@ fn restore_scroll(app: &mut App, ui: &Main) {
 
 /// Shows the tab that was just chosen, scrolled where it was left.
 fn arrive(app: &mut App, ui: &Main) {
-    refresh(app, ui);
+    mark_active_file(app, ui);
+    refresh_document(app, ui);
     app.completed = text_state(app);
     show_completion(app, ui, Default::default());
     // The find bar belongs to the text it was opened on.
@@ -1302,8 +1316,9 @@ fn show_opened(app: &mut App, ui: &Main, path: &Path, open: fn(&mut Tabs, &Path,
             }
             if let Some(p) = &mut app.project
                 && let Some(rel) = rel_path(&p.root, path)
+                && p.reveal(&rel)
             {
-                p.reveal(&rel);
+                refresh_tree(app, ui);
             }
             arrive(app, ui);
         }
@@ -2185,9 +2200,7 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             if reply.write_all(&[u8::from(tab.is_some())]).is_ok()
                 && let Some(tab) = tab
             {
-                remember_scroll(app, ui);
-                app.tabs.activate(tab);
-                arrive(app, ui);
+                activate(app, ui, tab);
             }
         }
     }
@@ -2277,32 +2290,6 @@ fn main() {
     }
     let ui = Main::new().unwrap();
     let weak = ui.as_weak();
-    ui.window().on_winit_window_event({
-        let weak = weak.clone();
-        move |_, event| {
-            if let WinitWindowEvent::DroppedFile(path) = event {
-                post(&weak, Event::DroppedPath(path.clone()));
-            }
-            if let WinitWindowEvent::Focused(true) = event {
-                post(&weak, Event::Rescan);
-            }
-            // A window-manager grab (Alt+F10) moves the focus away and back, and winit answers with a made-up Alt
-            // release and press: the press would arm the menu again. Slint hides the flag, so drop them here.
-            if let WinitWindowEvent::KeyboardInput {
-                event,
-                is_synthetic: true,
-                ..
-            } = event
-                && event.logical_key == WinitKey::Named(NamedKey::Alt)
-            {
-                if let Some(ui) = weak.upgrade() {
-                    ui.set_alt_armed(false);
-                }
-                return EventResult::PreventDefault;
-            }
-            EventResult::Propagate
-        }
-    });
     // shortcut: a chosen font that was uninstalled falls back to Slint's default, not the system monospace; upgrade
     // by checking it against `mono_families()` here if that ever bites.
     // Two fontconfig runs of ~35 ms each: side by side, not one after the other, before the window shows.
@@ -2402,6 +2389,7 @@ fn main() {
             .and_then(Result::ok),
         ..App::default()
     }));
+    wire_native_events(&ui, &app);
     // Before anything is opened, the restored tabs included.
     app.borrow_mut().tabs.max_bytes = u64::from(settings.max_file_mb) << 20;
     // The grammars load on a thread; text is plain until they are there.
@@ -2751,6 +2739,91 @@ fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
     });
 }
 
+fn wire_native_events(ui: &Main, app: &Rc<RefCell<App>>) {
+    let (weak, app) = (ui.as_weak(), app.clone());
+    let mut control = [false; 2];
+    let mut modifiers = ModifiersState::empty();
+    ui.window().on_winit_window_event(move |_, event| {
+        let Some(ui) = weak.upgrade() else {
+            return EventResult::Propagate;
+        };
+        let switching = ui.get_switcher_tabs().row_count() > 0;
+        match event {
+            WinitWindowEvent::DroppedFile(path) => post(&weak, Event::DroppedPath(path.clone())),
+            WinitWindowEvent::Focused(true) => post(&weak, Event::Rescan),
+            WinitWindowEvent::Focused(false) => {
+                control = [false; 2];
+                modifiers = ModifiersState::empty();
+                if switching {
+                    app.borrow_mut().switcher.cancel(&ui);
+                }
+            }
+            WinitWindowEvent::ModifiersChanged(value) => modifiers = value.state(),
+            WinitWindowEvent::KeyboardInput {
+                event, is_synthetic, ..
+            } => {
+                // Slint hides the synthetic flag, so drop the Alt events that follow a window-manager grab here.
+                if *is_synthetic && event.logical_key == WinitKey::Named(NamedKey::Alt) {
+                    ui.set_alt_armed(false);
+                    return EventResult::PreventDefault;
+                }
+                let side = match event.physical_key {
+                    PhysicalKey::Code(KeyCode::ControlLeft) => Some(0),
+                    PhysicalKey::Code(KeyCode::ControlRight) => Some(1),
+                    _ => None,
+                };
+                if let Some(side) = side {
+                    if event.state == ElementState::Pressed {
+                        control[side] = true;
+                    } else if !is_synthetic {
+                        control[side] = false;
+                        if switching && control == [false; 2] {
+                            switcher::finish(&mut app.borrow_mut(), &ui);
+                        }
+                    } else if switching {
+                        return EventResult::PreventDefault;
+                    }
+                } else {
+                    // Slint can drop keyboard focus when an editor's caret is clipped by scrolling.
+                    if !is_synthetic && event.state == ElementState::Pressed {
+                        if event.logical_key == WinitKey::Named(NamedKey::Tab)
+                            && modifiers.control_key()
+                            && !modifiers.alt_key()
+                            && !modifiers.super_key()
+                            && !ui.get_overlay_open()
+                            && !ui.get_menu_active()
+                        {
+                            ui.invoke_app_key(
+                                char::from(SlintKey::Tab).to_string().into(),
+                                true,
+                                modifiers.shift_key(),
+                                false,
+                            );
+                            return EventResult::PreventDefault;
+                        }
+                        if switching && event.logical_key == WinitKey::Named(NamedKey::Escape) {
+                            ui.invoke_app_key(char::from(SlintKey::Escape).to_string().into(), false, false, false);
+                        }
+                    }
+                    if switching {
+                        return EventResult::PreventDefault;
+                    }
+                }
+            }
+            WinitWindowEvent::MouseInput { .. }
+            | WinitWindowEvent::MouseWheel { .. }
+            | WinitWindowEvent::CursorMoved { .. }
+            | WinitWindowEvent::Touch(_)
+                if switching =>
+            {
+                return EventResult::PreventDefault;
+            }
+            _ => {}
+        }
+        EventResult::Propagate
+    });
+}
+
 /// Timers, the window's shortcuts and what opens things.
 fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
     let weak = ui.as_weak();
@@ -2794,10 +2867,35 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
         }
     });
     // The shortcuts of the whole window.
+    ui.on_step_tab({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |forward| {
+            let (ui, mut a) = (weak.unwrap(), app.borrow_mut());
+            remember_scroll(&mut a, &ui);
+            a.tabs.step(forward);
+            arrive(&mut a, &ui);
+        }
+    });
     ui.on_app_key({
         let (weak, app) = (weak.clone(), app.clone());
         move |text, ctrl, shift, alt| {
             let ui = weak.unwrap();
+            let tab = match special_key(&text) {
+                Some((Key::Tab, implied)) if ctrl && !alt => Some(!(shift || implied)),
+                _ => None,
+            };
+            if let Some(forward) = tab {
+                let mut a = app.borrow_mut();
+                let App { switcher, tabs, .. } = &mut *a;
+                switcher.cycle(tabs, &ui, forward);
+                return true;
+            }
+            if ui.get_switcher_tabs().row_count() > 0 {
+                if text.starts_with(char::from(SlintKey::Escape)) {
+                    app.borrow_mut().switcher.cancel(&ui);
+                }
+                return true;
+            }
             // Alt+1: the file tree, as in the JetBrains editors.
             if alt && !ctrl && !shift && text == "1" && ui.get_has_project() {
                 ui.set_sidebar_visible(true);
@@ -2820,13 +2918,6 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
                 return true;
             }
             let mut a = app.borrow_mut();
-            if let Some((Key::Tab, implied)) = special_key(&text) {
-                let forward = !(shift || implied);
-                remember_scroll(&mut a, &ui);
-                a.tabs.step(forward);
-                arrive(&mut a, &ui);
-                return true;
-            }
             if let Some(size) = zoomed(&text, ui.get_text_size()) {
                 // Dropped first: setting the size comes back through the settings and layout callbacks.
                 drop(a);
@@ -3124,8 +3215,12 @@ fn wire_tree(ui: &Main, app: &Rc<RefCell<App>>) {
     ui.on_tree_active({
         let weak = weak.clone();
         move || {
-            let rows = weak.unwrap().get_tree();
-            rows.iter().position(|r| r.active).unwrap_or(0) as i32
+            let ui = weak.unwrap();
+            let active = ui.get_active_file();
+            ui.get_tree()
+                .iter()
+                .position(|r| !r.is_dir && r.rel == active)
+                .unwrap_or(0) as i32
         }
     });
     ui.on_ask_rename({

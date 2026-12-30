@@ -4,7 +4,7 @@ import { IconButton, MenuButton } from "controls.slint";
 import { FileIcon } from "fileicon.slint";
 
 // One line of the project tree. `rel` is the path below the project folder, with `/`.
-export struct TreeItem { name: string, rel: string, depth: int, is-dir: bool, expanded: bool, active: bool, kind: int, badge: string }
+export struct TreeItem { name: string, rel: string, depth: int, is-dir: bool, expanded: bool, kind: int, badge: string }
 
 // Shows or hides the file tree. It stays in the same place (the left end of the tab row), so the same click undoes it.
 export component SidebarToggle inherits Rectangle {
@@ -48,6 +48,7 @@ export component Sidebar inherits Rectangle {
     // The folder's full path, shown on hover over its name.
     in property <string> project-path;
     in property <[TreeItem]> rows;
+    in property <string> active-file;
     in property <string> menu-label;
     // The gear in the header; off while the menu bar shows.
     in property <bool> show-menu;
@@ -200,13 +201,14 @@ export component Sidebar inherits Rectangle {
               return accept;
           }
           list := ListView {
-            for row[i] in root.rows: Rectangle {
+            for row[i] in root.rows: surface := Rectangle {
                 height: 26px;
                 accessible-role: list-item;
                 accessible-label: row.name;
                 property <bool> at-keys: keys.has-focus && i == root.cursor;
                 // The open file drops its fill under the keyboard's frame: bar, fill and frame were one cue too many.
-                background: row.active && !self.at-keys ? Family.selected : touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
+                property <bool> active: !row.is-dir && row.rel == root.active-file;
+                background: self.active && !self.at-keys ? Family.selected : touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
                 // One guide per level, under the chevron of that ancestor.
                 for level in row.depth: Rectangle {
                     x: 20px + level * 14px;
@@ -220,7 +222,7 @@ export component Sidebar inherits Rectangle {
                     border-width: 1px;
                     border-color: Palette.accent-background;
                 }
-                if row.active: Rectangle {
+                if surface.active: Rectangle {
                     x: 0px;
                     y: 0px;
                     width: Family.selected-bar;
@@ -254,7 +256,7 @@ export component Sidebar inherits Rectangle {
                         text: row.name;
                         font-size: Family.body;
                         // The chevron already marks a folder; the one strong name is the open file.
-                        font-weight: row.active ? Family.section-weight : 400;
+                        font-weight: surface.active ? Family.section-weight : 400;
                         vertical-alignment: center;
                         overflow: elide;
                         horizontal-stretch: 1;

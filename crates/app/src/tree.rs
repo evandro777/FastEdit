@@ -265,6 +265,7 @@ pub(super) fn trashed(app: &mut App, ui: &Main, path: &Path, rel: &str, result: 
     if let Some(p) = &mut app.project {
         p.remove(rel);
     }
+    refresh_tree(app, ui);
     arrive(app, ui);
 }
 

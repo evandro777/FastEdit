@@ -64,7 +64,7 @@ Page: <https://evandro777.github.io/FastEdit/>
 | Ctrl+O, Ctrl+Shift+O | Open a file, open a folder |
 | Ctrl+N, Ctrl+W | New file, close the tab |
 | Ctrl+S, Ctrl+Shift+S | Save, save as |
-| Ctrl+Tab, Ctrl+Shift+Tab | Next and previous tab |
+| Ctrl+Tab, Ctrl+Shift+Tab | Cycle through recently used tabs. Release Ctrl to switch or press Esc to cancel. |
 | Ctrl+Shift+R | Start and stop recording a macro: typing, keys, shortcuts, paste and the right-click actions. Not recorded: mouse clicks, the find bar, picks from the link completion. One macro per window, not saved |
 | Ctrl+Shift+L | Play the macro: a window asks how many times (1 to start with, Enter plays), or "Play to end of file" runs it from the caret down (it stops as soon as a run does not move down or remove a line). While recording and playing, Home, End, Up and Down go by lines even with word wrap; one Undo takes a whole play back. A paste inside it uses what the macro itself copied or cut, else the text pasted while recording; the system clipboard is left alone |
 | File ▸ Export as HTML… | In a Markdown file only (also right-click ▸ Markdown in the text). Saves the open Markdown as one HTML page (colored code, light or dark by the reader's system; common HTML such as `<br>`, `<details>`, `<img>` or a page-break `<div>` is kept; scripts and unknown tags are shown as text). It first asks about local images: **Include images** embeds them in the page; **Keep image links** (Enter) keeps their relative paths, so save the page next to the file. No shortcut, and no PDF: open the page in a browser and print to PDF |

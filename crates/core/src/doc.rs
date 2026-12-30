@@ -1304,7 +1304,7 @@ impl Tabs {
         }
     }
 
-    /// Ctrl+Tab and Ctrl+Shift+Tab: the next or previous tab, wrapping around.
+    /// The next or previous tab in tab-bar order, wrapping around.
     pub fn step(&mut self, forward: bool) {
         let n = self.docs.len();
         if n > 0 {

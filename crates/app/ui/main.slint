@@ -1,6 +1,6 @@
 import { AlertIcon, CloseButton, DangerButton, FilterBar, Icon, IconButton, MenuButton, TabBar, TabItem } from "controls.slint";
 import { AboutCard, PrefRow } from "about.slint";
-import { Button, ComboBox, LineEdit, Palette, ScrollView, SpinBox, Switch, TextEdit } from "std-widgets.slint";
+import { Button, ComboBox, LineEdit, ListView, Palette, ScrollView, SpinBox, Switch, TextEdit } from "std-widgets.slint";
 import { Dialog } from "dialog.slint";
 import { Editor, GutterRow, SelRect, Span } from "@code-edit/editor.slint";
 import { MarkdownView, TableCell, TableRow, ViewBlock } from "@fast-markdown/mdview.slint";
@@ -986,6 +986,10 @@ export component Main inherits Window {
     in property <string> project-name;
     in property <string> project-path;
     in property <[TreeItem]> tree;
+    in property <string> active-file;
+    in property <[TabInfo]> switcher-tabs;
+    in property <int> switcher-index;
+    out property <bool> menu-active: menubar.active;
     // What the sidebar shows: 0 the file tree, 1 the git changes.
     in-out property <int> sidebar-mode: 0;
     in property <[ChangeItem]> changes;
@@ -1265,6 +1269,7 @@ export component Main inherits Window {
 
     // The files and the windows around them.
     callback app-key(string, bool, bool, bool) -> bool;
+    callback step-tab(bool);
     callback open-file();
     callback open-folder();
     callback switch-tab(int);
@@ -1413,8 +1418,8 @@ export component Main inherits Window {
                 { title: @tr("Zoom out"), shortcut: "Ctrl+-", kind: 0, key: "-", shift: false, enabled: true },
                 { title: @tr("Reset zoom"), shortcut: "Ctrl+0", kind: 0, key: "0", shift: false, enabled: true },
                 { title: @tr("Pin tab"), shortcut: "", kind: 5, key: "", shift: false, enabled: root.tabs.length > 0, checked: root.tabs.length > 0 && root.tabs[root.active-tab].pinned, separator: true },
-                { title: @tr("Next tab"), shortcut: "Ctrl+Tab", kind: 0, key: Key.Tab, shift: false, enabled: root.tabs.length > 1 },
-                { title: @tr("Previous tab"), shortcut: "Ctrl+Shift+Tab", kind: 0, key: Key.Tab, shift: true, enabled: root.tabs.length > 1 },
+                { title: @tr("Next tab"), shortcut: "", kind: 9, shift: false, enabled: root.tabs.length > 1 },
+                { title: @tr("Previous tab"), shortcut: "", kind: 9, shift: true, enabled: root.tabs.length > 1 },
             ],
         },
         {
@@ -1440,6 +1445,8 @@ export component Main inherits Window {
             if entry.key == "wrap" { root.wrap = !root.wrap; } else { root.line-numbers = !root.line-numbers; }
         } else if entry.kind == 8 {
             root.switch-pane();
+        } else if entry.kind == 9 {
+            root.step-tab(!entry.shift);
         } else {
             root.about-from-settings = false;
             root.about-open = true;
@@ -1595,6 +1602,7 @@ export component Main inherits Window {
                 project-name: root.project-name;
                 project-path: root.project-path;
                 rows: root.tree;
+                active-file: root.active-file;
                 menu-label: @tr("Preferences");
                 show-menu: !root.menu-bar;
                 menu => { root.settings-open = true; }
@@ -2719,6 +2727,59 @@ export component Main inherits Window {
     }
 
     // Overlays are the last children, outside the key scope, so they draw on top and keep their own keys.
+    if root.switcher-tabs.length > 0: Rectangle {
+        width: root.width;
+        height: root.height;
+        Rectangle {
+            width: min(480px, parent.width - 32px);
+            height: list.height + 16px;
+            x: (parent.width - self.width) / 2;
+            y: min(64px, max(0px, parent.height - self.height - 16px));
+            background: Palette.background;
+            border-radius: Family.radius;
+            border-width: 1px;
+            border-color: Family.hairline;
+            list := ListView {
+                x: 8px;
+                y: 8px;
+                width: parent.width - 16px;
+                height: max(0px, min(min(8, root.switcher-tabs.length) * Family.control-height, root.height - 48px));
+                content-width: self.visible-width;
+                content-y: -max(0px, (root.switcher-index + 1) * Family.control-height - self.height);
+                for tab[i] in root.switcher-tabs: Rectangle {
+                    height: Family.control-height;
+                    background: i == root.switcher-index ? Family.selected : transparent;
+                    accessible-role: list-item;
+                    accessible-label: tab.title == "" ? @tr("Untitled") : tab.title;
+                    if i == root.switcher-index: Rectangle {
+                        x: 0px;
+                        width: Family.selected-bar;
+                        height: parent.height;
+                        background: Palette.accent-background;
+                    }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        if tab.kind != 0: FileIcon { kind: tab.kind; }
+                        Text {
+                            text: tab.title == "" ? @tr("Untitled") : tab.title;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        if tab.path != "": Text {
+                            text: tab.relative != "" ? tab.relative : tab.path;
+                            color: Family.muted;
+                            font-size: Family.caption;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
     if root.quick-open: QuickOpen {
         width: root.width;
         height: root.height;
