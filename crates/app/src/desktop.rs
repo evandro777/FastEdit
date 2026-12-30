@@ -89,10 +89,14 @@ pub fn reuse_window(commands: &[String], wayland: bool, xwayland: bool, wayland_
     let Some(key) = keys.iter().find(|key| instance::send_keyed(key, first)) else {
         return 0;
     };
-    1 + rest
+    let sent = 1 + rest
         .iter()
         .take_while(|command| instance::send_keyed(key, command))
-        .count()
+        .count();
+    if sent == commands.len() && key.starts_with('w') {
+        instance::activate_forwarded(key);
+    }
+    sent
 }
 
 fn window_keys(

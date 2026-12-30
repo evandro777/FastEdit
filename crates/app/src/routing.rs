@@ -88,11 +88,7 @@ pub(super) fn route_arguments(
         if let Some(prefix) = native {
             keys.extend(instance::keys(prefix));
         }
-        let token = std::cell::Cell::new(
-            std::env::var("XDG_ACTIVATION_TOKEN")
-                .ok()
-                .filter(|token| !token.is_empty() && !token.chars().any(char::is_whitespace)),
-        );
+        let last_destination = std::cell::RefCell::new(None);
         files = forward_files_to_existing_windows(
             files,
             &keys,
@@ -100,19 +96,26 @@ pub(super) fn route_arguments(
                 if !key.starts_with('e') {
                     return Reply::Declined;
                 }
-                let token_value = token.take();
-                let reply = if let Some(value) = &token_value {
-                    instance::request_keyed(key, &format!("activate {value} {command}"), timeout)
-                } else {
-                    instance::request_keyed(key, command, timeout)
-                };
-                if !matches!(reply, Reply::Accepted) {
-                    token.set(token_value);
+                let reply = instance::request_keyed(key, command, timeout);
+                if matches!(reply, Reply::Accepted) {
+                    last_destination.replace(Some(key.to_owned()));
                 }
                 reply
             },
-            |key, command| native.is_some() && !key.starts_with('e') && instance::send_keyed(key, command),
+            |key, command| {
+                if native.is_some() && !key.starts_with('e') && instance::send_keyed(key, command) {
+                    last_destination.replace(Some(key.to_owned()));
+                    return true;
+                }
+                false
+            },
         );
+        if native.is_some()
+            && files.is_empty()
+            && let Some(key) = last_destination.into_inner()
+        {
+            instance::activate_forwarded(&key);
+        }
         if native.is_some() || files.is_empty() {
             return (!files.is_empty()).then_some((None, files));
         }

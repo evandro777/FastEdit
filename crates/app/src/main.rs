@@ -104,7 +104,7 @@ enum Event {
     Rescan,
     /// What a later start sent: `show`, or `open <path>`.
     Command(String),
-    OpenExisting(String, Option<String>, UnixStream),
+    OpenExisting(String, UnixStream),
     /// The answer to the search in all files numbered `generation`.
     Found {
         generation: u64,
@@ -188,6 +188,7 @@ struct App {
     /// The socket a window without a folder is found by, for a start with no arguments (`desktop.rs`).
     loose: Option<String>,
     existing_listener: Option<String>,
+    wayland_activation: std::cell::OnceCell<Option<instance::WaylandActivation>>,
     /// Columns the text is wrapped at, from the width of the window.
     cols: usize,
     pending: Pending,
@@ -1919,14 +1920,10 @@ fn listen_for_existing(weak: &slint::Weak<Main>, app: &RefCell<App>, key: &str) 
     let key = format!("e{key}");
     let weak = weak.clone();
     if !instance::claim_keyed_with_reply(&key, "probe", move |command, reply| {
-        let (command, token) = command
-            .strip_prefix("activate ")
-            .and_then(|request| request.split_once(' '))
-            .map_or((command.as_str(), None), |(token, command)| {
-                (command, Some(token.to_owned()))
-            });
         if let Some(path) = command.strip_prefix("existing open ") {
-            post(&weak, Event::OpenExisting(path.to_owned(), token, reply));
+            post(&weak, Event::OpenExisting(path.to_owned(), reply));
+        } else if command.starts_with("activate ") || command == "activate" {
+            post(&weak, Event::Command(command));
         }
     }) {
         app.borrow_mut().existing_listener = Some(key);
@@ -2153,6 +2150,13 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             }
         }
         Event::Command(command) => {
+            if let Some(token) = command
+                .strip_prefix("activate ")
+                .or_else(|| (command == "activate").then_some(""))
+            {
+                instance::raise_forwarded(ui.window(), token, &app.wayland_activation);
+                return;
+            }
             if let Some(path) = command.strip_prefix("open ") {
                 open_named(app, ui, Path::new(path));
             } else if command == "new" && app.project.is_none() {
@@ -2160,7 +2164,7 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
             }
             instance::raise(ui.window());
         }
-        Event::OpenExisting(path, token, mut reply) => {
+        Event::OpenExisting(path, mut reply) => {
             let path = Path::new(&path);
             let tab = app.tabs.position_of(path, None);
             // A caller that has already timed out may have sent the file to another window.
@@ -2170,7 +2174,7 @@ fn handle_event(app: &mut App, ui: &Main, weak: &slint::Weak<Main>, event: Event
                 remember_scroll(app, ui);
                 app.tabs.activate(tab);
                 arrive(app, ui);
-                instance::raise_existing(ui.window(), token.as_deref());
+                instance::raise(ui.window());
             }
         }
     }
@@ -3318,6 +3322,7 @@ fn run(
     }
     drop(startup_lock);
     slint::run_event_loop().unwrap();
+    app.borrow_mut().wayland_activation.take();
     stop_being_loose(&mut app.borrow_mut());
     if let Some(key) = app.borrow_mut().existing_listener.take() {
         instance::release_keyed(&key);

@@ -319,7 +319,19 @@ pub fn raise(window: &slint::Window) {
     }
 }
 
-pub fn raise_existing(window: &slint::Window, token: Option<&str>) {
+pub fn activate_forwarded(key: &str) {
+    let command = std::env::var("XDG_ACTIVATION_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty() && !token.chars().any(char::is_whitespace))
+        .map_or_else(|| "activate".to_owned(), |token| format!("activate {token}"));
+    send_keyed(key, &command);
+}
+
+pub fn raise_forwarded(
+    window: &slint::Window,
+    token: &str,
+    activation: &std::cell::OnceCell<Option<WaylandActivation>>,
+) {
     use slint::winit_030::{
         WinitWindowAccessor,
         winit::{
@@ -332,56 +344,83 @@ pub fn raise_existing(window: &slint::Window, token: Option<&str>) {
         if matches!(
             window.window_handle().map(|handle| handle.as_raw()),
             Ok(RawWindowHandle::Wayland(_))
-        ) && token.and_then(|token| activate_wayland(window, token)).is_none()
+        ) && (token.is_empty()
+            || activation
+                .get_or_init(|| WaylandActivation::new(window))
+                .as_ref()
+                .and_then(|activation| activation.activate(window, token))
+                .is_none())
         {
             window.request_user_attention(Some(UserAttentionType::Informational));
         }
     });
 }
 
-fn activate_wayland(window: &slint::winit_030::winit::window::Window, token: &str) -> Option<()> {
-    use slint::winit_030::winit::raw_window_handle::{
-        HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle,
-    };
-    use wayland_client::{
-        Connection, Dispatch, Proxy,
-        globals::{GlobalListContents, registry_queue_init},
-        protocol::{wl_registry, wl_surface::WlSurface},
-    };
-    use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+use wayland_client::{
+    Connection, Dispatch, Proxy,
+    globals::{GlobalListContents, registry_queue_init},
+    protocol::{wl_registry, wl_surface::WlSurface},
+};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
 
-    struct Activation;
-    wayland_client::delegate_noop!(Activation: ignore XdgActivationV1);
-    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Activation {
-        fn event(
-            _: &mut Self,
-            _: &wl_registry::WlRegistry,
-            _: wl_registry::Event,
-            _: &GlobalListContents,
-            _: &Connection,
-            _: &wayland_client::QueueHandle<Self>,
-        ) {
-        }
+pub struct WaylandActivation {
+    connection: Connection,
+    activation: XdgActivationV1,
+}
+
+wayland_client::delegate_noop!(WaylandActivation: ignore XdgActivationV1);
+impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandActivation {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &wayland_client::QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl WaylandActivation {
+    fn new(window: &slint::winit_030::winit::window::Window) -> Option<Self> {
+        use slint::winit_030::winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+        let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
+            return None;
+        };
+        // Winit owns the display. The app drops this cache before dropping its window.
+        let backend =
+            unsafe { wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast()) };
+        let connection = Connection::from_backend(backend);
+        let (globals, queue) = registry_queue_init::<Self>(&connection).ok()?;
+        let activation = globals.bind(&queue.handle(), 1..=1, ()).ok();
+        globals.destroy();
+        Some(Self {
+            connection,
+            activation: activation?,
+        })
     }
 
-    let RawDisplayHandle::Wayland(display) = window.display_handle().ok()?.as_raw() else {
-        return None;
-    };
-    let RawWindowHandle::Wayland(surface) = window.window_handle().ok()?.as_raw() else {
-        return None;
-    };
-    // Winit owns both handles and keeps them alive for this call on the window thread.
-    let backend = unsafe { wayland_backend::client::Backend::from_foreign_display(display.display.as_ptr().cast()) };
-    let connection = Connection::from_backend(backend);
-    let id =
-        unsafe { wayland_backend::client::ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast()) }
-            .ok()?;
-    let surface = WlSurface::from_id(&connection, id).ok()?;
-    let (globals, queue) = registry_queue_init::<Activation>(&connection).ok()?;
-    let activation: XdgActivationV1 = globals.bind(&queue.handle(), 1..=1, ()).ok()?;
-    activation.activate(token.to_owned(), &surface);
-    activation.destroy();
-    connection.flush().ok()
+    fn activate(&self, window: &slint::winit_030::winit::window::Window, token: &str) -> Option<()> {
+        use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::Wayland(surface) = window.window_handle().ok()?.as_raw() else {
+            return None;
+        };
+        // The surface belongs to this display and the window holds it live during the request.
+        let id = unsafe {
+            wayland_backend::client::ObjectId::from_ptr(WlSurface::interface(), surface.surface.as_ptr().cast())
+        }
+        .ok()?;
+        let surface = WlSurface::from_id(&self.connection, id).ok()?;
+        self.activation.activate(token.to_owned(), &surface);
+        self.connection.flush().ok()
+    }
+}
+
+impl Drop for WaylandActivation {
+    fn drop(&mut self) {
+        self.activation.destroy();
+        let _ = self.connection.flush();
+    }
 }
 
 /// Asks the window manager what a pager (`wmctrl -a`) asks: go to the window's workspace, then focus it.
