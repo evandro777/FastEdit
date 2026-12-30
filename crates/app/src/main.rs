@@ -2778,7 +2778,7 @@ fn wire_native_events(ui: &Main, app: &Rc<RefCell<App>>) {
                     } else if !is_synthetic {
                         control[side] = false;
                         if switching && control == [false; 2] {
-                            switcher::finish(&mut app.borrow_mut(), &ui);
+                            switcher::finish(&mut app.borrow_mut(), &ui, None);
                         }
                     } else if switching {
                         return EventResult::PreventDefault;
@@ -2809,14 +2809,6 @@ fn wire_native_events(ui: &Main, app: &Rc<RefCell<App>>) {
                         return EventResult::PreventDefault;
                     }
                 }
-            }
-            WinitWindowEvent::MouseInput { .. }
-            | WinitWindowEvent::MouseWheel { .. }
-            | WinitWindowEvent::CursorMoved { .. }
-            | WinitWindowEvent::Touch(_)
-                if switching =>
-            {
-                return EventResult::PreventDefault;
             }
             _ => {}
         }
@@ -3073,6 +3065,10 @@ fn wire_window(ui: &Main, app: &Rc<RefCell<App>>) {
 /// The tab strip, the status bar and the notice bar.
 fn wire_tabs(ui: &Main, app: &Rc<RefCell<App>>) {
     let weak = ui.as_weak();
+    ui.on_pick_switcher_tab({
+        let (weak, app) = (weak.clone(), app.clone());
+        move |i| switcher::finish(&mut app.borrow_mut(), &weak.unwrap(), Some(i as usize))
+    });
     ui.on_switch_tab({
         let (weak, app) = (weak.clone(), app.clone());
         move |i| activate(&mut app.borrow_mut(), &weak.unwrap(), i.max(0) as usize)

@@ -1273,6 +1273,7 @@ export component Main inherits Window {
     callback open-file();
     callback open-folder();
     callback switch-tab(int);
+    callback pick-switcher-tab(int);
     callback close-tab(int);
     // Pins the tab, or unpins a pinned one.
     callback pin-tab(int);
@@ -2730,6 +2731,9 @@ export component Main inherits Window {
     if root.switcher-tabs.length > 0: Rectangle {
         width: root.width;
         height: root.height;
+        TouchArea {
+            scroll-event(_) => { return accept; }
+        }
         Rectangle {
             width: min(480px, parent.width - 32px);
             height: list.height + 16px;
@@ -2748,7 +2752,8 @@ export component Main inherits Window {
                 content-y: -max(0px, (root.switcher-index + 1) * Family.control-height - self.height);
                 for tab[i] in root.switcher-tabs: Rectangle {
                     height: Family.control-height;
-                    background: i == root.switcher-index ? Family.selected : transparent;
+                    background: i == root.switcher-index ? Family.selected
+                        : pick.has-hover ? Palette.foreground.with-alpha(0.08) : transparent;
                     accessible-role: list-item;
                     accessible-label: tab.title == "" ? @tr("Untitled") : tab.title;
                     if i == root.switcher-index: Rectangle {
@@ -2775,6 +2780,10 @@ export component Main inherits Window {
                             overflow: elide;
                             horizontal-stretch: 1;
                         }
+                    }
+                    pick := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pick-switcher-tab(i); }
                     }
                 }
             }

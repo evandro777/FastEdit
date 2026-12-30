@@ -83,7 +83,10 @@ impl Switcher {
     }
 }
 
-pub(super) fn finish(app: &mut App, ui: &Main) {
+pub(super) fn finish(app: &mut App, ui: &Main, picked: Option<usize>) {
+    if let Some(row) = picked {
+        app.switcher.selected = row;
+    }
     let target = app.switcher.target(&app.tabs);
     app.switcher.cancel(ui);
     if let Some(index) = target {
