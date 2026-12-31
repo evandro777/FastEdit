@@ -10,6 +10,14 @@ repository = "https://github.com/evandro777/FastEdit"
 rust-version = "1.95"
 publish = false
 
+# The published crates still reference older pins. Cargo requires a different
+# source URL for patches, so use GitHub's www hostname for the shared releases.
+[patch."https://github.com/evandro777/FastCodeEdit"]
+code-edit = { git = "https://www.github.com/evandro777/FastCodeEdit", tag = "v0.1.3" }
+
+[patch."https://github.com/evandro777/FastMarkdown"]
+fast-markdown-core = { git = "https://www.github.com/evandro777/FastMarkdown", tag = "v0.1.2" }
+
 [profile.release]
 lto = "thin"
 codegen-units = 4
