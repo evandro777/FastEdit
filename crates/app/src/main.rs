@@ -2693,19 +2693,26 @@ fn wire_native_events(ui: &Main, app: &Rc<RefCell<App>>) {
             WinitWindowEvent::DroppedFile(path) => post(&weak, Event::DroppedPath(path.clone())),
             WinitWindowEvent::Focused(true) => post(&weak, Event::Rescan),
             WinitWindowEvent::Focused(false) => {
+                ui.set_alt_armed(false);
                 control = [false; 2];
                 modifiers = ModifiersState::empty();
                 if switching {
                     app.borrow_mut().switcher.cancel(&ui);
                 }
             }
+            // The compositor can consume Alt+F10 and only tell us about the resulting resize.
+            WinitWindowEvent::Resized(_) => ui.set_alt_armed(false),
             WinitWindowEvent::ModifiersChanged(value) => modifiers = value.state(),
             WinitWindowEvent::KeyboardInput {
                 event, is_synthetic, ..
             } => {
-                // Slint hides the synthetic flag, so drop the Alt events that follow a window-manager grab here.
-                if *is_synthetic && event.logical_key == WinitKey::Named(NamedKey::Alt) {
+                let alt = event.logical_key == WinitKey::Named(NamedKey::Alt);
+                // A compositor shortcut can leave us with only the other key's release.
+                if !alt || *is_synthetic {
                     ui.set_alt_armed(false);
+                }
+                // Slint hides the synthetic flag on Alt events after a window-manager grab.
+                if alt && *is_synthetic {
                     return EventResult::PreventDefault;
                 }
                 let side = match event.physical_key {
