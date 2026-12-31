@@ -6,7 +6,8 @@ Releases are Git tags. CI builds the AppImage (+ `.zsync`) and the Flatpak, publ
     - [Cargo.toml](./Cargo.toml) → `version`
     - [io.github.evandro777.FastEdit.metainfo.xml](./packaging/io.github.evandro777.FastEdit.metainfo.xml) → add a `<release version="0.1.0" date="YYYY-MM-DD">` entry with notes (newest first).
       `flatpak.yml` fails the tag without it.
-2. Temporarily move aside the local `.cargo/config.toml` if it patches FastCodeEdit or FastMarkdown to sibling checkouts.
+2. Make sure the required FastCodeEdit and FastMarkdown revisions are published and that the manifests and Flatpak source pins agree. Follow [the shared code publishing order](AGENTS.md#shared-code-ownership) if the workspace still depends on sibling checkouts.
+    - Temporarily move aside the local `.cargo/config.toml` if it patches FastCodeEdit or FastMarkdown to sibling checkouts.
     - Run `cargo check` to update `Cargo.lock` using the pinned Git sources.
     - Run `cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked && cargo audit && cargo build --locked --profile fast`.
     - Restore the local config after validation. Commit the release lockfile with `Cargo.toml`, since CI uses `--locked`.

@@ -82,6 +82,6 @@ fastedit ~/notes/todo.md  # open a file
 
 On standalone X11, an open project window takes requests for its folder and files. A folderless window can take the remaining requests from its current workspace, or from any workspace when the window manager provides no workspace information.
 
-On native Wayland, external launches open fresh windows. On Cinnamon with XWayland, folderless requests can reuse a window verified to be on the current workspace. Project requests open fresh windows in either Wayland mode. One window per project holds the lock to restore and save the shared tab session.
+On native Wayland, a file launch can reuse a folderless window on the same display, even across workspaces. FastEdit first looks for a window that already has the file open. When the launcher provides an activation token, the compositor decides whether to bring the selected window forward. On Cinnamon with XWayland, reuse for new files and blank tabs prefers the current workspace. One window per project holds the lock to restore and save the shared tab session.
 
 The windows find each other through sockets in `$XDG_RUNTIME_DIR` (in the Flatpak, in `$XDG_RUNTIME_DIR/app/<app-id>/`): `fastedit-<hash of the folder>.sock` for a project, `fastedit-x<window id>.sock` (X11) or `fastedit-w<unique number>.sock` (Wayland) for a window without a folder.

@@ -51,6 +51,18 @@
     <launchable type="desktop-id">io.github.evandro777.FastEdit.desktop</launchable>
     <content_rating type="oars-1.1"/>
     <releases>
+        <release version="0.7.0" date="2026-12-31">
+            <description>
+                <p>Faster access to recent tabs, keyboard menus, and improved Markdown callouts.</p>
+                <ul>
+                    <li>Use Ctrl+Tab to cycle through recently used tabs or click a tab in the switcher.</li>
+                    <li>Hold Alt to reveal menu shortcuts and press the underlined letter to open a menu.</li>
+                    <li>Markdown preview and HTML export show callout icons. The preview renders inserted text as underlined.</li>
+                    <li>On Wayland, file launches can select an existing tab across workspaces and request activation when the compositor supports it.</li>
+                    <li>Opening the same file through different paths selects a single tab, and X11 brings the window that receives the final file forward.</li>
+                </ul>
+            </description>
+        </release>
         <release version="0.6.0" date="2026-12-30">
             <description>
                 <p>More reliable file opening on Wayland and in Flatpak.</p>

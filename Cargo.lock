@@ -1064,7 +1064,7 @@ version = "0.1.2"
 
 [[package]]
 name = "fastedit"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "base64",
  "code-edit-slint",
@@ -1083,7 +1083,7 @@ dependencies = [
 
 [[package]]
 name = "fastedit-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "code-edit",
  "code-edit-markdown",
