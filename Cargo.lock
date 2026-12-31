@@ -625,6 +625,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "code-edit-markdown"
+version = "0.1.2"
+dependencies = [
+ "code-edit",
+ "fast-markdown-core",
+]
+
+[[package]]
 name = "code-edit-slint"
 version = "0.1.2"
 dependencies = [
@@ -1046,6 +1054,7 @@ name = "fast-markdown-core"
 version = "0.1.2"
 dependencies = [
  "code-edit",
+ "image-webp",
  "pulldown-cmark",
 ]
 
@@ -1061,7 +1070,6 @@ dependencies = [
  "code-edit-slint",
  "fast-markdown-slint",
  "fastedit-core",
- "image-webp",
  "percent-encoding",
  "rfd",
  "rustix 1.1.6",
@@ -1078,6 +1086,7 @@ name = "fastedit-core"
 version = "0.6.0"
 dependencies = [
  "code-edit",
+ "code-edit-markdown",
  "fast-markdown-core",
  "ignore",
  "percent-encoding",

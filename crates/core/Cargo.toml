@@ -7,6 +7,8 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Sibling checkout until the shared revisions are published in dependency order.
+code-edit-markdown = { path = "../../../FastCodeEdit/crates/code-edit-markdown" }
 code-edit = { git = "https://github.com/evandro777/FastCodeEdit", tag = "v0.1.2" }
 fast-markdown-core = { git = "https://github.com/evandro777/FastMarkdown", rev = "e2cf6d5fcc39409509a01f567f66b581106d080d" }
 ignore = "0.4"

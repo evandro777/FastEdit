@@ -1,13 +1,12 @@
 use code_edit_slint::code_edit::format::FormatError;
+use code_edit_slint::host::Clicks;
 use code_edit_slint::keys::{Clipboard, KeyOutcome, ctrl_letter, handle_key, special_key};
 use fastedit_core::{
     buffer::{Stats, selection_stats, stats, words},
     complete,
     doc::{AutoFormat, DiskVersion, Doc, OpenError, SaveError, Tabs, file_name, read_text},
-    editor::{Editor, FrameOpts, Key, MarkdownEditing, Mods, Rect, RowSpan, Step, Whitespace, split_emoji},
-    editorconfig,
-    highlight::{self, Role},
-    html,
+    editor::{Editor, FrameOpts, Key, MarkdownEditing, Mods, Rect, Step, Whitespace, split_emoji},
+    editorconfig, highlight, html,
     lint::{self, Problem},
     markdown,
     project::{self, Hit, Project, TreeStep},
@@ -58,7 +57,8 @@ mod watch;
 use system::{emoji_family, mono_families, monospace_family, portal_setting, show_in_files, spawn_reaped, write_page};
 
 use disk::{DiskIssue, apply_disk_probe, probe_disk, reload_recovered, update_disk_notice};
-use mdview::{SYNTAX, image_path, refresh_view};
+use fastedit_core::html::export_css;
+use mdview::{image_path, refresh_view};
 use quick::{
     command_id, grep_open, grep_run, grep_start, headings_list, headings_open, open_heading, open_hit, problems_list,
     problems_open, quick_open, quick_search, requery, show_hits, types_list, types_open,
@@ -67,8 +67,6 @@ use routing::{file_args, keep_unforwarded, route_arguments};
 use tree::{ask_delete, ask_new, ask_rename, create_row, rename_row, trash_row, trashed, tree_clicked, tree_step};
 
 /// Rows kept above and below the ones in view, so a fast scroll never shows an undrawn row.
-/// Two presses this close in time and place are a double click (and a third one a triple click).
-const MULTI_CLICK: Duration = Duration::from_millis(400);
 const LINT_DELAY: Duration = Duration::from_millis(300);
 
 /// Something that happened on another thread (a file dialog, a folder scan, a second start). The thread queues it
@@ -224,7 +222,7 @@ struct App {
     grep_timer: slint::Timer,
     /// What the find bar (Ctrl+F) is looking for.
     find: String,
-    last_press: Option<(Instant, i32, i32, u8)>,
+    last_press: Clicks,
     /// The button is still down on a link that was Ctrl+clicked.
     following: bool,
     /// The preference: remember the files of the project (off in fixture runs).
@@ -480,41 +478,26 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: [&[Proble
     let first = ui.get_first_row().max(0) as usize;
     let f = editor.frame(first, ui.get_visible_rows().max(0) as usize, &opts);
     let (from, to) = (f.from, f.to);
-    let span = |s: RowSpan| Span {
-        row: s.row as i32,
-        col: s.col as i32,
-        text: s.text.into(),
-        role: s.role as i32,
-        emoji: s.emoji,
-    };
     let rect = |r: Rect| SelRect {
         row: r.row as i32,
         col: r.col as i32,
         len: r.len as i32,
     };
-    let rects = |list: Vec<Rect>| model(list.into_iter().map(rect).collect());
-    ui.set_total_rows(f.total_rows as i32);
-    ui.set_max_cols(f.max_cols as i32);
-    ui.set_spans(model(f.spans.into_iter().map(span).collect()));
-    ui.set_marks(model(f.marks.into_iter().map(span).collect()));
-    ui.set_tab_marks(rects(f.tabs));
-    ui.set_brackets(rects(f.brackets));
-    ui.set_matches(rects(f.matches));
-    ui.set_selection(rects(f.selection));
+    let view = code_edit_slint::frame_view!(f, EditorView::default());
+    ui.set_total_rows(view.total_rows);
+    ui.set_max_cols(view.max_cols);
+    ui.set_spans(view.spans);
+    ui.set_marks(view.marks);
+    ui.set_tab_marks(view.tab_marks);
+    ui.set_brackets(view.brackets);
+    ui.set_matches(view.matches);
+    ui.set_selection(view.selection);
     ui.set_has_selection(editor.buf.selection().is_some());
-    ui.set_carets(rects(f.carets));
-    ui.set_gutter_rows(model(
-        f.gutter
-            .into_iter()
-            .map(|(row, line)| GutterRow {
-                row: row as i32,
-                line: line as i32,
-            })
-            .collect(),
-    ));
-    ui.set_gutter_digits(f.gutter_digits as i32);
-    ui.set_caret_row(f.caret_row as i32);
-    ui.set_caret_col(f.caret_col as i32);
+    ui.set_carets(view.carets);
+    ui.set_gutter_rows(view.gutter_rows);
+    ui.set_gutter_digits(view.gutter_digits);
+    ui.set_caret_row(view.caret_row);
+    ui.set_caret_col(view.caret_col);
     let fences = editor.fence_rows(from, to);
     ui.set_fences(model(
         fences
@@ -528,8 +511,6 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: [&[Proble
     ));
     // shortcut: one stat per link in view at every redraw, cache them when a profile shows it.
     let links = path.map(|p| (p, editor.local_links(from, to)));
-    let wrapped = editor.wrapped();
-    let sel_rects = |range| editor.rects(range, from, to).map(rect);
     let broken: Vec<SelRect> = links
         .into_iter()
         .flat_map(|(doc, links)| {
@@ -537,28 +518,21 @@ fn show(ui: &Main, editor: &mut Editor, path: Option<&Path>, problems: [&[Proble
                 .into_iter()
                 .filter(|(_, url)| link_path(Some(doc), url).is_some_and(|p| missing(&p)))
         })
-        .flat_map(|(range, _)| sel_rects(range))
+        .flat_map(|(range, _)| editor.rects(range, from, to).map(rect))
         .collect();
     ui.set_broken(model(broken));
     let end = editor.buf.text().len();
-    // A messy file has thousands of problems: only the ones in view are measured against the rows.
-    let shown_from = wrapped.rows(from, to).next().map_or(end, |r| r.bytes.start);
-    let shown_to = wrapped.rows(from, to).last().map_or(end, |r| r.bytes.end);
     // Rule 0, a missing file, has its red line already.
-    let in_view = problems
-        .into_iter()
-        .flatten()
-        .filter(|p| p.rule != 0 && p.range.start <= shown_to && p.range.end >= shown_from);
-    let marks = in_view.flat_map(|p| {
-        // The missing last line break is nowhere to see: its mark goes under the last character.
+    let ranges = problems.into_iter().flatten().filter(|p| p.rule != 0).map(|p| {
+        // A missing final newline is marked under the last character.
         if p.range.is_empty() && p.range.start == end {
             let last = editor.buf.text().char_indices().next_back().map_or(0, |(i, _)| i);
-            sel_rects(last..end)
+            last..end
         } else {
-            sel_rects(p.range.clone())
+            p.range.clone()
         }
     });
-    ui.set_lints(model(marks.collect()));
+    ui.set_lints(model(editor.visible_rects(ranges, from, to).map(rect).collect()));
     // The text may have moved under the pointer, as for the link below.
     ui.set_lint_tip("".into());
     // The text may have moved under the pointer; the next move finds the link again.
@@ -1395,31 +1369,6 @@ fn pick_export_path(weak: slint::Weak<Main>, dir: Option<PathBuf>, doc: u64, ste
             post(&weak, Event::Export { doc, path, embed });
         }
     });
-}
-
-/// The stylesheet of an exported page: the code colors of `SYNTAX` for light and dark, so the page follows the
-/// reader's system as the window does.
-/// `width`: the preference in characters, when the width is limited; the same measure as the Markdown view's.
-fn export_css(width: Option<i32>) -> String {
-    let colors = |pick: fn((&'static str, &'static str)) -> &'static str| {
-        SYNTAX
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| !pick(**c).is_empty())
-            .map(|(role, c)| format!(".t{role}{{color:{}}}\n", pick(*c)))
-            .collect::<String>()
-    };
-    format!(
-        "{}{}{}@media (prefers-color-scheme: dark){{\n{}{}}}\n",
-        include_str!("export.css"),
-        width.map_or_else(String::new, |chars| format!(
-            "body{{max-width:{}em;margin:0 auto}}\n",
-            f64::from(chars) / 2.0
-        )),
-        colors(|c| c.0),
-        include_str!("export-dark.css"),
-        colors(|c| c.1),
-    )
 }
 
 /// An image file as a `data:` URL; None for what is not a regular file, is too big to be worth embedding, or has an
@@ -2701,7 +2650,7 @@ fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
             }
             // Alt+click: one more caret. The rest of that press must not drag a selection, which would drop them all.
             if kind == 4 {
-                (a.following, a.last_press) = (true, None);
+                (a.following, a.last_press) = (true, Clicks::default());
                 if let Some(doc) = a.tabs.active() {
                     doc.editor.press_alt(r, c);
                     edited(&mut a, &weak.unwrap());
@@ -2719,20 +2668,12 @@ fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
             if a.following {
                 return;
             }
-            let clicks = match a.last_press {
-                Some((at, lr, lc, n)) if kind == 0 && at.elapsed() < MULTI_CLICK && (lr, lc) == (row, col) && n < 3 => {
-                    n + 1
-                }
-                _ => 1,
-            };
+            let clicks = if kind == 0 { a.last_press.press(r, c) } else { 1 };
             let Some(doc) = a.tabs.active() else { return };
             match kind {
                 0 => doc.editor.press(r, c, shift, clicks),
                 1 => doc.editor.drag(r, c),
                 _ => return,
-            }
-            if kind == 0 {
-                a.last_press = Some((Instant::now(), row, col, clicks));
             }
             edited(&mut a, &weak.unwrap());
         }
