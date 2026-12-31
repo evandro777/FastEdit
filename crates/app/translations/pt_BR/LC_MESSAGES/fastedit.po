@@ -747,6 +747,30 @@ msgctxt "Main"
 msgid "File"
 msgstr "Arquivo"
 
+msgctxt "menu-mnemonic"
+msgid "f"
+msgstr "a"
+
+msgctxt "menu-mnemonic"
+msgid "e"
+msgstr "e"
+
+msgctxt "menu-mnemonic"
+msgid "n"
+msgstr "l"
+
+msgctxt "menu-mnemonic"
+msgid "m"
+msgstr "m"
+
+msgctxt "menu-mnemonic"
+msgid "v"
+msgstr "x"
+
+msgctxt "menu-mnemonic"
+msgid "h"
+msgstr "j"
+
 msgctxt "Main"
 msgid "Open file…"
 msgstr "Abrir arquivo…"

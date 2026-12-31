@@ -2681,6 +2681,19 @@ fn wire_editing(ui: &Main, app: &Rc<RefCell<App>>) {
 }
 
 fn wire_native_events(ui: &Main, app: &Rc<RefCell<App>>) {
+    ui.on_mnemonic_title(|title, mnemonic| {
+        if let Some((start, letter)) = title
+            .char_indices()
+            .find(|(_, letter)| letter.to_string().eq_ignore_ascii_case(&mnemonic))
+        {
+            let end = start + letter.len_utf8();
+            let markup = format!("{}<u>{letter}</u>{}", &title[..start], &title[end..]);
+            if let Ok(styled) = slint::StyledText::from_markdown(&markup) {
+                return styled;
+            }
+        }
+        slint::StyledText::from_plain_text(&title)
+    });
     let (weak, app) = (ui.as_weak(), app.clone());
     let mut control = [false; 2];
     let mut modifiers = ModifiersState::empty();
@@ -2694,6 +2707,7 @@ fn wire_native_events(ui: &Main, app: &Rc<RefCell<App>>) {
             WinitWindowEvent::Focused(true) => post(&weak, Event::Rescan),
             WinitWindowEvent::Focused(false) => {
                 ui.set_alt_armed(false);
+                ui.set_menu_alt_held(false);
                 control = [false; 2];
                 modifiers = ModifiersState::empty();
                 if switching {
@@ -2707,12 +2721,32 @@ fn wire_native_events(ui: &Main, app: &Rc<RefCell<App>>) {
                 event, is_synthetic, ..
             } => {
                 let alt = event.logical_key == WinitKey::Named(NamedKey::Alt);
+                let plain = !modifiers.control_key() && !modifiers.shift_key() && !modifiers.super_key();
+                if alt {
+                    ui.set_menu_alt_held(!is_synthetic && event.state == ElementState::Pressed && plain);
+                }
                 // A compositor shortcut can leave us with only the other key's release.
                 if !alt || *is_synthetic {
                     ui.set_alt_armed(false);
                 }
                 // Slint hides the synthetic flag on Alt events after a window-manager grab.
                 if alt && *is_synthetic {
+                    return EventResult::PreventDefault;
+                }
+                if ui.get_menu_alt_held()
+                    && plain
+                    && modifiers.alt_key()
+                    && !switching
+                    && !ui.get_overlay_open()
+                    && !is_synthetic
+                    && event.state == ElementState::Pressed
+                    && let WinitKey::Character(letter) = &event.logical_key
+                    && let Some(index) = ui
+                        .get_menus()
+                        .iter()
+                        .position(|menu| menu.mnemonic.eq_ignore_ascii_case(letter.as_str()))
+                {
+                    ui.invoke_open_menu_mnemonic(index as i32);
                     return EventResult::PreventDefault;
                 }
                 let side = match event.physical_key {

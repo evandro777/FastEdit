@@ -1333,6 +1333,7 @@ export component Main inherits Window {
     out property <[BarMenu]> menus: [
         {
             title: @tr("File"),
+            mnemonic: @tr("menu-mnemonic" => "f"),
             items: [
                 { title: @tr("New file"), shortcut: "Ctrl+N", kind: 0, key: "n", shift: false, enabled: true },
                 { title: @tr("Open file…"), shortcut: "Ctrl+O", kind: 0, key: "o", shift: false, enabled: true },
@@ -1351,6 +1352,7 @@ export component Main inherits Window {
         },
         {
             title: @tr("Edit"),
+            mnemonic: @tr("menu-mnemonic" => "e"),
             items: [
                 { title: @tr("Undo"), shortcut: "Ctrl+Z", kind: 1, key: "z", shift: false, enabled: root.edit-actions },
                 { title: @tr("Redo"), shortcut: "Ctrl+Shift+Z", kind: 1, key: "z", shift: true, enabled: root.edit-actions },
@@ -1372,6 +1374,7 @@ export component Main inherits Window {
         },
         {
             title: @tr("Find"),
+            mnemonic: @tr("menu-mnemonic" => "n"),
             items: [
                 { title: @tr("Find in file"), shortcut: "Ctrl+F", kind: 0, key: "f", shift: false, enabled: root.has-doc },
                 { title: @tr("Replace in file"), shortcut: "Ctrl+H", kind: 0, key: "h", shift: false, enabled: root.has-doc },
@@ -1382,6 +1385,7 @@ export component Main inherits Window {
         },
         {
             title: "Markdown",
+            mnemonic: @tr("menu-mnemonic" => "m"),
             items: [
                 { title: @tr("Bold"), shortcut: "Ctrl+B", kind: 1, key: "b", shift: false, enabled: root.edit-actions && root.can-view },
                 { title: @tr("Italic"), shortcut: "Ctrl+I", kind: 1, key: "i", shift: false, enabled: root.edit-actions && root.can-view },
@@ -1403,6 +1407,7 @@ export component Main inherits Window {
         },
         {
             title: @tr("menu" => "View"),
+            mnemonic: @tr("menu-mnemonic" => "v"),
             items: [
                 { title: @tr("Command palette…"), shortcut: "Ctrl+Shift+P", kind: 0, key: "p", shift: true, enabled: true },
                 { title: @tr("Menu bar"), shortcut: "Ctrl+Shift+M", kind: 0, key: "m", shift: true, enabled: true, checked: root.menu-bar },
@@ -1425,6 +1430,7 @@ export component Main inherits Window {
         },
         {
             title: @tr("Help"),
+            mnemonic: @tr("menu-mnemonic" => "h"),
             items: [
                 { title: @tr("About FastEdit"), shortcut: "", kind: 3, key: "", shift: false, enabled: true },
             ],
@@ -1456,6 +1462,11 @@ export component Main inherits Window {
     // Alt pressed and nothing since: its release opens the menu.
     // Rust clears it for the made-up Alt events winit sends when a window-manager shortcut (Alt+F10) takes the keyboard.
     in-out property <bool> alt-armed;
+    in-out property <bool> menu-alt-held;
+    pure callback mnemonic-title(string, string) -> styled-text;
+    public function open-menu-mnemonic(index: int) {
+        menubar.open-mnemonic(index);
+    }
 
     private property <length> tab-width: 100px;
     // The tree's width as drawn: in a narrow window it gives way, so the text side keeps 435 px, which shows tabs
@@ -1565,7 +1576,7 @@ export component Main inherits Window {
                 return accept;
             }
             // AltGr is another key; Ctrl+Alt and Shift+Alt belong to the desktop.
-            root.alt-armed = event.text == Key.Alt && !event.modifiers.control && !event.modifiers.shift;
+            root.alt-armed = event.text == Key.Alt && root.menu-alt-held;
             return root.app-key(event.text, event.modifiers.control, event.modifiers.shift, event.modifiers.alt) ? accept : reject;
         }
         // On release, so Alt+Tab and Alt+letter do not open it.
@@ -2717,6 +2728,9 @@ export component Main inherits Window {
         height: root.height;
         menus: root.menus;
         pinned: root.menu-bar;
+        alt-armed <=> root.alt-armed;
+        show-mnemonics: root.menu-alt-held && !root.overlay-open && (root.alt-armed || self.active);
+        mnemonic-title(title, key) => { return root.mnemonic-title(title, key); }
         chosen(entry) => { root.run-item(entry); }
         closed => {
             if root.find-open {

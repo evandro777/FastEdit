@@ -74,6 +74,7 @@ Page: <https://evandro777.github.io/FastEdit/>
 | Ctrl+Shift+I | Fix the Markdown lint problems that can be fixed (Edit > Format Markdown) |
 | Ctrl+plus, Ctrl+minus, Ctrl+0 | Bigger text, smaller text, the default size (Ctrl+wheel over the text zooms too) |
 | Alt by itself | Use the menu bar with the arrows, shown or hidden |
+| Alt + underlined letter | Open that menu. Hold Alt to see the letters, even when the menu bar is hidden |
 | Ctrl+Shift+M | Show or hide the menu bar |
 | Ctrl+, | Preferences. In it, Tab walks the controls, Ctrl+Tab and Ctrl+Shift+Tab turn the page |
 | Ctrl+Q | Quit (asks first when something is unsaved) |

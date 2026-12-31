@@ -14,7 +14,7 @@ export struct BarItem {
     checked: bool,
     separator: bool,
 }
-export struct BarMenu { title: string, items: [BarItem] }
+export struct BarMenu { title: string, mnemonic: string, items: [BarItem] }
 
 // Covers the whole window, but takes no clicks outside the bar until it is active.
 export component AppMenuBar inherits Rectangle {
@@ -27,7 +27,9 @@ export component AppMenuBar inherits Rectangle {
     private property <int> current;
     // -1: no item picked yet.
     private property <int> item: -1;
-    private property <bool> alt-armed;
+    in-out property <bool> alt-armed;
+    in property <bool> show-mnemonics;
+    pure callback mnemonic-title(string, string) -> styled-text;
     out property <length> bar-height: 32px;
     // A pick: the window runs it. It comes after `closed`, so what it opens keeps the keyboard.
     callback chosen(BarItem);
@@ -65,6 +67,13 @@ export component AppMenuBar inherits Rectangle {
         root.open = false;
         root.closed();
     }
+    public function open-mnemonic(index: int) {
+        root.alt-armed = false;
+        root.activate();
+        root.fresh = false;
+        root.current = index;
+        root.drop(-1);
+    }
     function drop(index: int) {
         root.open = true;
         root.item = index;
@@ -98,7 +107,7 @@ export component AppMenuBar inherits Rectangle {
             root.open = false;
         }
         key-pressed(event) => {
-            root.alt-armed = event.text == Key.Alt;
+            root.alt-armed = event.text == Key.Alt && root.show-mnemonics;
             if !root.active { return reject; }
             if event.text == Key.Escape {
                 if root.open { root.open = false; } else { root.close(); }
@@ -133,7 +142,7 @@ export component AppMenuBar inherits Rectangle {
         }
     }
 
-    if root.pinned || root.active: Rectangle {
+    if root.pinned || root.active || root.show-mnemonics: Rectangle {
         x: 0px;
         y: 0px;
         height: root.bar-height;
@@ -157,7 +166,14 @@ export component AppMenuBar inherits Rectangle {
                     root.drop(-1);
                 }
                 name := Text {
+                    visible: !root.show-mnemonics;
                     text: menu.title;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                if root.show-mnemonics: StyledText {
+                    text: root.mnemonic-title(menu.title, menu.mnemonic);
+                    default-color: Palette.foreground;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }

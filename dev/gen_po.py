@@ -197,6 +197,12 @@ T = [
     ("Main", "Preferences", ["Preferências"]),
     # The menu bar.
     ("Main", "File", ["Arquivo"]),
+    ("menu-mnemonic", "f", ["a"]),
+    ("menu-mnemonic", "e", ["e"]),
+    ("menu-mnemonic", "n", ["l"]),
+    ("menu-mnemonic", "m", ["m"]),
+    ("menu-mnemonic", "v", ["x"]),
+    ("menu-mnemonic", "h", ["j"]),
     ("Main", "Open file…", ["Abrir arquivo…"]),
     ("Main", "Open folder…", ["Abrir pasta…"]),
     ("Main", "Save", ["Salvar"]),
